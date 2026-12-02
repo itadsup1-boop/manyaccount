@@ -90,7 +90,7 @@ def load_active_sources(client: Any, source_scope: str) -> list[dict[str, Any]]:
     # kiểm tra URL. Chỉ chạy bản ghi đầu tiên để các source_id khác nhau không
     # xử lý cùng một feed và tạo duplicate.
     unique_sources: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str]] = set()
+    seen_keys: set[tuple[str, str, str]] = set()
     for source in sources:
         try:
             canonical_url = canonicalize_source_url(
@@ -98,9 +98,14 @@ def load_active_sources(client: Any, source_scope: str) -> list[dict[str, Any]]:
             )
         except ValueError:
             canonical_url = str(source.get("source_url", "")).strip().rstrip("/")
-        key = (str(source.get("source_type") or SOURCE_TYPE_PAGE), canonical_url)
+        target_channel = str(source.get("id_tiktok") or "Adsupnews").strip() or "Adsupnews"
+        key = (
+            str(source.get("source_type") or SOURCE_TYPE_PAGE),
+            target_channel,
+            canonical_url,
+        )
         if key in seen_keys:
-            print(f"⚠️ Bỏ qua nguồn Facebook trùng URL: {canonical_url}")
+            print(f"⚠️ Bỏ qua nguồn Facebook trùng URL trên kênh [{target_channel}]: {canonical_url}")
             continue
         seen_keys.add(key)
         unique_sources.append(source)
@@ -164,8 +169,10 @@ def claim_video_record(
     video_id = video.get("video_id")
     if not source_id or not video_id:
         raise ValueError("Thiếu source_id hoặc facebook_video_id khi claim video.")
+    table_name = video_table_for(source)
+    initial_status = "pending" if table_name == GROUP_VIDEOS_TABLE else "completed"
     existing = (
-        client.table(video_table_for(source))
+        client.table(table_name)
         .select("id")
         .eq("source_id", source_id)
         .eq("facebook_video_id", video_id)
@@ -175,13 +182,13 @@ def claim_video_record(
     if existing.data:
         return None
     try:
-        result = client.table(video_table_for(source)).insert(
+        result = client.table(table_name).insert(
             {
                 "source_id": source_id,
                 "facebook_video_id": video_id,
                 "original_url": video.get("url", ""),
                 "caption": video.get("caption", "")[:500],
-                "status": "completed",
+                "status": initial_status,
             }
         ).execute()
     except Exception as error:
@@ -203,24 +210,33 @@ def finalize_video_record(
     download: dict[str, Any],
     ai_result: dict[str, Any],
     final_path: str,
+    *,
+    drive_link: str | None = None,
+    sheet_row: int | None = None,
 ) -> None:
     """Cập nhật claim đã đặt chỗ thành record hoàn tất."""
-    result = (
-        client.table(video_table_for(source))
-        .update(
-            {
-                "status": "completed",
-                "file_hash": download.get("hash"),
-                "file_size_bytes": download.get("size"),
-                "downloaded_path": download.get("path"),
-                "ai_title": ai_result.get("title_tiktok", ""),
-                "ai_script": ai_result.get("script_voice", ""),
-                "processed_path": final_path,
-            }
-        )
-        .eq("id", record_id)
-        .execute()
-    )
+    table_name = video_table_for(source)
+    payload: dict[str, Any] = {
+        "status": "completed",
+        "file_hash": download.get("hash"),
+        "file_size_bytes": download.get("size"),
+        "downloaded_path": download.get("path"),
+        "ai_title": ai_result.get("title_tiktok", ""),
+        "ai_script": ai_result.get("script_voice", ""),
+        "processed_path": final_path,
+    }
+    if table_name == GROUP_VIDEOS_TABLE:
+        if drive_link:
+            payload["drive_link"] = drive_link
+        if sheet_row is not None:
+            payload["sheet_row"] = sheet_row
+    else:
+        if drive_link:
+            payload["drive_url"] = drive_link
+        if sheet_row is not None:
+            payload["sheet_row_id"] = sheet_row
+
+    client.table(table_name).update(payload).eq("id", record_id).execute()
     # Một số cấu hình PostgREST trả về data rỗng cho UPDATE dù lệnh đã thành
     # công (return=minimal). Chỉ coi exception từ execute() là lỗi thật.
 
@@ -230,27 +246,82 @@ def video_id_exists(
     source: dict[str, Any],
     video_id: str,
 ) -> bool:
-    if not source.get("id") or not video_id:
+    """Kiểm tra video_id trên toàn bộ các Hội Nhóm & Page (chống trùng khi nhiều nhóm share cùng 1 video)."""
+    if not video_id:
         return False
-    result = (
-        client.table(video_table_for(source))
-        .select("id")
-        .eq("source_id", source["id"])
-        .eq("facebook_video_id", video_id)
-        .limit(1)
-        .execute()
-    )
-    return bool(result.data)
+    primary_table = video_table_for(source)
+    tables_to_check = [primary_table]
+    for tbl in (GROUP_VIDEOS_TABLE, PAGE_VIDEOS_TABLE):
+        if tbl not in tables_to_check:
+            tables_to_check.append(tbl)
+    for tbl in tables_to_check:
+        try:
+            result = (
+                client.table(tbl)
+                .select("id")
+                .eq("facebook_video_id", video_id)
+                .limit(1)
+                .execute()
+            )
+            if result.data:
+                return True
+        except Exception:
+            if tbl == primary_table:
+                raise
+    return False
 
 
 def file_hash_exists(client: Any, source: dict[str, Any], file_hash: str) -> bool:
+    """Kiểm tra file_hash xuyên suốt tất cả các Hội Nhóm và Page."""
     if not file_hash:
         return False
-    result = (
-        client.table(video_table_for(source))
-        .select("id")
-        .eq("file_hash", file_hash)
-        .limit(1)
-        .execute()
-    )
-    return bool(result.data)
+    primary_table = video_table_for(source)
+    tables_to_check = [primary_table]
+    for tbl in (GROUP_VIDEOS_TABLE, PAGE_VIDEOS_TABLE):
+        if tbl not in tables_to_check:
+            tables_to_check.append(tbl)
+    for tbl in tables_to_check:
+        try:
+            result = (
+                client.table(tbl)
+                .select("id")
+                .eq("file_hash", file_hash)
+                .limit(1)
+                .execute()
+            )
+            if result.data:
+                return True
+        except Exception:
+            if tbl == primary_table:
+                raise
+    return False
+
+
+def load_recent_video_ids(
+    client: Any,
+    source: dict[str, Any],
+    *,
+    limit: int = 150,
+) -> set[str]:
+    """Lấy tập video_id đã cào của nguồn này để dừng cuộn sớm ngay khi chạm bài cũ."""
+    known: set[str] = set()
+    last_vid = str(source.get("last_video_id") or "").strip()
+    if last_vid:
+        known.add(last_vid)
+    if not client:
+        return known
+    source_id = source.get("id")
+    table_name = video_table_for(source)
+    try:
+        query = client.table(table_name).select("facebook_video_id")
+        if source_id:
+            query = query.eq("source_id", source_id)
+        result = query.order("created_at", desc=True).limit(limit).execute()
+        for row in result.data or []:
+            vid = str(row.get("facebook_video_id") or "").strip()
+            if vid:
+                known.add(vid)
+    except Exception:
+        pass
+    return known
+

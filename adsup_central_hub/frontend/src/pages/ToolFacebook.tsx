@@ -19,7 +19,7 @@ import {
   X,
   ShieldAlert,
 } from 'lucide-react';
-import FacebookGroupSourcesPanel from '../components/facebook/FacebookGroupSourcesPanel';
+import FacebookGroupSourcesPanel, { detectFacebookUrlType } from '../components/facebook/FacebookGroupSourcesPanel';
 import FacebookGroupReviewPanel from '../components/facebook/FacebookGroupReviewPanel';
 import TitlePositionEditor from '../components/TitlePositionEditor';
 import ToolPageHeader from '../components/ui/ToolPageHeader';
@@ -93,10 +93,13 @@ export default function ToolFacebook() {
   const [voiceConfig, setVoiceConfig] = useState<any>({
     "Tích cực": "", "Trung tính": "", "Cảnh báo": "", "Đồng cảm": ""
   });
-  const [facebookAuth, setFacebookAuth] = useState<any>({ logged_in: false, login_running: false });
+  const [facebookAuth, setFacebookAuth] = useState<any>({ logged_in: false, login_running: false, channel_vias: {} });
+  const [selectedViaChannel, setSelectedViaChannel] = useState<string>('');
+  const selectedViaChannelRef = useRef<string>('');
+  const [showViaCookieBox, setShowViaCookieBox] = useState<boolean>(false);
+  const [viaCookieText, setViaCookieText] = useState<string>('');
   const [editingSourceId, setEditingSourceId] = useState<number | null>(null);
   const [aiProvider, setAiProvider] = useState<string>('chatgpt');
-  const [titlePreviewMode, setTitlePreviewMode] = useState<'intro' | 'content'>('intro');
 
   useEffect(() => {
     fetch('/api/ai/provider')
@@ -126,11 +129,39 @@ export default function ToolFacebook() {
     delogo: '',
     hide_chrome: false
   });
+  const [selectedPageChannels, setSelectedPageChannels] = useState<string[]>([FACEBOOK_DEFAULT_CHANNEL_ID]);
+  const [runPageChannels, setRunPageChannels] = useState<string[]>([
+    FACEBOOK_DEFAULT_CHANNEL_ID,
+    'adsup_sport',
+    'gbn.car.24h',
+    'showbiz124h',
+    'taichinh24444h',
+    'tintucthammy24h',
+  ]);
+  const [runGroupChannels, setRunGroupChannels] = useState<string[]>([
+    FACEBOOK_DEFAULT_CHANNEL_ID,
+    'adsup_sport',
+    'gbn.car.24h',
+    'showbiz124h',
+    'taichinh24444h',
+    'tintucthammy24h',
+  ]);
+  const [pageRows, setPageRows] = useState<Array<{ source_name: string; source_url: string }>>([
+    { source_name: '', source_url: '' }
+  ]);
+  const [pageFilterChannel, setPageFilterChannel] = useState<string>('ALL');
+  const [articleChannels, setArticleChannels] = useState<string[]>([]);
   const [selectedChannel, setSelectedChannel] = useState(FACEBOOK_DEFAULT_CHANNEL_ID);
   const [channelConfig, setChannelConfig] = useState<any>({ content_profile: defaultContentProfile });
 
   const uniqueChannels = Array.from(new Set([
     FACEBOOK_DEFAULT_CHANNEL_ID,
+    'adsup_sport',
+    'gbn.car.24h',
+    'showbiz124h',
+    'taichinh24444h',
+    'tintucthammy24h',
+    ...articleChannels.filter(Boolean),
     ...sources.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
     ...groupSources.map((source: any) => getFacebookChannelId(source)).filter(Boolean)
   ])) as string[];
@@ -165,15 +196,26 @@ export default function ToolFacebook() {
       .catch(console.error);
   };
 
-  const fetchFacebookAuth = () => {
-    fetch(`/api/facebook/auth/status`)
+  const fetchFacebookAuth = (channelOverride?: string) => {
+    const ch = channelOverride !== undefined ? channelOverride : selectedViaChannelRef.current;
+    const query = ch ? `?channel_id=${encodeURIComponent(ch)}` : '';
+    fetch(`/api/facebook/auth/status${query}`)
       .then(res => res.json())
       .then(data => setFacebookAuth(data))
       .catch(console.error);
   };
 
+  const handleSelectViaChannel = (channelId: string) => {
+    setSelectedViaChannel(channelId);
+    selectedViaChannelRef.current = channelId;
+    fetchFacebookAuth(channelId);
+  };
+
   const handleFacebookLogin = () => {
-    fetch(`/api/facebook/auth/login`, { method: 'POST' })
+    const ch = selectedViaChannelRef.current;
+    const query = ch ? `?channel_id=${encodeURIComponent(ch)}` : '';
+    const label = ch ? `kênh [${ch}]` : 'Via Chung (Mặc định)';
+    fetch(`/api/facebook/auth/login${query}`, { method: 'POST' })
       .then(async res => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Không mở được cửa sổ đăng nhập');
@@ -181,9 +223,35 @@ export default function ToolFacebook() {
       })
       .then(() => {
         setFacebookAuth((current: any) => ({ ...current, login_running: true }));
-        alert('Đã mở cửa sổ Facebook trên máy chạy Hub. Cửa sổ giữ mở đến khi bạn tự đóng; nếu chưa đăng nhập hãy đăng nhập trong đó, phiên sẽ được lưu tự động.');
+        alert(`Đã mở cửa sổ Facebook Via cho ${label}. Bạn có thể đăng nhập trực tiếp hoặc bấm nút "🍪 Dán Cookie Via Facebook" ở góc phải dưới trình duyệt, phiên sẽ tự động lưu.`);
       })
       .catch(error => alert(`Không mở được Facebook: ${error}`));
+  };
+
+  const handleImportFacebookCookies = () => {
+    if (!viaCookieText.trim()) {
+      alert('Vui lòng dán Cookie Via Facebook (c_user=...; xs=... hoặc UID|PASS|2FA|COOKIE hoặc JSON)!');
+      return;
+    }
+    const ch = selectedViaChannelRef.current;
+    const label = ch ? `kênh [${ch}]` : 'Via Chung (Mặc định)';
+    fetch(`/api/facebook/auth/cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel_id: ch, cookies: viaCookieText })
+    })
+      .then(async res => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.message || 'Không thể nạp Cookie Via');
+        return data;
+      })
+      .then(data => {
+        setViaCookieText('');
+        setShowViaCookieBox(false);
+        fetchFacebookAuth(ch);
+        alert(`✅ Đã nạp thành công Cookie Via cho ${label} (UID: ${data.c_user || 'OK'})!`);
+      })
+      .catch(error => alert(`❌ Lỗi nạp Cookie Via: ${error.message || error}`));
   };
 
   useEffect(() => {
@@ -191,6 +259,16 @@ export default function ToolFacebook() {
     fetchGroupSources();
     fetchVoiceConfig();
     fetchFacebookAuth();
+
+    fetch(`/api/article/sources`)
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data)) {
+          const chs = Array.from(new Set(data.map((item: any) => String(item.id_tiktok || '').trim()).filter(Boolean))) as string[];
+          setArticleChannels(chs);
+        }
+      })
+      .catch(() => {});
 
     fetch(`/api/system/prompts/facebook`)
       .then(res => res.json())
@@ -245,32 +323,107 @@ export default function ToolFacebook() {
     });
   };
 
+  const togglePageTargetChannel = (channelId: string) => {
+    setSelectedPageChannels((prev) =>
+      prev.includes(channelId) ? prev.filter((c) => c !== channelId) : [...prev, channelId]
+    );
+  };
+
+  const updatePageRow = (index: number, field: 'source_name' | 'source_url', value: string) => {
+    setPageRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row)));
+  };
+
+  const addPageRow = () => {
+    setPageRows((prev) => [...prev, { source_name: '', source_url: '' }]);
+  };
+
+  const removePageRow = (index: number) => {
+    setPageRows((prev) =>
+      prev.length <= 1 ? [{ source_name: '', source_url: '' }] : prev.filter((_, idx) => idx !== index)
+    );
+  };
+
   const handleAddSource = () => {
-    const payload = {
-      ...newSource,
-      id_tiktok: String(newSource.id_tiktok || '').trim() || FACEBOOK_DEFAULT_CHANNEL_ID
-    };
-    if (!payload.id_tiktok || !payload.source_name || !payload.source_url) return;
-    fetch(editingSourceId ? `/api/facebook/sources/${editingSourceId}` : `/api/facebook/sources`, {
-      method: editingSourceId ? 'PUT' : 'POST',
+    if (editingSourceId) {
+      const payload = {
+        ...newSource,
+        id_tiktok: String(newSource.id_tiktok || '').trim() || FACEBOOK_DEFAULT_CHANNEL_ID
+      };
+      if (!payload.id_tiktok || !payload.source_name || !payload.source_url) return;
+      fetch(`/api/facebook/sources/${editingSourceId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(async res => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Dữ liệu nguồn không hợp lệ');
+          return data;
+        })
+        .then(data => {
+          if (data.status === 'success') {
+            cancelEditSource();
+            fetchSources();
+          } else {
+            alert('Lỗi: ' + data.error);
+          }
+        })
+        .catch(error => alert('Lỗi: ' + error.message));
+      return;
+    }
+
+    const targetChannels = selectedPageChannels.map(c => c.trim()).filter(Boolean);
+    if (targetChannels.length === 0) {
+      alert('Hãy chọn ít nhất 1 kênh đích!');
+      return;
+    }
+    const validRows = pageRows
+      .map((row, idx) => {
+        const url = row.source_url.trim();
+        let name = row.source_name.trim();
+        if (!name && url) {
+          const groupMatch = url.match(/(?:facebook\.com|fb\.com)\/groups\/([^/?#]+)/i);
+          const pageMatch = url.match(/(?:facebook\.com|fb\.com)\/([^/?#]+)/i);
+          name = (groupMatch && groupMatch[1]) || (pageMatch && pageMatch[1]) || `Nguồn #${idx + 1}`;
+        }
+        return { source_name: name, source_url: url };
+      })
+      .filter(row => row.source_url.length > 0);
+
+    if (validRows.length === 0) {
+      alert('Hãy nhập ít nhất 1 URL Facebook Page hoặc Group!');
+      return;
+    }
+
+    const itemsPayload = targetChannels.flatMap(ch =>
+      validRows.map(row => ({
+        id_tiktok: ch,
+        source_name: row.source_name,
+        source_url: row.source_url,
+        max_video_age_hours: newSource.max_video_age_hours,
+        delogo: newSource.delogo,
+        hide_chrome: newSource.hide_chrome
+      }))
+    );
+
+    fetch(`/api/facebook/sources`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ items: itemsPayload })
     }).then(async res => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Dữ liệu nguồn không hợp lệ');
       return data;
     }).then(data => {
       if (data.status === 'success') {
-        setNewSource({
-          id_tiktok: FACEBOOK_DEFAULT_CHANNEL_ID,
-          source_name: '',
-          source_url: '',
-          max_video_age_hours: 48,
-          delogo: '',
-          hide_chrome: false
-        });
-        setEditingSourceId(null);
+        cancelEditSource();
         fetchSources();
+        fetchGroupSources();
+        if (data.group_count > 0 && data.page_count > 0) {
+          alert(`✅ Đã tự động nhận diện và lưu: ${data.page_count} nguồn Page + ${data.group_count} nguồn Group!`);
+        } else if (data.group_count > 0 && !data.page_count) {
+          alert(`✅ Tự động nhận diện link Nhóm (Group): Đã chuyển và lưu ${data.group_count} nguồn vào mục Nguồn Group!`);
+        }
       } else {
         alert('Lỗi: ' + data.error);
       }
@@ -291,6 +444,7 @@ export default function ToolFacebook() {
 
   const cancelEditSource = () => {
     setEditingSourceId(null);
+    setPageRows([{ source_name: '', source_url: '' }]);
     setNewSource({
       id_tiktok: FACEBOOK_DEFAULT_CHANNEL_ID,
       source_name: '',
@@ -312,7 +466,7 @@ export default function ToolFacebook() {
       setChannelConfig({ content_profile: defaultContentProfile });
       return;
     }
-    fetch(`/api/article/config/${channel}`)
+    fetch(`/api/article/config/${encodeURIComponent(channel)}?t=${Date.now()}`, { cache: 'no-store' })
       .then(res => res.json())
       .then(data => setChannelConfig({ ...data, content_profile: normalizeContentProfile(data.content_profile) }))
       .catch(console.error);
@@ -342,27 +496,39 @@ export default function ToolFacebook() {
   ) => {
     setChannelConfig((prev: any) => {
       const next = { ...prev, text_position_mode: 'manual' };
-      const widthRatio = Math.max(0.35, Math.min(0.95, Number(prev.text_w ?? 0.85)));
-      const centeredLeft = (1080 - 1080 * widthRatio) / 2;
 
       if (updates.box_y_start !== undefined) {
         const y = Math.max(0, Math.min(0.92, Number(updates.box_y_start)));
         if (mode === 'intro') next.text_y1 = y;
         else next.text_y_content = y;
       }
-      if (updates.box_x_offset !== undefined) {
-        // TitlePositionEditor emits an offset from the centered text box,
-        // while the Facebook renderer stores the absolute left X coordinate.
-        next.text_x = Math.round(centeredLeft + Number(updates.box_x_offset));
+      if (updates.box_y_end !== undefined && mode === 'intro') {
+        next.text_y2 = Math.max(0.06, Math.min(0.98, Number(updates.box_y_end)));
       }
       if (updates.box_width_percentage !== undefined) {
-        next.text_w = Number(updates.box_width_percentage);
+        next.text_w = Math.max(0.25, Math.min(0.98, Number(updates.box_width_percentage)));
+      }
+      if (updates.box_x_offset !== undefined) {
+        // Unified with Bài Báo & TikTok: text_x is horizontal offset from center (0 = centered)
+        next.text_x = Math.round(Number(updates.box_x_offset));
       }
       if (updates.font_size !== undefined) {
         next.text_size = Number(updates.font_size);
       }
       if (updates.text_color !== undefined) {
         next.text_color = String(updates.text_color);
+      }
+      if (updates.stroke_width !== undefined) {
+        next.text_stroke = Number(updates.stroke_width);
+      }
+      if (updates.stroke_color !== undefined) {
+        next.text_stroke_color = String(updates.stroke_color);
+      }
+      if (updates.text_align !== undefined) {
+        next.text_align = String(updates.text_align);
+      }
+      if (updates.font_filename !== undefined) {
+        next.text_font = String(updates.font_filename);
       }
       return next;
     });
@@ -380,22 +546,47 @@ export default function ToolFacebook() {
     }).then(() => alert('Đã lưu cấu hình voice thành công!'));
   };
 
-  const handleSaveChannelProfile = () => {
+  const handleSaveChannelProfile = async () => {
     if (!selectedChannel) return;
-    fetch(`/api/article/config/${selectedChannel}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(channelConfig)
-    }).then(res => res.json()).then(data => {
-      if (data.status === 'success') alert('Đã lưu profile kênh Facebook!');
-      else alert('Lỗi: ' + data.error);
-    });
+    try {
+      const res = await fetch(`/api/article/config/${encodeURIComponent(selectedChannel)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(channelConfig)
+      });
+      const data = await res.json();
+      if (res.ok && data.status === 'success') {
+        alert('✅ Đã lưu cấu hình kênh Facebook thành công!');
+      } else {
+        alert('❌ Lỗi lưu cấu hình: ' + (data.error || res.statusText));
+      }
+    } catch (err) {
+      alert('❌ Lỗi kết nối khi lưu cấu hình: ' + String(err));
+    }
+  };
+
+  const toggleRunChannel = (scope: 'page' | 'group', channelId: string) => {
+    if (scope === 'page') {
+      setRunPageChannels((prev) =>
+        prev.includes(channelId) ? prev.filter((c) => c !== channelId) : [...prev, channelId]
+      );
+    } else {
+      setRunGroupChannels((prev) =>
+        prev.includes(channelId) ? prev.filter((c) => c !== channelId) : [...prev, channelId]
+      );
+    }
   };
 
   const handleStart = (sourceScope: 'page' | 'group') => {
+    const selected = sourceScope === 'page' ? runPageChannels : runGroupChannels;
+    if (selected.length === 0) {
+      alert('⚠️ Vui lòng tích chọn ít nhất 1 kênh để cào dữ liệu trước khi ấn chạy!');
+      return;
+    }
     if (sourceScope === 'page') setPageStatus(prev => ({ ...prev, is_running: true }));
     else setGroupStatus(prev => ({ ...prev, is_running: true }));
-    fetch(`/api/facebook/start?source_scope=${sourceScope}`, { method: 'POST' });
+    const channelsParam = encodeURIComponent(selected.join(','));
+    fetch(`/api/facebook/start?source_scope=${sourceScope}&channels=${channelsParam}`, { method: 'POST' });
   };
 
   const handleStop = (sourceScope: 'page' | 'group' | 'all' = 'all') => {
@@ -409,15 +600,21 @@ export default function ToolFacebook() {
   };
 
   const handleStartOnce = (sourceScope: 'page' | 'group') => {
+    const selected = sourceScope === 'page' ? runPageChannels : runGroupChannels;
+    if (selected.length === 0) {
+      alert('⚠️ Vui lòng tích chọn ít nhất 1 kênh để cào dữ liệu trước khi ấn chạy!');
+      return;
+    }
     if (sourceScope === 'page') setPageStatus(prev => ({ ...prev, is_running: true }));
     else setGroupStatus(prev => ({ ...prev, is_running: true }));
-    fetch(`/api/facebook/start_once?source_scope=${sourceScope}`, { method: 'POST' });
+    const channelsParam = encodeURIComponent(selected.join(','));
+    fetch(`/api/facebook/start_once?source_scope=${sourceScope}&channels=${channelsParam}`, { method: 'POST' });
   };
 
-  const rawTitleWidth = Number(channelConfig.text_w ?? 0.85);
+  const rawTitleWidth = Number(channelConfig.text_w ?? 0.75);
   const facebookTitleWidth = Number.isFinite(rawTitleWidth)
-    ? Math.max(0.35, Math.min(0.95, rawTitleWidth))
-    : 0.85;
+    ? Math.max(0.25, Math.min(0.98, rawTitleWidth))
+    : 0.75;
   const rawIntroY = Number(channelConfig.text_y1 ?? 0.73);
   const facebookIntroY = Number.isFinite(rawIntroY)
     ? Math.max(0, Math.min(0.92, rawIntroY))
@@ -426,9 +623,8 @@ export default function ToolFacebook() {
   const facebookContentY = Number.isFinite(rawContentY) && rawContentY > 0
     ? Math.max(0, Math.min(0.92, rawContentY))
     : Math.min(0.92, facebookIntroY + 220 / 1920);
-  const titleCenteredLeft = (1080 - 1080 * facebookTitleWidth) / 2;
   const rawTitleX = Number(channelConfig.text_x ?? 0);
-  const facebookTitleXOffset = (Number.isFinite(rawTitleX) ? rawTitleX : 0) - titleCenteredLeft;
+  const facebookTitleXOffset = Number.isFinite(rawTitleX) ? rawTitleX : 0;
   const rawTitleSize = Number(channelConfig.text_size ?? 50);
   const facebookTitleSize = Number.isFinite(rawTitleSize) ? rawTitleSize : 50;
 
@@ -461,15 +657,87 @@ export default function ToolFacebook() {
             <button className="tiktok-btn tiktok-btn--outline" onClick={handleOpenGeminiChrome} title="Đăng nhập Gemini Web">
               🌐 Gemini Web
             </button>
-            <span className={`facebook-auth-badge ${facebookAuth.logged_in ? 'is-logged-in' : 'is-logged-out'}`}>
-              {facebookAuth.logged_in ? 'Đã đăng nhập Facebook' : 'Chưa đăng nhập Facebook'}
-            </span>
-            <button className="tiktok-btn tiktok-btn--outline" onClick={handleFacebookLogin}>
-              <LogIn size={16} aria-hidden="true" /> Trình duyệt Facebook
-            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 8px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>👤 Via Kênh:</span>
+              <select
+                className="tiktok-select"
+                style={{ padding: '3px 8px', fontSize: '12px', borderRadius: '6px', minWidth: '175px', height: '28px' }}
+                value={selectedViaChannel}
+                onChange={(e) => handleSelectViaChannel(e.target.value)}
+              >
+                <option value="">
+                  {facebookAuth.channel_vias?.['']?.logged_in ? '🟢' : '⚪'} Via Chung (Mặc định)
+                </option>
+                {uniqueChannels.map((ch) => {
+                  const hasOwnVia = facebookAuth.channel_vias?.[ch]?.logged_in;
+                  const uid = facebookAuth.channel_vias?.[ch]?.c_user;
+                  return (
+                    <option key={ch} value={ch}>
+                      {hasOwnVia ? `🟢 ${ch}${uid ? ` (${uid})` : ''}` : `⚪ ${ch} (Dùng Via chung)`}
+                    </option>
+                  );
+                })}
+              </select>
+              <span className={`facebook-auth-badge ${facebookAuth.logged_in ? 'is-logged-in' : 'is-logged-out'}`}>
+                {facebookAuth.logged_in
+                  ? (selectedViaChannel && !facebookAuth.has_own_via
+                      ? `Dùng Via Chung${facebookAuth.c_user ? ` (${facebookAuth.c_user})` : ''}`
+                      : `Đã login Via${facebookAuth.c_user ? ` (${facebookAuth.c_user})` : ''}`)
+                  : 'Chưa đăng nhập Facebook'}
+              </span>
+              <button className="tiktok-btn tiktok-btn--outline" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={handleFacebookLogin}>
+                <LogIn size={14} aria-hidden="true" /> Mở Via
+              </button>
+              <button
+                className="tiktok-btn tiktok-btn--outline"
+                style={{ padding: '4px 10px', fontSize: '12px' }}
+                onClick={() => setShowViaCookieBox((prev) => !prev)}
+              >
+                🍪 Dán Cookie Via
+              </button>
+            </div>
           </div>
         )}
       />
+
+      {showViaCookieBox && (
+        <div
+          className="tiktok-card"
+          style={{
+            marginBottom: '1rem',
+            padding: '1rem',
+            border: '1px solid rgba(24, 119, 242, 0.45)',
+            background: 'rgba(24, 119, 242, 0.08)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <strong style={{ color: '#60a5fa', fontSize: '0.95rem' }}>
+                🍪 Nạp Cookie Via Facebook cho: {selectedViaChannel ? `Kênh [${selectedViaChannel}]` : 'Via Chung (Mặc định)'}
+              </strong>
+              <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--tiktok-subtle)' }}>
+                Hỗ trợ chuỗi <code>c_user=...; xs=...</code>, định dạng mua Via <code>UID|PASS|2FA|c_user=...; xs=...</code>, JSON (J2Team/Cookie-Editor) hoặc Netscape. Mỗi kênh có thể gắn 1 Via riêng để tham gia các Group đúng chủ đề của kênh đó.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button className="tiktok-btn tiktok-btn--primary" onClick={handleImportFacebookCookies}>
+                💾 Lưu Cookie Via
+              </button>
+              <button className="tiktok-btn tiktok-btn--outline" onClick={() => setShowViaCookieBox(false)}>
+                Đóng
+              </button>
+            </div>
+          </div>
+          <textarea
+            className="tiktok-textarea"
+            rows={3}
+            placeholder="Dán Cookie Via vào đây (VD: c_user=1000...; xs=...; datr=... hoặc UID|PASS|2FA|c_user=...; xs=...)"
+            value={viaCookieText}
+            onChange={(e) => setViaCookieText(e.target.value)}
+            style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}
+          />
+        </div>
+      )}
 
       {!isAdmin && (
         <div style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', margin: '1rem 0', padding: '0.75rem 1rem', borderRadius: '10px', color: '#93c5fd', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -502,18 +770,94 @@ export default function ToolFacebook() {
               </span>
             </div>
 
+            <fieldset
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: '10px',
+                padding: '0.75rem',
+                marginTop: '0.85rem',
+                background: 'rgba(255,255,255,0.02)',
+              }}
+            >
+              <legend style={{ padding: '0 0.45rem', fontSize: '0.82rem', fontWeight: 600, color: '#93c5fd' }}>
+                🎯 Chọn kênh cào Page ({runPageChannels.length}/{uniqueChannels.length} kênh)
+              </legend>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.55rem' }}>
+                {uniqueChannels.map((ch) => {
+                  const checked = runPageChannels.includes(ch);
+                  const count = sources.filter((s) => getFacebookChannelId(s) === ch).length;
+                  return (
+                    <label
+                      key={ch}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        padding: '0.3rem 0.6rem',
+                        borderRadius: '7px',
+                        cursor: 'pointer',
+                        fontSize: '0.8rem',
+                        fontWeight: checked ? 600 : 400,
+                        background: checked ? 'rgba(99, 102, 241, 0.22)' : 'rgba(255,255,255,0.05)',
+                        border: checked ? '1px solid #6366f1' : '1px solid rgba(255,255,255,0.1)',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleRunChannel('page', ch)}
+                      />
+                      <span>{ch}</span>
+                      <span style={{ fontSize: '0.72rem', opacity: 0.7 }}>({count})</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => setRunPageChannels(uniqueChannels)}
+                >
+                  Chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    const activeChs = uniqueChannels.filter(
+                      (ch) => sources.filter((s) => getFacebookChannelId(s) === ch).length > 0
+                    );
+                    setRunPageChannels(activeChs.length > 0 ? activeChs : [FACEBOOK_DEFAULT_CHANNEL_ID]);
+                  }}
+                >
+                  Chỉ kênh có nguồn Page
+                </button>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => setRunPageChannels([])}
+                >
+                  Bỏ chọn hết
+                </button>
+              </div>
+            </fieldset>
+
             <div style={{ display: 'flex', gap: '0.5rem', margin: '1rem 0' }}>
               {pageStatus.is_running ? (
-                <button className="tiktok-btn tiktok-btn--danger" onClick={() => handleStop('page')}>
+                <button type="button" className="tiktok-btn tiktok-btn--danger" onClick={() => handleStop('page')}>
                   <Square size={16}/> Dừng Pipeline Page
                 </button>
               ) : (
                 <>
-                  <button className="tiktok-btn tiktok-btn--primary" onClick={() => handleStart('page')}>
-                    <Play size={16}/> Chạy liên tục Page
+                  <button type="button" className="tiktok-btn tiktok-btn--primary" onClick={() => handleStart('page')}>
+                    <Play size={16}/> Chạy liên tục Page ({runPageChannels.length} kênh)
                   </button>
-                  <button className="tiktok-btn tiktok-btn--outline" onClick={() => handleStartOnce('page')}>
-                    <Play size={16}/> Page 1 lần
+                  <button type="button" className="tiktok-btn tiktok-btn--outline" onClick={() => handleStartOnce('page')}>
+                    <Play size={16}/> Page 1 lần ({runPageChannels.length} kênh)
                   </button>
                 </>
               )}
@@ -542,18 +886,94 @@ export default function ToolFacebook() {
               </span>
             </div>
 
+            <fieldset
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: '10px',
+                padding: '0.75rem',
+                marginTop: '0.85rem',
+                background: 'rgba(255,255,255,0.02)',
+              }}
+            >
+              <legend style={{ padding: '0 0.45rem', fontSize: '0.82rem', fontWeight: 600, color: '#93c5fd' }}>
+                🎯 Chọn kênh cào Group ({runGroupChannels.length}/{uniqueChannels.length} kênh)
+              </legend>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.55rem' }}>
+                {uniqueChannels.map((ch) => {
+                  const checked = runGroupChannels.includes(ch);
+                  const count = groupSources.filter((s) => getFacebookChannelId(s) === ch).length;
+                  return (
+                    <label
+                      key={ch}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        padding: '0.3rem 0.6rem',
+                        borderRadius: '7px',
+                        cursor: 'pointer',
+                        fontSize: '0.8rem',
+                        fontWeight: checked ? 600 : 400,
+                        background: checked ? 'rgba(99, 102, 241, 0.22)' : 'rgba(255,255,255,0.05)',
+                        border: checked ? '1px solid #6366f1' : '1px solid rgba(255,255,255,0.1)',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleRunChannel('group', ch)}
+                      />
+                      <span>{ch}</span>
+                      <span style={{ fontSize: '0.72rem', opacity: 0.7 }}>({count})</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => setRunGroupChannels(uniqueChannels)}
+                >
+                  Chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    const activeChs = uniqueChannels.filter(
+                      (ch) => groupSources.filter((s) => getFacebookChannelId(s) === ch).length > 0
+                    );
+                    setRunGroupChannels(activeChs.length > 0 ? activeChs : [FACEBOOK_DEFAULT_CHANNEL_ID]);
+                  }}
+                >
+                  Chỉ kênh có nguồn Group
+                </button>
+                <button
+                  type="button"
+                  className="tiktok-btn tiktok-btn--outline"
+                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                  onClick={() => setRunGroupChannels([])}
+                >
+                  Bỏ chọn hết
+                </button>
+              </div>
+            </fieldset>
+
             <div style={{ display: 'flex', gap: '0.5rem', margin: '1rem 0' }}>
               {groupStatus.is_running ? (
-                <button className="tiktok-btn tiktok-btn--danger" onClick={() => handleStop('group')}>
+                <button type="button" className="tiktok-btn tiktok-btn--danger" onClick={() => handleStop('group')}>
                   <Square size={16}/> Dừng Pipeline Group
                 </button>
               ) : (
                 <>
-                  <button className="tiktok-btn tiktok-btn--primary" onClick={() => handleStart('group')}>
-                    <Play size={16}/> Chạy liên tục Group
+                  <button type="button" className="tiktok-btn tiktok-btn--primary" onClick={() => handleStart('group')}>
+                    <Play size={16}/> Chạy liên tục Group ({runGroupChannels.length} kênh)
                   </button>
-                  <button className="tiktok-btn tiktok-btn--outline" onClick={() => handleStartOnce('group')}>
-                    <Play size={16}/> Group 1 lần
+                  <button type="button" className="tiktok-btn tiktok-btn--outline" onClick={() => handleStartOnce('group')}>
+                    <Play size={16}/> Group 1 lần ({runGroupChannels.length} kênh)
                   </button>
                 </>
               )}
@@ -572,33 +992,152 @@ export default function ToolFacebook() {
       {activeTab === 'sources' && (
         <div className="grid">
           <div className="card">
-            <h3>{editingSourceId ? 'Sửa nguồn Page' : 'Thêm nguồn Facebook Page'}</h3>
-            <p style={{ color: 'var(--text-secondary)', marginTop: '0.75rem', fontSize: '0.85rem' }}>
-              Đây là khu vực Page cũ. URL Group sẽ không được lưu vào danh sách này.
+            <h3>{editingSourceId ? 'Sửa nguồn Page' : 'Thêm nguồn Facebook Page / Group (Tự động nhận diện)'}</h3>
+            <p style={{ color: 'var(--text-secondary)', marginTop: '0.5rem', fontSize: '0.85rem' }}>
+              Bạn có thể dán lẫn lộn cả link Fanpage lẫn link Nhóm (Group) vào đây. Hệ thống sẽ tự động nhận diện đâu là Page, đâu là Group để lưu đúng bảng và nhớ mốc bài cào mỗi ngày.
             </p>
-            <div className="form-group" style={{ marginTop: '1rem' }}>
-              <label className="form-label">ID kênh đích:</label>
-              <input type="text" className="form-input" placeholder="VD: Adsupnews" value={newSource.id_tiktok} onChange={e => setNewSource({...newSource, id_tiktok: e.target.value})} />
-              <p style={{ color: 'var(--text-secondary)', marginTop: '0.35rem', fontSize: '0.8rem' }}>
-                Mặc định Facebook tổng hợp về kênh Adsup News: <strong>{FACEBOOK_DEFAULT_CHANNEL_ID}</strong>
-              </p>
-            </div>
-            <div className="form-group" style={{ marginTop: '1rem' }}>
-              <label className="form-label">Tên Nguồn:</label>
-              <input type="text" className="form-input" placeholder="VD: VTV24 News" value={newSource.source_name} onChange={e => setNewSource({...newSource, source_name: e.target.value})} />
-            </div>
-            <div className="form-group" style={{ marginTop: '1rem' }}>
-              <label className="form-label">URL Page:</label>
-              <input type="text" className="form-input" placeholder="VD: https://facebook.com/vtv24" value={newSource.source_url} onChange={e => setNewSource({...newSource, source_url: e.target.value})} />
-            </div>
+            {editingSourceId ? (
+              <>
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label className="form-label" htmlFor="edit-page-channel">ID kênh đích:</label>
+                  <select
+                    id="edit-page-channel"
+                    className="form-input"
+                    value={newSource.id_tiktok}
+                    onChange={e => setNewSource({...newSource, id_tiktok: e.target.value})}
+                  >
+                    {uniqueChannels.map(ch => <option key={ch} value={ch}>{ch}</option>)}
+                  </select>
+                </div>
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label className="form-label" htmlFor="edit-page-name">Tên Nguồn:</label>
+                  <input id="edit-page-name" type="text" className="form-input" placeholder="VD: VTV24 News" value={newSource.source_name} onChange={e => setNewSource({...newSource, source_name: e.target.value})} />
+                </div>
+                <div className="form-group" style={{ marginTop: '1rem' }}>
+                  <label className="form-label" htmlFor="edit-page-url">URL Page:</label>
+                  <input id="edit-page-url" type="text" className="form-input" placeholder="VD: https://facebook.com/vtv24" value={newSource.source_url} onChange={e => setNewSource({...newSource, source_url: e.target.value})} autoCorrect="off" autoCapitalize="none" spellCheck={false} />
+                </div>
+              </>
+            ) : (
+              <>
+                <fieldset style={{ border: '1px solid var(--border)', borderRadius: '10px', padding: '0.85rem', marginTop: '1rem' }}>
+                  <legend style={{ padding: '0 0.5rem', fontSize: '0.88rem', fontWeight: 600 }}>
+                    1. Chọn Kênh Đích ({selectedPageChannels.length} kênh đang chọn)
+                  </legend>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    {uniqueChannels.map(ch => {
+                      const checked = selectedPageChannels.includes(ch);
+                      const count = sources.filter(s => getFacebookChannelId(s) === ch).length;
+                      return (
+                        <label
+                          key={ch}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.4rem',
+                            padding: '0.35rem 0.65rem',
+                            borderRadius: '8px',
+                            cursor: 'pointer',
+                            fontSize: '0.83rem',
+                            fontWeight: checked ? 600 : 400,
+                            background: checked ? 'rgba(99, 102, 241, 0.22)' : 'rgba(255,255,255,0.05)',
+                            border: checked ? '1px solid #6366f1' : '1px solid rgba(255,255,255,0.1)',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePageTargetChannel(ch)}
+                          />
+                          <span>{ch}</span>
+                          <span style={{ fontSize: '0.75rem', opacity: 0.7 }}>({count})</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
+                <div style={{ marginTop: '1rem' }}>
+                  <span className="form-label" style={{ display: 'block', marginBottom: '0.5rem' }}>
+                    2. Danh sách nguồn Facebook cần thêm (Tự nhận diện Page / Group):
+                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {pageRows.map((row, idx) => {
+                      const detectedType = detectFacebookUrlType(row.source_url);
+                      return (
+                        <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr auto auto', gap: '0.5rem', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            className="form-input"
+                            placeholder={`Tên nguồn #${idx + 1} (tự lấy nếu để trống)`}
+                            value={row.source_name}
+                            onChange={e => updatePageRow(idx, 'source_name', e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            className="form-input"
+                            placeholder="Dán link Page hoặc link Group Facebook..."
+                            value={row.source_url}
+                            onChange={e => updatePageRow(idx, 'source_url', e.target.value)}
+                            autoCorrect="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                          />
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: 600,
+                              padding: '0.25rem 0.5rem',
+                              borderRadius: '6px',
+                              whiteSpace: 'nowrap',
+                              background:
+                                detectedType === 'group'
+                                  ? 'rgba(99, 102, 241, 0.2)'
+                                  : detectedType === 'page'
+                                    ? 'rgba(16, 185, 129, 0.2)'
+                                    : 'rgba(255,255,255,0.06)',
+                              color:
+                                detectedType === 'group'
+                                  ? '#a5b4fc'
+                                  : detectedType === 'page'
+                                    ? '#6ee7b7'
+                                    : 'var(--text-secondary)',
+                            }}
+                          >
+                            {detectedType === 'group'
+                              ? '👥 Group'
+                              : detectedType === 'page'
+                                ? '📄 Page'
+                                : '🔗 Tự nhận diện'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '0.45rem', color: 'var(--danger)', background: 'transparent' }}
+                            onClick={() => removePageRow(idx)}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                    <div>
+                      <button type="button" className="btn" style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }} onClick={addPageRow}>
+                        <Plus size={15} /> Thêm dòng nguồn khác
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
             <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', marginTop: '1rem', gap: '1rem' }}>
               <div className="form-group">
-                <label className="form-label">Max giờ:</label>
-                <input type="number" className="form-input" value={newSource.max_video_age_hours} onChange={e => setNewSource({...newSource, max_video_age_hours: parseInt(e.target.value) || 0})} />
+                <label className="form-label" htmlFor="page-max-hours">Max giờ:</label>
+                <input id="page-max-hours" type="number" className="form-input" value={newSource.max_video_age_hours} onChange={e => setNewSource({...newSource, max_video_age_hours: parseInt(e.target.value) || 0})} />
               </div>
               <div className="form-group">
-                <label className="form-label">Toạ độ Delogo:</label>
-                <input type="text" className="form-input" placeholder="x=683:y=231:w=280:h=85" value={newSource.delogo} onChange={e => setNewSource({...newSource, delogo: e.target.value})} />
+                <label className="form-label" htmlFor="page-delogo">Toạ độ Delogo:</label>
+                <input id="page-delogo" type="text" className="form-input" placeholder="x=683:y=231:w=280:h=85" value={newSource.delogo} onChange={e => setNewSource({...newSource, delogo: e.target.value})} autoCorrect="off" autoCapitalize="none" spellCheck={false} />
               </div>
             </div>
             <div className="form-group" style={{ marginTop: '1rem' }}>
@@ -606,27 +1145,49 @@ export default function ToolFacebook() {
                 <input type="checkbox" checked={newSource.hide_chrome} onChange={e => setNewSource({...newSource, hide_chrome: e.target.checked})} />
                 <span>Ẩn Chrome (chạy ngầm không hiển thị cửa sổ)</span>
               </label>
-              <p style={{ color: 'var(--text-secondary)', marginTop: '0.35rem', fontSize: '0.8rem' }}>
-                Chrome vẫn mở ChatGPT tạo kịch bản như bình thường nhưng chạy ẩn. Kênh cần đăng nhập ChatGPT trước rồi mới bật được.
-              </p>
             </div>
-            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.5rem' }}>
-              <button className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={handleAddSource}>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
+              <button type="button" className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={handleAddSource}>
                 {editingSourceId ? <Save size={18} /> : <Plus size={18} />}
-                {editingSourceId ? 'Lưu Page' : 'Thêm Page'}
+                {editingSourceId ? 'Lưu Page' : `Thêm nguồn Page cho ${selectedPageChannels.length} kênh`}
               </button>
               {editingSourceId && (
-                <button className="btn" onClick={cancelEditSource}><X size={18} /> Hủy</button>
+                <button type="button" className="btn" onClick={cancelEditSource}><X size={18} /> Hủy</button>
               )}
             </div>
           </div>
 
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3>Nguồn Page đang theo dõi</h3>
-              <button className="btn" style={{ background: 'var(--sidebar-bg)' }} onClick={fetchSources}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <h3>Nguồn Page đang theo dõi ({sources.length})</h3>
+              <button type="button" className="btn" style={{ background: 'var(--sidebar-bg)' }} onClick={fetchSources}>
                 <RefreshCw size={16} /> Làm mới
               </button>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.85rem' }}>
+              <button
+                type="button"
+                className={`btn ${pageFilterChannel === 'ALL' ? 'btn-primary' : ''}`}
+                style={{ padding: '0.28rem 0.65rem', fontSize: '0.78rem' }}
+                onClick={() => setPageFilterChannel('ALL')}
+              >
+                Tất cả ({sources.length})
+              </button>
+              {uniqueChannels.map(ch => {
+                const count = sources.filter(s => getFacebookChannelId(s) === ch).length;
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    className={`btn ${pageFilterChannel === ch ? 'btn-primary' : ''}`}
+                    style={{ padding: '0.28rem 0.65rem', fontSize: '0.78rem' }}
+                    onClick={() => setPageFilterChannel(ch)}
+                  >
+                    {ch} ({count})
+                  </button>
+                );
+              })}
             </div>
 
             <div style={{ marginTop: '1rem', overflowX: 'auto' }}>
@@ -636,6 +1197,7 @@ export default function ToolFacebook() {
                     <th style={{ padding: '0.5rem' }}>ID kênh đích</th>
                     <th style={{ padding: '0.5rem' }}>Tên Nguồn</th>
                     <th style={{ padding: '0.5rem' }}>URL</th>
+                    <th style={{ padding: '0.5rem' }}>Mốc bài gần nhất</th>
                     <th style={{ padding: '0.5rem' }}>Max Giờ</th>
                     <th style={{ padding: '0.5rem' }}>Delogo</th>
                     <th style={{ padding: '0.5rem' }}>Ẩn Chrome</th>
@@ -643,26 +1205,37 @@ export default function ToolFacebook() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sources.map(s => (
+                  {sources
+                    .filter(s => pageFilterChannel === 'ALL' || getFacebookChannelId(s) === pageFilterChannel)
+                    .map(s => (
                     <tr key={s.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
                       <td style={{ padding: '0.5rem', fontWeight: 'bold' }}>{getFacebookChannelId(s)}</td>
                       <td style={{ padding: '0.5rem' }}>{s.source_name}</td>
                       <td style={{ padding: '0.5rem', color: 'var(--info)' }}>{s.source_url}</td>
+                      <td style={{ padding: '0.5rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        {s.last_video_id ? (
+                          <span title={s.last_scan_at ? `Quét lúc: ${new Date(s.last_scan_at).toLocaleString('vi-VN')}` : ''}>
+                            📌 <code>{s.last_video_id}</code>
+                          </span>
+                        ) : (
+                          <span>Chưa quét</span>
+                        )}
+                      </td>
                       <td style={{ padding: '0.5rem' }}>{s.max_video_age_hours}</td>
                       <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>{s.delogo || 'Không'}</td>
                       <td style={{ padding: '0.5rem' }}>{s.hide_chrome ? 'Có' : 'Không'}</td>
                       <td style={{ padding: '0.5rem' }}>
-                        <button className="btn" style={{ background: 'transparent', color: 'var(--info)', padding: '0.25rem' }} onClick={() => handleEditSource(s)}>
+                        <button type="button" className="btn" style={{ background: 'transparent', color: 'var(--info)', padding: '0.25rem' }} onClick={() => handleEditSource(s)}>
                           <Pencil size={16} />
                         </button>
-                        <button className="btn" style={{ background: 'transparent', color: 'var(--danger)', padding: '0.25rem' }} onClick={() => handleDeleteSource(s.id)}>
+                        <button type="button" className="btn" style={{ background: 'transparent', color: 'var(--danger)', padding: '0.25rem' }} onClick={() => handleDeleteSource(s.id)}>
                           <Trash2 size={16} />
                         </button>
                       </td>
                     </tr>
                   ))}
                   {sources.length === 0 && (
-                    <tr><td colSpan={7} style={{ padding: '1rem', textAlign: 'center', color: 'var(--text-secondary)' }}>Chưa có nguồn Page.</td></tr>
+                    <tr><td colSpan={8} style={{ padding: '1rem', textAlign: 'center', color: 'var(--text-secondary)' }}>Chưa có nguồn Page.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -674,8 +1247,10 @@ export default function ToolFacebook() {
       {activeTab === 'groups' && (
         <FacebookGroupSourcesPanel
           sources={groupSources}
+          channels={uniqueChannels}
           auth={facebookAuth}
           onRefresh={fetchGroupSources}
+          onRefreshPages={fetchSources}
           onLogin={handleFacebookLogin}
         />
       )}
@@ -777,162 +1352,80 @@ export default function ToolFacebook() {
       )}
 
       {activeTab === 'display' && (
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h3>Chữ tiêu đề trên video Facebook</h3>
-            <button className="btn btn-success" onClick={handleSaveChannelProfile} disabled={!selectedChannel}>
-              <Save size={18} /> Lưu cấu hình
-            </button>
-          </div>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: '1rem', fontSize: '0.85rem' }}>
-            Tiêu đề hiển thị xuyên suốt video. Ở đoạn có Frame Title nó dùng "Vị trí Y
-            trên Frame Title"; khi video chuyển sang Frame Content nó tự chuyển xuống
-            "Vị trí Y trên Frame Content". Chữ dài sẽ tự xuống dòng và tự thu nhỏ, không
-            bị cắt bằng dấu ba chấm.
-          </p>
-
-          <div className="form-group" style={{ marginBottom: '1rem' }}>
-            <label className="form-label">Chọn ID kênh đích:</label>
+        <div>
+          <div className="channel-select-bar">
+            <label>🎯 Chọn kênh:</label>
             <select className="form-select" value={selectedChannel} onChange={e => handleChannelSelect(e.target.value)}>
               <option value="">-- Chọn kênh --</option>
               {uniqueChannels.map(ch => <option key={ch} value={ch}>{ch}</option>)}
             </select>
+            <button className="btn btn-success" onClick={handleSaveChannelProfile} disabled={!selectedChannel}>
+              <Save size={18} /> Lưu Cấu Hình
+            </button>
           </div>
 
           {!selectedChannel ? (
-            <p style={{ color: 'var(--text-secondary)' }}>Hãy chọn kênh để cấu hình chữ.</p>
+            <div className="card">
+              <p style={{ color: 'var(--text-secondary)', margin: 0 }}>👆 Hãy chọn kênh để căn chỉnh chữ trên video Facebook.</p>
+            </div>
           ) : (
-            <>
-              <div
-                style={{
-                  marginBottom: '1.25rem',
-                  padding: '1rem',
-                  border: '1px solid var(--border)',
-                  borderRadius: '12px',
-                  background: 'rgba(15, 23, 42, 0.28)'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '1rem' }}>
-                  <div>
-                    <strong style={{ display: 'block' }}>Xem trước và kéo title trực tiếp</strong>
-                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
-                      Kéo khung chữ để đổi vị trí; kéo ô vuông góc phải dưới để phóng to hoặc thu nhỏ.
-                    </span>
-                  </div>
-                  <div role="tablist" aria-label="Chọn khung xem trước title Facebook" style={{ display: 'flex', gap: '0.5rem' }}>
+            <div className="visual-editors-grid">
+              <TitlePositionEditor
+                channelId={selectedChannel}
+                label="🎬 Frame Title — Căn text Tiêu đề (Mở đầu)"
+                frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_intro.png`}
+                sampleText="Tiêu đề Facebook mẫu nhiều dòng để căn chỉnh đẹp"
+                yStart={facebookIntroY}
+                yEnd={Number(channelConfig.text_y2 || facebookIntroY + 0.14)}
+                xOffset={facebookTitleXOffset}
+                boxWidth={facebookTitleWidth}
+                fontSize={facebookTitleSize}
+                color={String(channelConfig.text_color || '#ffffff')}
+                strokeWidth={Number(channelConfig.text_stroke ?? 0)}
+                strokeColor={String(channelConfig.text_stroke_color || '#000000')}
+                textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
+                fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
+                onChange={(updates) => handleFacebookTitleEditorChange(updates, 'intro')}
+              />
+
+              <TitlePositionEditor
+                channelId={selectedChannel}
+                label="📝 Frame Content — Căn text Tiêu đề (Nội dung)"
+                frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_content.png`}
+                sampleText="Tiêu đề Facebook mẫu hiển thị ở phần nội dung"
+                yStart={facebookContentY}
+                xOffset={facebookTitleXOffset}
+                boxWidth={facebookTitleWidth}
+                fontSize={facebookTitleSize}
+                color={String(channelConfig.text_color || '#ffffff')}
+                strokeWidth={Number(channelConfig.text_stroke ?? 0)}
+                strokeColor={String(channelConfig.text_stroke_color || '#000000')}
+                textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
+                fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
+                extraHeaderAction={
+                  rawContentY > 0 ? (
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={titlePreviewMode === 'intro'}
-                      className={`tiktok-btn ${titlePreviewMode === 'intro' ? 'tiktok-btn--primary' : 'tiktok-btn--outline'}`}
-                      onClick={() => setTitlePreviewMode('intro')}
+                      onClick={() => handleConfigField('text_y_content', 0)}
+                      title="Đặt lại vị trí Y Frame Content về tự động (thấp hơn Frame Title)"
+                      style={{
+                        padding: '3px 8px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        border: '1px solid #cbd5e1',
+                        background: '#ffffff',
+                        color: '#334155',
+                        cursor: 'pointer',
+                      }}
                     >
-                      Frame Title
+                      ↺ Tự động Y
                     </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={titlePreviewMode === 'content'}
-                      className={`tiktok-btn ${titlePreviewMode === 'content' ? 'tiktok-btn--primary' : 'tiktok-btn--outline'}`}
-                      onClick={() => setTitlePreviewMode('content')}
-                    >
-                      Frame Content
-                    </button>
-                  </div>
-                </div>
-
-                <TitlePositionEditor
-                  channelId={selectedChannel}
-                  frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/${titlePreviewMode === 'intro' ? 'frame_intro.png' : 'frame_content.png'}`}
-                  sampleText={titlePreviewMode === 'intro' ? 'TITLE FACEBOOK - KHUNG MỞ ĐẦU' : 'TITLE FACEBOOK - KHUNG NỘI DUNG'}
-                  yStart={titlePreviewMode === 'intro' ? facebookIntroY : facebookContentY}
-                  xOffset={facebookTitleXOffset}
-                  boxWidth={facebookTitleWidth}
-                  fontSize={facebookTitleSize}
-                  color={String(channelConfig.text_color || '#ffffff')}
-                  onChange={(updates) => handleFacebookTitleEditorChange(updates, titlePreviewMode)}
-                />
-
-                {titlePreviewMode === 'content' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.9rem', flexWrap: 'wrap' }}>
-                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
-                      {rawContentY > 0
-                        ? 'Frame Content đang dùng vị trí riêng đã khóa.'
-                        : 'Frame Content đang dùng vị trí tự động thấp hơn Frame Title.'}
-                    </span>
-                    {rawContentY > 0 && (
-                      <button
-                        type="button"
-                        className="tiktok-btn tiktok-btn--outline"
-                        onClick={() => handleConfigField('text_y_content', 0)}
-                      >
-                        Dùng lại vị trí tự động
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
-              <div className="form-group">
-                <label className="form-label">Vị trí Y trên Frame Title (0 - 1):</label>
-                <input
-                  type="number" className="form-input" step="0.01" min="0" max="1"
-                  value={channelConfig.text_y1 ?? 0.73}
-                  onChange={e => handleConfigField('text_y1', parseFloat(e.target.value) || 0)}
-                />
-                <small style={{ color: 'var(--text-secondary)' }}>0.73 = 73% chiều cao khung.</small>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Vị trí Y trên Frame Content (0 - 1):</label>
-                <input
-                  type="number" className="form-input" step="0.01" min="0" max="1"
-                  value={channelConfig.text_y_content ?? 0}
-                  onChange={e => handleConfigField('text_y_content', parseFloat(e.target.value) || 0)}
-                />
-                <small style={{ color: 'var(--text-secondary)' }}>
-                  Để 0 = tự đặt thấp hơn Frame Title một khoảng.
-                </small>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Vị trí X từ mép trái (px):</label>
-                <input
-                  type="number" className="form-input" step="1"
-                  value={channelConfig.text_x ?? 0}
-                  onChange={e => handleConfigField('text_x', parseInt(e.target.value) || 0)}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Cỡ chữ:</label>
-                <input
-                  type="number" className="form-input" step="1" min="20" max="120"
-                  value={channelConfig.text_size ?? 50}
-                  onChange={e => handleConfigField('text_size', parseInt(e.target.value) || 50)}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Màu chữ:</label>
-                <input
-                  type="color" className="form-input" style={{ height: '42px', padding: '4px' }}
-                  value={channelConfig.text_color ?? '#ffffff'}
-                  onChange={e => handleConfigField('text_color', e.target.value)}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Bề rộng vùng chữ (0 - 1):</label>
-                <input
-                  type="number" className="form-input" step="0.01" min="0.2" max="1"
-                  value={channelConfig.text_w ?? 0.85}
-                  onChange={e => handleConfigField('text_w', parseFloat(e.target.value) || 0.85)}
-                />
-              </div>
-              </div>
-            </>
+                  ) : null
+                }
+                onChange={(updates) => handleFacebookTitleEditorChange(updates, 'content')}
+              />
+            </div>
           )}
         </div>
       )}

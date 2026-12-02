@@ -73,9 +73,13 @@ sys.path.insert(0, PROJECT_ROOT)
 from shared.core.experiment_manager import apply_experiment_metadata
 from shared.core.prompt_builder import build_prompt, resolve_prompt_experiment
 from shared.core.chatgpt_logger import save_chatgpt_log
-from apps.creator_facebook.facebook_pipeline.hook_mode import build_hook_prompt
+from apps.creator_facebook.facebook_pipeline.hook_mode import (
+    build_hook_prompt,
+    build_low_data_fallback_prompt_note,
+)
 from apps.creator_facebook.facebook_pipeline.title_mode import build_title_only_prompt
 from apps.creator_facebook.facebook_pipeline.source_config import (
+    EDIT_MODE_FULL_AI,
     EDIT_MODE_HOOK_THEN_ORIGINAL,
     EDIT_MODE_TITLE_ONLY,
     EDIT_MODE_TITLE_SCRIPT,
@@ -1318,6 +1322,7 @@ def login_chatgpt_interactive(is_tele_bot: bool = False, profile_id: str | None 
         context = p.chromium.launch_persistent_context(
             user_data_dir=profile_dir,
             headless=False,
+            ignore_default_args=["--disable-extensions", "--disable-component-extensions-with-background-pages"],
             args=[
                 "--no-sandbox",
                 "--test-type",
@@ -1332,11 +1337,21 @@ def login_chatgpt_interactive(is_tele_bot: bool = False, profile_id: str | None 
             timezone_id="Asia/Ho_Chi_Minh",
             # Không set user_agent → dùng UA mặc định của Chrome = tự nhiên nhất
         )
+        try:
+            from shared.core.chatgpt_cookie_importer import attach_cookie_importer_ui
+            attach_cookie_importer_ui(context)
+        except Exception:
+            pass
 
         page = context.pages[0] if context.pages else context.new_page()
         page.goto("https://chatgpt.com/", wait_until="domcontentloaded")
+        try:
+            from shared.core.chatgpt_cookie_importer import attach_cookie_importer_ui
+            attach_cookie_importer_ui(context)
+        except Exception:
+            pass
 
-        print("🌐 Chrome đã mở. Hãy đăng nhập ChatGPT...")
+        print("🌐 Chrome đã mở. Bạn có thể đăng nhập trực tiếp hoặc bấm nút '🍪 Dán Cookie ChatGPT' ở góc trên bên phải!")
         print()
         wait_for_login_finish(context)
 
@@ -1439,6 +1454,7 @@ def analyze_video_with_chatgpt(
             channel_id=clean_id,
             extra_content=extra_content,
             repair_instruction=repair_instruction,
+            whisper_transcript=whisper_transcript,
         )
     elif edit_mode == EDIT_MODE_TITLE_ONLY:
         # Mode chỉ viết lại tiêu đề: prompt ngắn, JSON nhỏ, không sinh script.
@@ -1476,6 +1492,8 @@ def analyze_video_with_chatgpt(
                 "viết gọn nhưng vẫn đủ Mở đầu - Thân bài - Kết thúc.\n"
                 "- should_make_video bắt buộc là true vì người dùng đã duyệt video."
             )
+        elif edit_mode == EDIT_MODE_FULL_AI:
+            title_script_override = build_low_data_fallback_prompt_note()
         full_prompt = build_prompt(
             prompt_text,
             clean_id,
@@ -1622,52 +1640,53 @@ def analyze_video_with_chatgpt(
                         raw_text = existing_text
                         break
 
-                # Upload video
-                print("      📎 Upload video...")
-                file_input = page.locator("input[type='file']")
-                try:
-                    if file_input.count() == 0:
-                        raise RuntimeError("Không tìm thấy nút upload file")
-                    file_input.first.set_input_files(video_path)
-                except Exception as upload_start_error:
-                    chat_url = remember_active_chat_url(page, chat_url)
-                    rate_limited = dismiss_rate_limit_dialog(page)
-                    if rate_limited:
-                        print(f"      ⏳ Upload bị chặn bởi 'Too many requests' (lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); "
-                              f"đã bấm Got it, nghỉ {RATE_LIMIT_RETRY_WAIT_SECONDS}s rồi tải lại đúng chat...")
-                    else:
-                        print(f"      🔄 Không bắt đầu được upload: {upload_start_error}. "
-                              f"Tải lại đúng chat sau {RECOVERY_RELOAD_WAIT_SECONDS}s...")
-                    time.sleep(
-                        RATE_LIMIT_RETRY_WAIT_SECONDS
-                        if rate_limited else RECOVERY_RELOAD_WAIT_SECONDS
-                    )
-                    continue
+                # Upload video (chỉ upload khi có file thực tế; chế độ text-only viết lại hook bỏ qua bước này)
+                if video_path and os.path.exists(video_path):
+                    print("      📎 Upload video...")
+                    file_input = page.locator("input[type='file']")
+                    try:
+                        if file_input.count() == 0:
+                            raise RuntimeError("Không tìm thấy nút upload file")
+                        file_input.first.set_input_files(video_path)
+                    except Exception as upload_start_error:
+                        chat_url = remember_active_chat_url(page, chat_url)
+                        rate_limited = dismiss_rate_limit_dialog(page)
+                        if rate_limited:
+                            print(f"      ⏳ Upload bị chặn bởi 'Too many requests' (lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); "
+                                  f"đã bấm Got it, nghỉ {RATE_LIMIT_RETRY_WAIT_SECONDS}s rồi tải lại đúng chat...")
+                        else:
+                            print(f"      🔄 Không bắt đầu được upload: {upload_start_error}. "
+                                  f"Tải lại đúng chat sau {RECOVERY_RELOAD_WAIT_SECONDS}s...")
+                        time.sleep(
+                            RATE_LIMIT_RETRY_WAIT_SECONDS
+                            if rate_limited else RECOVERY_RELOAD_WAIT_SECONDS
+                        )
+                        continue
 
-                upload_status = wait_for_video_upload(page, video_path)
-                chat_url = remember_active_chat_url(page, chat_url)
-                if upload_status != UPLOAD_READY:
-                    if upload_status == UPLOAD_RATE_LIMITED:
-                        print(f"      ⏳ ChatGPT báo 'Too many requests' trong lúc upload "
-                              f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); đã bấm Got it.")
-                    else:
-                        try:
-                            debug_dir = os.path.join(APP_DIR, "data", "logs")
-                            os.makedirs(debug_dir, exist_ok=True)
-                            debug_path = os.path.join(
-                                debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
-                            )
-                            page.screenshot(path=debug_path)
-                            print(f"         📸 Screenshot upload: {debug_path}")
-                        except Exception:
-                            pass
-                        print("      🔄 Upload chưa thành công; sẽ tải lại đúng cuộc chat hiện tại.")
-                    time.sleep(
-                        RATE_LIMIT_RETRY_WAIT_SECONDS
-                        if upload_status == UPLOAD_RATE_LIMITED
-                        else RECOVERY_RELOAD_WAIT_SECONDS
-                    )
-                    continue
+                    upload_status = wait_for_video_upload(page, video_path)
+                    chat_url = remember_active_chat_url(page, chat_url)
+                    if upload_status != UPLOAD_READY:
+                        if upload_status == UPLOAD_RATE_LIMITED:
+                            print(f"      ⏳ ChatGPT báo 'Too many requests' trong lúc upload "
+                                  f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); đã bấm Got it.")
+                        else:
+                            try:
+                                debug_dir = os.path.join(APP_DIR, "data", "logs")
+                                os.makedirs(debug_dir, exist_ok=True)
+                                debug_path = os.path.join(
+                                    debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
+                                )
+                                page.screenshot(path=debug_path)
+                                print(f"         📸 Screenshot upload: {debug_path}")
+                            except Exception:
+                                pass
+                            print("      🔄 Upload chưa thành công; sẽ tải lại đúng cuộc chat hiện tại.")
+                        time.sleep(
+                            RATE_LIMIT_RETRY_WAIT_SECONDS
+                            if upload_status == UPLOAD_RATE_LIMITED
+                            else RECOVERY_RELOAD_WAIT_SECONDS
+                        )
+                        continue
 
                 # Điền prompt vào ô chat
                 try:

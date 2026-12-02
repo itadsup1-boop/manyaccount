@@ -28,7 +28,7 @@ def _extract_gray_frame(path, timestamp, W=135, H=240):
     return data[:W * H] if r.returncode == 0 and len(data) >= W * H else None
 
 
-def detect_logo_regions(video_path: str, scale_w=135, scale_h=240, corner_frac=0.27):
+def detect_logo_regions(video_path: str, scale_w=135, scale_h=240, corner_frac=0.25, allowed_corners=("top_right",), corner_frac_w=0.44, corner_frac_h=None):
     """
     Detect static watermark/logo regions in the 4 corners of a video.
 
@@ -65,14 +65,18 @@ def detect_logo_regions(video_path: str, scale_w=135, scale_h=240, corner_frac=0
         THRESHOLD = 25 * (len(frames) - 1)
 
         # Corner scan area
-        cw = int(scale_w * corner_frac)
-        ch = int(scale_h * corner_frac)
-        corners = {
+        frac_w = corner_frac if corner_frac_w is None else corner_frac_w
+        frac_h = corner_frac if corner_frac_h is None else corner_frac_h
+        cw = int(scale_w * frac_w)
+        ch = int(scale_h * frac_h)
+        all_corners = {
             "top_left":     (0,              0,               cw, ch),
             "top_right":    (scale_w - cw,   0,               cw, ch),
             "bottom_left":  (0,              scale_h - ch,    cw, ch),
             "bottom_right": (scale_w - cw,   scale_h - ch,    cw, ch),
         }
+        allowed_set = set(allowed_corners) if allowed_corners is not None else set(all_corners.keys())
+        corners = {k: v for k, v in all_corners.items() if k in allowed_set}
 
         scale_x = 1080 / scale_w
         scale_y = 1920 / scale_h
@@ -95,11 +99,20 @@ def detect_logo_regions(video_path: str, scale_w=135, scale_h=240, corner_frac=0
             if (max_x - min_x) < 4 or (max_y - min_y) < 4:
                 continue
 
-            pad = 4
-            abs_x = max(0, int((min_x - pad) * scale_x))
-            abs_y = max(0, int((min_y - pad) * scale_y))
-            abs_w = min(1080 - abs_x, int((max_x - min_x + pad * 2 + 1) * scale_x))
-            abs_h = min(1920 - abs_y, int((max_y - min_y + pad * 2 + 1) * scale_y))
+            pad_x = 3
+            pad_y = 2
+            zone_x0 = int(cx * scale_x)
+            zone_y0 = int(cy * scale_y)
+            zone_x1 = min(1080, int((cx + ccw) * scale_x))
+            zone_y1 = min(1920, int((cy + cch) * scale_y))
+            abs_x = max(zone_x0, int((min_x - pad_x) * scale_x))
+            abs_y = max(zone_y0, int((min_y - pad_y) * scale_y))
+            abs_x1 = min(zone_x1, int((max_x + pad_x + 1) * scale_x))
+            abs_y1 = min(zone_y1, int((max_y + pad_y + 1) * scale_y))
+            abs_w = max(0, abs_x1 - abs_x)
+            abs_h = max(0, abs_y1 - abs_y)
+            if abs_w < 16 or abs_h < 16:
+                continue
 
             results.append((abs_x, abs_y, abs_w, abs_h))
 

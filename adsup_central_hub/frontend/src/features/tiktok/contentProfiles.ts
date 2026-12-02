@@ -12,11 +12,26 @@ export const DEFAULT_SUBTITLE_SETTINGS = {
 };
 export const DEFAULT_TITLE_TEXT_SETTINGS = {
   text_color: '#ffffff',
-  stroke_width: 0,
+  stroke_width: 2,
+  stroke_color: '#000000',
+  text_align: 'left' as 'left' | 'center' | 'right',
   font_size: 50,
   box_y_start: 0.7,
   box_y_end: 0.82,
   box_width_percentage: 0.85,
+  box_x_offset: 0,
+  position_mode: 'manual',
+  font_filename: 'Inter_18pt-Bold.ttf'
+};
+export const DEFAULT_CONTENT_TEXT_SETTINGS = {
+  text_color: '#ffffff',
+  stroke_width: 0,
+  stroke_color: '#000000',
+  text_align: 'left' as 'left' | 'center' | 'right',
+  font_size: 45,
+  box_y_start: 0.73,
+  box_y_end: 0.83,
+  box_width_percentage: 0.65,
   box_x_offset: 0,
   position_mode: 'manual',
   font_filename: 'Inter_18pt-Bold.ttf'

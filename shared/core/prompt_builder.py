@@ -23,16 +23,11 @@ TARGET_VIDEO_LENGTH = (
 )
 
 NEWSROOM_SCRIPT_STANDARD = """QUY CHUẨN LỜI DẪN BẢN TIN — ƯU TIÊN CAO
-- Viết như một biên tập viên đang dẫn bản tin hiện đại, không viết như người đang xem và mô tả từng khung hình.
-- BẮT BUỘC 100% TIẾNG VIỆT CÓ DẤU CHUẨN XÁC: Toàn bộ tiêu đề, hook, kịch bản (script_voice), visual_query bắt buộc phải viết bằng tiếng Việt có dấu chuẩn mực, đúng chính tả. TUYỆT ĐỐI CẤM viết tiếng Việt không dấu (như "Vat the bang go..."). Nếu kịch bản có >= 30% từ không dấu sẽ bị loại bỏ ngay lập tức.
-- MÔ TẢ ẢNH BÁO CHÍ THỰC TẾ: Mọi visual_query và image_prompts phải là từ khóa tìm kiếm ảnh báo chí thật ngoài đời (5-9 từ, có nhân vật/vật thể/địa danh cụ thể từ bài báo). Tuyệt đối cấm từ ngữ trừu tượng ("sự chênh lệch", "khái niệm", "không khí lạnh") hoặc hình vẽ minh họa ("sơ đồ", "vector", "3D").
-- Mục tiêu 50-55 giây: hook 10-16 từ, script_voice 140-150 từ. Quy chuẩn này ưu tiên hơn mọi mô tả thời lượng cũ còn sót trong hồ sơ kênh.
-- Hình ảnh chỉ là bằng chứng hỗ trợ. Tối đa 20% lời thoại dùng để tả chi tiết nhìn thấy; không kể tuần tự máy quay, góc quay hoặc cảnh tiếp theo.
-- Không lặp các cách dẫn như “video cho thấy”, “phần mô tả”, “hình ảnh cho thấy”, “máy quay”, “góc quay”, “xuất hiện”. Nếu dữ kiện chỉ có trong caption, ghi nguồn một lần thật tự nhiên rồi tiếp tục dẫn tin.
-- Mạch lời bắt buộc: sự kiện chính → bối cảnh cần thiết → diễn biến hoặc dữ kiện nổi bật → ý nghĩa/tác động → payoff và câu chốt.
-- Dùng động từ cụ thể, từ nối tự nhiên và nhịp câu dài-ngắn xen kẽ. Giọng có cảm xúc phù hợp sự kiện nhưng không cường điệu, phán xét hoặc bịa thêm.
-- Mỗi câu phải làm câu chuyện tiến lên. Không dùng nhiều câu để diễn đạt lại cùng một hình ảnh hay cùng một ý.
-- Nếu nguồn không đủ dữ kiện cho một bản tin 50 giây an toàn, đặt should_make_video=false; không kéo dài bằng mô tả khung hình hoặc suy đoán."""
+- Dẫn tin như biên tập viên hiện đại: đi thẳng vào sự kiện/xung đột/tác động, KHÔNG mô tả khung hình hay liệt kê mốc năm kiểu Wikipedia.
+- 100% tiếng Việt có dấu chuẩn, không viết tắt, không bịa dữ kiện. Nếu nguồn thiếu chất liệu để kể hay, đặt should_make_video=false.
+- Mục tiêu chuẩn 50-55 giây (hook 10-16 từ + script_voice 140-150 từ), trừ khi mục CHẾ ĐỘ BIÊN TẬP ĐẶC BIỆT quy định độ dài khác.
+- Mọi visual_query và image_prompts phải là từ khóa ảnh báo chí thật (5-9 từ, nhân vật/vật thể/địa danh cụ thể, cấm từ trừu tượng/vector/3D).
+- Mạch lời: sự kiện đắt giá → bối cảnh gọn → bước ngoặt/bằng chứng → tác động trực diện → câu chốt có dư âm."""
 try:
     from dotenv import load_dotenv
 
@@ -479,7 +474,7 @@ def build_output_schema(
         variable = str(experiment_assignment.get("experiment_variable") or "")
         if variable in schema:
             schema[variable] = experiment_assignment.get("experiment_value")
-    return json.dumps(schema, ensure_ascii=False, indent=2)
+    return json.dumps(schema, ensure_ascii=False, separators=(",", ": "))
 
 
 def resolve_prompt_experiment(
@@ -554,7 +549,7 @@ def build_prompt(
     include_output_schema: bool = True,
     edit_mode_override: str = "",
 ) -> str:
-    """Ghép prompt theo cùng một thứ tự ưu tiên cho mọi pipeline."""
+    """Ghép prompt gọn, sắc theo thứ tự ưu tiên cao nhất ở đầu (Playbook & Few-Shot lên trước)."""
     sections = [
         str(base_prompt or "").strip(),
         build_channel_instruction(
@@ -562,19 +557,62 @@ def build_prompt(
             source_type=source_type,
             operator_profiles=operator_profiles,
         ),
-        NEWSROOM_SCRIPT_STANDARD,
     ]
+
+    # Đưa BÀI HỌC TỰ HỌC + FEW-SHOT HOOK THẮNG/FLOP lên ngay sau Hồ sơ kênh (vị trí ưu tiên cao nhất)
+    learning_lines: list[str] = []
+    if performance_lessons is not None:
+        formatted = _format_value(performance_lessons)
+        if formatted:
+            learning_lines.append(formatted)
+    else:
+        from shared.core.channel_learning import load_prompt_learning_bundle
+
+        bundle = load_prompt_learning_bundle(channel_id)
+        for lesson in bundle.get("prompt_lessons") or []:
+            learning_lines.append(f"- {lesson}")
+        winners = bundle.get("winning_hooks") or []
+        if winners:
+            learning_lines.append(
+                "🔥 MẪU HOOK THẮNG THẬT CỦA KÊNH (học nhịp & góc mở, không chép dữ kiện): "
+                + " | ".join(f'"{h}"' for h in winners[:3])
+            )
+        flops = bundle.get("losing_examples") or []
+        if flops:
+            learning_lines.append(
+                "❄️ MẪU HOOK FLOP CẦN NÉ TUYỆT ĐỐI: "
+                + " | ".join(f'"{h}"' for h in flops[:3])
+            )
+    if learning_lines:
+        sections.append(
+            "BÀI HỌC HIỆU SUẤT ĐÃ ĐỦ MẪU (ƯU TIÊN CAO)\n"
+            + "\n".join(learning_lines)
+            + "\n(Chỉ áp dụng cho góc kể chuyện & văn phong; không được bịa dữ kiện nguồn.)"
+        )
+
+    try:
+        from shared.core.prompt_audit_optimizer import load_active_prompt_directive
+
+        active_directive = load_active_prompt_directive(channel_id)
+    except Exception:
+        active_directive = ""
+    if active_directive:
+        sections.append(
+            "CHỈ ĐẠO NỘI DUNG TỐI ƯU (ƯU TIÊN CAO — CHỈ ÁP DỤNG CHO VĂN PHONG, KHÔNG ĐỔI JSON)\n"
+            f"{active_directive}"
+        )
+
+    sections.append(NEWSROOM_SCRIPT_STANDARD)
+
     tiktok_topic_gate_enabled = str(
         os.environ.get("TIKTOK_TOPIC_GATE", "off")
     ).strip().lower() in {"1", "true", "yes", "on"}
     if source_type == "tiktok" and not tiktok_topic_gate_enabled:
         sections.append(
             "DUYỆT NGUỒN TIKTOK BỞI OPERATOR\n"
-            "Nguồn TikTok đã được operator kiểm tra và duyệt trước khi đưa vào pipeline. "
-            "Không được từ chối video chỉ vì lệch topic/định vị của kênh đầu ra; hãy đặt "
-            "topic_fit=true và tiếp tục viết theo đúng hình ảnh, âm thanh, caption thực tế. "
-            "Chỉ đặt should_make_video=false khi thiếu file video, không đọc được hình/âm thanh, "
-            "thiếu bằng chứng nghiêm trọng hoặc nội dung không thể dựng an toàn."
+            "Nguồn TikTok đã qua bộ định tuyến kênh. Đặt topic_fit=true và viết theo đúng nội dung thực tế; "
+            "chỉ đặt should_make_video=false khi video nhạt không có câu chuyện, tin đồn chưa kiểm chứng, "
+            "hoặc thiếu hình/âm thanh/bằng chứng nghiêm trọng."
         )
     assignment = experiment_assignment
     if assignment is None:
@@ -597,19 +635,6 @@ def build_prompt(
             "Giữ nguyên mọi thuộc tính ngoài biến trên và chép nguyên bốn field "
             "experiment_* vào JSON output."
         )
-
-    resolved_lessons = performance_lessons
-    if resolved_lessons is None:
-        from shared.core.channel_learning import load_prompt_learning
-
-        resolved_lessons = load_prompt_learning(channel_id)
-    lessons = _format_value(resolved_lessons)
-    if lessons:
-        sections.append(
-            "BÀI HỌC HIỆU SUẤT ĐÃ ĐỦ MẪU\n"
-            f"{lessons}\n"
-            "Chỉ dùng để ưu tiên cách thể hiện; không được thay thế dữ kiện nguồn."
-        )
     if EVIDENCE_GUARD_ENABLED:
         sections.append(
             "ADVANCED EVIDENCE CONTRACT\n"
@@ -624,8 +649,6 @@ def build_prompt(
     if repair_instruction.strip():
         sections.append(f"YÊU CẦU SỬA DUY NHẤT\n{repair_instruction.strip()}")
     if edit_mode_override.strip():
-        # Ghi đè quy tắc chung (ví dụ thời lượng 50-55s) cho chế độ biên tập
-        # đặc biệt; đặt ngay trước hợp đồng JSON để độ ưu tiên cao.
         sections.append(
             f"CHẾ ĐỘ BIÊN TẬP ĐẶC BIỆT — ƯU TIÊN CAO NHẤT\n{edit_mode_override.strip()}"
         )

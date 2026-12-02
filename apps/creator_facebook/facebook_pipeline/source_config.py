@@ -2,10 +2,73 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+PAGE_CHANNEL_MAP_PATH = Path(__file__).resolve().parents[1] / "data" / "page_source_channels.json"
+
+
+def _load_page_channel_map() -> dict[str, dict[str, Any]]:
+    if not PAGE_CHANNEL_MAP_PATH.exists():
+        return {}
+    try:
+        data = json.loads(PAGE_CHANNEL_MAP_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_page_source_channel_override(
+    source_url: Any,
+    id_tiktok: Any,
+    *,
+    hide_chrome: Any = None,
+    source_id: Any = None,
+) -> None:
+    clean_channel = str(id_tiktok or "").strip() or "Adsupnews"
+    raw_url = str(source_url or "").strip()
+    try:
+        norm_url = canonicalize_source_url(raw_url, SOURCE_TYPE_PAGE) if raw_url else ""
+    except ValueError:
+        norm_url = raw_url.rstrip("/")
+    mapping = _load_page_channel_map()
+    entry: dict[str, Any] = {"id_tiktok": clean_channel}
+    if hide_chrome is not None:
+        entry["hide_chrome"] = bool(hide_chrome)
+    if norm_url:
+        mapping[f"url:{norm_url.lower()}"] = entry
+    if source_id not in (None, ""):
+        mapping[f"id:{source_id}"] = entry
+    try:
+        PAGE_CHANNEL_MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PAGE_CHANNEL_MAP_PATH.write_text(
+            json.dumps(mapping, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def get_page_source_channel_override(source: Mapping[str, Any]) -> dict[str, Any]:
+    mapping = _load_page_channel_map()
+    if not mapping:
+        return {}
+    sid = source.get("id")
+    if sid not in (None, "") and f"id:{sid}" in mapping:
+        return dict(mapping[f"id:{sid}"])
+    raw_url = str(source.get("source_url") or "").strip()
+    if raw_url:
+        try:
+            norm_url = canonicalize_source_url(raw_url, SOURCE_TYPE_PAGE)
+        except ValueError:
+            norm_url = raw_url.rstrip("/")
+        if f"url:{norm_url.lower()}" in mapping:
+            return dict(mapping[f"url:{norm_url.lower()}"])
+    return {}
 
 
 SOURCE_TYPE_PAGE = "page"
@@ -259,6 +322,11 @@ def normalize_page_source_record(source: Mapping[str, Any]) -> dict[str, Any]:
     url = str(result.get("source_url") or "").strip()
     if is_group_url(url):
         raise ValueError("Bảng nguồn Page không nhận URL Facebook Group.")
+    override = get_page_source_channel_override(result)
+    if not str(result.get("id_tiktok") or "").strip() and override.get("id_tiktok"):
+        result["id_tiktok"] = override["id_tiktok"]
+    if "hide_chrome" not in result and "hide_chrome" in override:
+        result["hide_chrome"] = bool(override["hide_chrome"])
     result["source_type"] = SOURCE_TYPE_PAGE
     result["edit_mode"] = EDIT_MODE_FULL_AI
     result["max_videos_per_scan"] = DEFAULT_PAGE_MAX_VIDEOS_PER_SCAN

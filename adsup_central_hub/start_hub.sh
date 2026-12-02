@@ -49,32 +49,75 @@ cd "$DIR/frontend"
 npm run dev &
 FRONTEND_PID=$!
 
-# Start Cloudflare Tunnel (chạy ngầm - miễn phí, không giới hạn băng thông)
-echo "Starting Cloudflare Tunnel for port 5173..."
+# Đọc biến cấu hình Cloudflare Tunnel cố định từ TiktokNews/.env (nếu có)
+ENV_FILE="$PROJECT_ROOT/.env"
+_read_env_var() {
+    local key="$1"
+    if [ -f "$ENV_FILE" ]; then
+        grep -E "^[[:space:]]*${key}=" "$ENV_FILE" | tail -n 1 | sed -E "s/^[[:space:]]*${key}=//; s/^[\"']//; s/[\"'][[:space:]]*$//"
+    fi
+}
+CLOUDFLARE_TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-$(_read_env_var CLOUDFLARE_TUNNEL_TOKEN)}"
+CLOUDFLARE_PUBLIC_URL="${CLOUDFLARE_PUBLIC_URL:-$(_read_env_var CLOUDFLARE_PUBLIC_URL)}"
+
+# Start Cloudflare Tunnel (chạy ngầm)
 pkill -9 -f "cloudflared.*tunnel" >/dev/null 2>&1
 rm -f /tmp/cloudflared_adsup_hub.log
-cloudflared tunnel --config /dev/null --url http://localhost:5173 > /tmp/cloudflared_adsup_hub.log 2>&1 &
-CLOUDFLARED_PID=$!
-
-# Lấy link Cloudflare Tunnel từ log
 TUNNEL_URL=""
-for i in {1..30}; do
-    TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' /tmp/cloudflared_adsup_hub.log 2>/dev/null | head -n 1)
-    if [ -n "$TUNNEL_URL" ]; then
-        break
+TUNNEL_MODE="quick"
+
+if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
+    TUNNEL_MODE="named"
+    echo "Starting Cloudflare Named Tunnel (Link cố định)..."
+    cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN" > /tmp/cloudflared_adsup_hub.log 2>&1 &
+    CLOUDFLARED_PID=$!
+
+    TUNNEL_CONNECTED=0
+    for i in {1..20}; do
+        if grep -q "Registered tunnel connection" /tmp/cloudflared_adsup_hub.log 2>/dev/null; then
+            TUNNEL_CONNECTED=1
+            break
+        fi
+        sleep 1
+    done
+    if [ -n "$CLOUDFLARE_PUBLIC_URL" ]; then
+        TUNNEL_URL="$CLOUDFLARE_PUBLIC_URL"
+    elif [ $TUNNEL_CONNECTED -eq 1 ]; then
+        TUNNEL_URL="(Đã kết nối Named Tunnel — truy cập theo Public Hostname bạn đã gắn trên Cloudflare Zero Trust)"
     fi
-    sleep 1
-done
+else
+    echo "Starting Cloudflare Quick Tunnel (link tạm) for port 5173..."
+    cloudflared tunnel --config /dev/null --url http://localhost:5173 > /tmp/cloudflared_adsup_hub.log 2>&1 &
+    CLOUDFLARED_PID=$!
+
+    # Lấy link Cloudflare Tunnel từ log
+    for i in {1..30}; do
+        TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9.-]*\.trycloudflare\.com' /tmp/cloudflared_adsup_hub.log 2>/dev/null | head -n 1)
+        if [ -n "$TUNNEL_URL" ]; then
+            break
+        fi
+        sleep 1
+    done
+fi
 
 echo "=========================================="
 echo -e "✅ HỆ THỐNG ĐÃ KHỞI ĐỘNG THÀNH CÔNG THỐNG NHẤT!"
 echo -e "🌐 Truy cập Web Hub (Bài Báo, Facebook, TikTok, Video Affiliate) tại: http://localhost:5173"
 echo -e "🛍️ Tool Video Affiliate trực tiếp tại: http://localhost:5173/affiliate"
 echo -e "🔧 Backend API chạy tại: http://localhost:8000"
-if [ -n "$TUNNEL_URL" ]; then
-    echo -e "🚀 Link Cloudflare Tunnel (Remote): \033[0;36m${TUNNEL_URL}\033[0m"
+if [ "$TUNNEL_MODE" = "named" ]; then
+    if [ -n "$TUNNEL_URL" ]; then
+        echo -e "🔒 Link Cloudflare CỐ ĐỊNH: \033[0;32m${TUNNEL_URL}\033[0m"
+    else
+        echo -e "❌ Named Tunnel chưa kết nối được sau 20s. Xem log: /tmp/cloudflared_adsup_hub.log"
+    fi
 else
-    echo -e "❌ Không lấy được link Cloudflare Tunnel. Xem log: /tmp/cloudflared_adsup_hub.log"
+    if [ -n "$TUNNEL_URL" ]; then
+        echo -e "🚀 Link Cloudflare Tunnel (Tạm thời): \033[0;36m${TUNNEL_URL}\033[0m"
+        echo -e "💡 Muốn link CỐ ĐỊNH: thêm CLOUDFLARE_TUNNEL_TOKEN và CLOUDFLARE_PUBLIC_URL vào TiktokNews/.env"
+    else
+        echo -e "❌ Không lấy được link Cloudflare Tunnel. Xem log: /tmp/cloudflared_adsup_hub.log"
+    fi
 fi
 echo "=========================================="
 echo "Bấm Ctrl+C để tắt toàn bộ hệ thống."

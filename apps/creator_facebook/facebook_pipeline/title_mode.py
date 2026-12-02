@@ -57,6 +57,17 @@ def build_title_only_prompt(
         ),
         f"CAPTION/TIÊU ĐỀ GỐC\n{caption.strip()}",
     ]
+    try:
+        from shared.core.channel_learning import load_prompt_learning
+
+        learning_lessons = load_prompt_learning(channel_id)
+        if learning_lessons:
+            sections.append(
+                "BÀI HỌC HIỆU SUẤT KÊNH (CHỈ DÙNG ĐỂ VIẾT TIÊU ĐỀ HAY HƠN, KHÔNG BỊA DỮ KIỆN)\n"
+                + "\n".join(f"- {lesson}" for lesson in learning_lessons[:6])
+            )
+    except Exception:
+        pass
     if repair_instruction.strip():
         sections.append(f"YÊU CẦU SỬA\n{repair_instruction.strip()}")
     sections.append(

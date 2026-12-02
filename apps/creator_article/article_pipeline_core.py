@@ -54,6 +54,11 @@ from shared.core.quality_gate import (
     summarize_quality_gate,
 )
 from shared.core.source_ranker import rank_candidates, should_process_candidate
+from shared.core.story_dedup import (
+    build_story_fingerprint,
+    check_duplicate_story,
+    record_processed_story,
+)
 from shared.core.pipeline_state import PipelineLifecycle, PipelineStageError
 from shared.core.quality_log import append_pipeline_event, append_quality_event
 from shared.core.video_qa import run_video_qa
@@ -461,28 +466,60 @@ class ArticlePipelineCore:
                 source_type="article",
             )
             links_to_process = []
+            batch_fingerprints = []
             for candidate in ranked_candidates:
                 link = candidate.get("url", "")
+                normalized_cand_url = _normalize_article_url(link)
                 source_rank = candidate.get("source_rank", {})
                 if not should_process_candidate(candidate):
                     print(
                         f"[KÊNH {id_tiktok}] ⏭️ SourceRanker loại bài "
                         f"{source_rank.get('total_score', 0)}/100: {link}"
                     )
-                    handled_urls.add(_normalize_article_url(link))
+                    handled_urls.add(normalized_cand_url)
                     continue
+                cand_title = str(candidate.get("title") or "").strip()
+                cand_summary = str(candidate.get("summary") or candidate.get("description") or "").strip()
+                if cand_title:
+                    dup_story = check_duplicate_story(
+                        title=cand_title,
+                        body=cand_summary,
+                        url=normalized_cand_url,
+                        channel_id=id_tiktok,
+                        extra_fingerprints=batch_fingerprints,
+                    )
+                    if dup_story.is_duplicate:
+                        print(
+                            f"[KÊNH {id_tiktok}] ⏭️ [Chống trùng sự kiện] Bỏ qua bài cùng vụ việc "
+                            f"({dup_story.reason}) với bài đã có: '{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
+                        )
+                        try:
+                            self._mark_article_processed(normalized_cand_url)
+                        except Exception:
+                            pass
+                        handled_urls.add(normalized_cand_url)
+                        continue
                 rights = guard_source_rights(candidate, source)
                 if not rights.passed:
                     print(
                         f"[KÊNH {id_tiktok}] ⛔ RightsGuard chặn nguồn: "
                         f"{' '.join(rights.errors)}"
                     )
-                    handled_urls.add(_normalize_article_url(link))
+                    handled_urls.add(normalized_cand_url)
                     continue
                 if rights.requires_review:
                     print(
                         f"[KÊNH {id_tiktok}] ⚠️ RightsGuard: "
                         f"{' '.join(rights.warnings)}"
+                    )
+                if cand_title:
+                    batch_fingerprints.append(
+                        build_story_fingerprint(
+                            title=cand_title,
+                            body=cand_summary,
+                            url=normalized_cand_url,
+                            channel_id=id_tiktok,
+                        )
                     )
                 links_to_process.append(candidate)
                 
@@ -658,11 +695,37 @@ class ArticlePipelineCore:
                 },
             )
 
+            art_title = str(article_data.get("title") or "")
+            art_content = str(article_data.get("clean_content") or article_data.get("content") or "")
+
+            # 1b. Chốt chống trùng sự kiện sâu (Tiêu đề + 800 ký tự mở bài) TRƯỚC khi mở ChatGPT
+            if not manual_approval:
+                dup_story = check_duplicate_story(
+                    title=art_title,
+                    body=art_content,
+                    url=_normalize_article_url(article_url),
+                    channel_id=id_tiktok,
+                )
+                if dup_story.is_duplicate:
+                    dup_msg = (
+                        f"Trùng sự kiện ({dup_story.reason}) với bài đã làm: "
+                        f"'{dup_story.matched_title[:70]}' ({dup_story.matched_url})"
+                    )
+                    _trace_pipeline_step(
+                        id_tiktok,
+                        article_url,
+                        "story_dedup",
+                        "skipped",
+                        message=dup_msg,
+                    )
+                    print(
+                        f"   [KÊNH {id_tiktok}] ⏭️ [Chống trùng sự kiện] {dup_msg} → Bỏ qua không làm lại!"
+                    )
+                    return "skipped"
+
             # 2. Gửi nội dung cho AI phân tích qua AI Provider đã chọn (Gemini / ChatGPT)
             active_provider = get_configured_ai_provider().upper()
             _trace_pipeline_step(id_tiktok, article_url, "ai_script", "started")
-            art_title = str(article_data.get("title") or "")
-            art_content = str(article_data.get("clean_content") or article_data.get("content") or "")
             ai_result = analyze_article_content(
                 article_title=art_title,
                 article_content=art_content,
@@ -1579,6 +1642,41 @@ class ArticlePipelineCore:
                 # here as well so the same URL cannot be queued repeatedly.
                 try:
                     self._mark_article_processed(article_url)
+                    combined_title = f"{art_title} | {ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}".strip(" |")
+                    combined_body = f"{ai_result.get('script_voice') or ''}\n{art_content}".strip()
+                    record_processed_story(
+                        title=combined_title,
+                        body=combined_body,
+                        url=_normalize_article_url(article_url),
+                        channel_id=id_tiktok,
+                    )
+                    from shared.core.production_ledger import record_production_item
+                    record_production_item(
+                        channel_id=id_tiktok,
+                        source_type="article",
+                        source_name=str(article_data.get("source_name") or article_data.get("source") or ""),
+                        source_url=_normalize_article_url(article_url),
+                        title_tiktok=str(ai_result.get("title_tiktok") or art_title or ""),
+                        hook=str(ai_result.get("hook") or ""),
+                        script_voice=str(ai_result.get("script_voice") or ""),
+                        story_type=str(ai_result.get("story_type") or ""),
+                        hook_type=str(ai_result.get("hook_type") or ""),
+                        tone=str(ai_result.get("tone") or ""),
+                        music_mood=str(ai_result.get("music_mood") or ""),
+                        edit_mode="article_news",
+                        have_frame=True,
+                        duration_sec=float(getattr(qa_result, "duration", 0.0) or 0.0) if "qa_result" in locals() else 0.0,
+                        drive_link=str(drive_link or ""),
+                        sheet_row=sheet_row,
+                        experiment_id=str(ai_result.get("experiment_id") or ""),
+                        experiment_variant=str(ai_result.get("experiment_variant") or ""),
+                        beats_count=len(ai_result.get("beats") or []) if isinstance(ai_result.get("beats"), list) else 0,
+                        editorial_rubric_score=(
+                            (ai_result.get("editorial_rubric") or {}).get("total_score")
+                            if isinstance(ai_result.get("editorial_rubric"), dict)
+                            else None
+                        ),
+                    )
                 except Exception as marker_error:
                     print(f"   [KÊNH {id_tiktok}] ⚠️ Không lưu được link đã xử lý: {marker_error}")
                 if on_success:

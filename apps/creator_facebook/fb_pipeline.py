@@ -54,6 +54,11 @@ from shared.core.visual_grounding import guard_visual_grounding, summarize_visua
 from shared.core.social_evidence import build_social_evidence_pack
 from shared.core.social_quality_gate import evaluate_social_quality, summarize_social_quality
 from shared.core.source_ranker import rank_candidates, should_process_candidate
+from shared.core.story_dedup import check_duplicate_story, record_processed_story
+from shared.core.video_vector_dedup import (
+    check_duplicate_video_vector,
+    record_processed_video_vector,
+)
 from shared.core.pipeline_state import PipelineLifecycle, PipelineStageError
 from shared.core.quality_log import append_quality_event
 from shared.core.video_qa import run_video_qa
@@ -73,11 +78,18 @@ from shared.modules.subtitle_renderer import (
     generate_word_ass,
     get_subtitle_preset,
 )
+from shared.modules.whisper_transcriber import extract_transcript_from_media
 
 # Import từ fb-news-pipeline
 from fb_crawler import crawl_facebook_videos
 from fb_downloader import download_video
-from facebook_pipeline.hook_mode import prepare_hook_content
+from facebook_pipeline.hook_mode import (
+    build_low_data_hook_fallback,
+    clean_facebook_caption,
+    filter_qa_blocking_errors,
+    is_low_data_reason,
+    prepare_hook_content,
+)
 from facebook_pipeline.title_mode import prepare_title_only_content
 from facebook_pipeline.group_review import stage_group_review
 from facebook_pipeline.source_repository import (
@@ -86,6 +98,7 @@ from facebook_pipeline.source_repository import (
     finalize_video_record,
     insert_video_record,
     load_active_sources,
+    load_recent_video_ids,
     normalize_source_scope,
     update_scan_checkpoint,
     video_id_exists,
@@ -138,6 +151,45 @@ FACEBOOK_KARAOKE_SUBTITLES_ENABLED = False
 
 
 QUALITY_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "quality_log.jsonl")
+
+
+def _detect_source_logo_regions(source_video: str, source: dict | None = None) -> list[tuple[int, int, int, int]]:
+    """Phát hiện vùng logo góc trên-phải rộng ngang (≤44% ngang × 25% dọc = x:604..1080, y:0..480).
+
+    Với nguồn VNE-GO, mở rộng đủ bề ngang (x=604..1080) để che trọn cả logo `VnE GO`
+    và dòng `Nguồn: ...` nằm ngay bên dưới mà không chạm sang phụ đề bên trái.
+    """
+    is_vnego = (
+        str((source or {}).get("source_type") or "").strip().lower() == "vnego"
+        and str((source or {}).get("source_portal") or "vnego").strip().lower() == "vnego"
+    )
+    regions: list[tuple[int, int, int, int]] = []
+    try:
+        from shared.modules.logo_detector import detect_logo_regions
+
+        regions = detect_logo_regions(
+            source_video,
+            corner_frac_w=0.44,
+            corner_frac_h=0.25,
+            allowed_corners=("top_right",),
+        )
+    except Exception as _le:
+        print(f"   ⚠️ Logo detection lỗi: {_le}")
+
+    if is_vnego:
+        if regions:
+            x, y, w, h = regions[0]
+            nx = min(x, 604)
+            nx1 = 1080
+            ny = max(0, min(y, 200))
+            ny1 = min(480, max(y + h, ny + 210))
+            regions = [(nx, ny, nx1 - nx, ny1 - ny)]
+        else:
+            regions = [(604, 180, 476, 240)]
+
+    if regions:
+        print(f"   🔍 Phát hiện {len(regions)} vùng logo góc trên-phải (≤44% ngang × 25% dọc) → blur {regions}")
+    return regions
 
 
 def _build_logo_blur_chain(pre_label: str, regions: list) -> list:
@@ -216,23 +268,25 @@ def resolve_text_settings(source: dict, channel_id: str) -> dict:
 
 
 def resolve_title_layout_box(text_cfg: dict) -> tuple[int, int]:
-    """Return (max width, absolute X) used by the Facebook title renderer.
+    """Return (max width, absolute left X) used by the Facebook title renderer.
 
-    The Web Hub stores ``text_w`` as a fraction of the 1080px canvas and
-    ``text_x`` as the absolute left coordinate. Keeping this conversion in
-    one place makes the drag preview and FFmpeg output use the same geometry.
+    Unified with Bài Báo & TikTok:
+    - ``text_w`` is a fraction (0.25–0.98) of the 1080px canvas.
+    - ``text_x`` is the horizontal offset from center (0 = centered).
     """
     try:
-        width_ratio = float(text_cfg.get("text_w", 950 / 1080))
+        width_ratio = float(text_cfg.get("text_w", 0.75))
     except (TypeError, ValueError):
-        width_ratio = 950 / 1080
-    width_ratio = max(0.35, min(0.95, width_ratio))
-    max_width = max(320, min(1020, int(round(1080 * width_ratio))))
+        width_ratio = 0.75
+    width_ratio = max(0.25, min(0.98, width_ratio))
+    max_width = max(270, min(1060, int(round(1080 * width_ratio))))
     try:
-        text_x = int(text_cfg.get("text_x", 65))
+        x_offset = int(round(float(text_cfg.get("text_x", 0) or 0)))
     except (TypeError, ValueError):
-        text_x = 65
-    return max_width, text_x
+        x_offset = 0
+    centered_left = int(round((1080 - max_width) / 2))
+    abs_x = max(0, min(1080 - max_width, centered_left + x_offset))
+    return max_width, abs_x
 
 
 def _download_asset_safe(folder: str, filename: str) -> str | None:
@@ -278,9 +332,14 @@ def _is_horizontal(file_path: str) -> bool:
 
 
 class FBNewsPipeline:
-    def __init__(self, source_scope="page"):
+    def __init__(self, source_scope="page", channels: list[str] | None = None):
         os.makedirs(TEMP_DIR, exist_ok=True)
         self.source_scope = normalize_source_scope(source_scope)
+        self.channels = [
+            str(c).strip()
+            for c in (channels or [])
+            if str(c or "").strip()
+        ]
         self.stats = {"scanned": 0, "new": 0, "completed": 0, "failed": 0}
 
     # ═══════════════════════════════════════════════════
@@ -296,13 +355,20 @@ class FBNewsPipeline:
             "all": "PAGE + GROUP",
         }[self.source_scope]
         print(f"  🚀 BẮT ĐẦU PIPELINE FACEBOOK {scope_label}")
+        if self.channels:
+            print(f"  🎯 Kênh được chọn cào: {', '.join(self.channels)}")
+        else:
+            print("  🌐 Kênh được chọn cào: Tất cả các kênh")
         print("═" * 55)
 
         sources = self._get_active_sources()
-        print(f"📋 {len(sources)} nguồn Facebook active")
+        print(f"📋 {len(sources)} nguồn Facebook active phù hợp kênh đã chọn")
 
         if not sources:
-            print("💤 Chưa có nguồn nào. Thêm trên giao diện.")
+            if self.channels:
+                print(f"💤 Các kênh [{', '.join(self.channels)}] chưa có nguồn {scope_label} nào đang bật.")
+            else:
+                print("💤 Chưa có nguồn nào. Thêm trên giao diện.")
             return
 
         for source in sources:
@@ -338,30 +404,41 @@ class FBNewsPipeline:
         print(f"   Last video: {last_vid or '(chưa có)'}")
         self.stats["scanned"] += 1
 
-        # BƯỚC 1: Group chỉ trả về bài thuộc đúng nhóm và có native video.
+        # BƯỚC 1: Tải trước danh sách bài đã lấy của nguồn này để dừng cuộn ngay khi chạm mốc bài cũ
+        target_channel_for_via = _get_source_target_channel(source)
+        known_video_ids = load_recent_video_ids(supabase, source)
+        if known_video_ids:
+            print(f"   🧭 Đã nạp {len(known_video_ids)} mã bài cũ từ lịch sử để chặn quét trùng.")
         all_videos = crawl_facebook_videos(
             url,
             max_videos=max_videos,
             source_type=source_type,
             max_age_hours=max_age_hours,
+            channel_id=target_channel_for_via,
+            last_video_id=last_vid,
+            known_video_ids=known_video_ids,
         )
 
         if not all_videos:
-            print("   💤 Không cào được video nào.")
+            print("   💤 Không có video mới nào (hoặc đã chạm mốc bài cũ).")
             self._update_scan_time(source)
             return
 
-        # BƯỚC 2: Lọc video mới
+        # BƯỚC 2: Lọc video mới (chống bài ghim & dừng ngay khi chạm mốc bài cũ)
         new_videos = []
-        if not last_vid:
-            print(f"   📌 Lần đầu quét — lấy tất cả {len(all_videos)} video")
-            new_videos = all_videos
-        else:
-            for v in all_videos:
-                if v["video_id"] == last_vid:
-                    print(f"   📌 Gặp last_video_id [{last_vid}] → dừng")
-                    break
-                new_videos.append(v)
+        for idx, v in enumerate(all_videos):
+            vid = str(v.get("video_id") or "").strip()
+            pid = str(v.get("post_id") or "").strip()
+            if last_vid and (vid == last_vid or pid == last_vid):
+                if idx == 0 and len(all_videos) > 1:
+                    print(f"   📌 Bỏ qua bài đầu tiên trùng last_video_id [{last_vid}] (có thể là bài ghim)")
+                    continue
+                print(f"   📌 Gặp mốc bài lần trước [{last_vid}] → dừng lấy các bài cũ phía sau")
+                break
+            if (vid and vid in known_video_ids) or (pid and pid in known_video_ids):
+                print(f"   ⏭️ Bỏ qua bài cũ đã từng lấy [{vid or pid}]")
+                continue
+            new_videos.append(v)
 
         if not new_videos:
             print("   💤 Không có video mới.")
@@ -394,9 +471,13 @@ class FBNewsPipeline:
             )
 
             if not should_process_candidate(video):
-                print("      ⏭️ SourceRanker loại video không phù hợp kênh.")
-                handled_ids.add(video["video_id"])
-                continue
+                # Nguồn Page/Group đã do operator chủ động chọn theo từng kênh;
+                # nhiều bài đời sống/giao thông có caption ngắn ("Các cháu đi đường thế này...")
+                # nên chỉ dùng SourceRanker để sắp xếp ưu tiên, không loại oan trước khi xem video.
+                print(
+                    "      ℹ️ SourceRanker chấm metadata thấp (caption ngắn/ít từ khóa) "
+                    "→ vẫn giữ lại để xử lý video."
+                )
 
             if self._check_video_id_exists(source, video["video_id"]):
                 print("      ⏭️ Bài/video đã xử lý trước đó → bỏ qua.")
@@ -433,18 +514,14 @@ class FBNewsPipeline:
             else:
                 self.stats["failed"] += 1
 
-        # BƯỚC 4: Cập nhật last_video_id
-        latest_done_id = None
-        if new_videos and len(handled_ids) == len(new_videos):
-            latest_done_id = new_videos[0]["video_id"]
-        elif handled_ids:
-            print(
-                "   ⚠️ Chưa cập nhật checkpoint vì còn video lỗi; "
-                "lần sau sẽ quét lại để tránh bỏ sót."
-            )
+        # BƯỚC 4: Cập nhật last_video_id lên bài mới nhất đã xử lý để lần sau không quét lại bài cũ
+        latest_done_id = next(
+            (v["video_id"] for v in new_videos if v["video_id"] in handled_ids),
+            None,
+        )
         self._update_scan_time(source, latest_done_id)
         if latest_done_id:
-            print(f"   ☁️ last_video_id = {latest_done_id}")
+            print(f"   ☁️ Đã lưu mốc bài mới nhất: last_video_id = {latest_done_id}")
 
     # ═══════════════════════════════════════════════════
     #  XỬ LÝ 1 VIDEO
@@ -461,7 +538,8 @@ class FBNewsPipeline:
         qa_result = None
 
         try:
-            if record_id is None and not source.get("is_telegram_bot"):
+            is_vnego_source = str(source.get("source_type") or "").strip().lower() == "vnego"
+            if record_id is None and not source.get("is_telegram_bot") and not is_vnego_source:
                 record_id = self._claim_video_record(source, video)
                 if not record_id:
                     print("      ⏭️ Video đã được claim/xử lý trước đó → bỏ qua.")
@@ -473,18 +551,24 @@ class FBNewsPipeline:
             keep_all = edit_mode == EDIT_MODE_KEEP_ALL
             title_only = edit_mode == EDIT_MODE_TITLE_ONLY
             title_script = edit_mode == EDIT_MODE_TITLE_SCRIPT
+            intro_frame_clean_ai = edit_mode == "intro_frame_body_clean_ai_voice"
             # Pass-through: giữ nguyên bytes video gốc, không AI/TTS/dựng lại.
             # Mode 3 (chỉ tiêu đề) KHÔNG pass-through: intro mới (voice tiêu đề
             # + frame kênh) ghép trước thân video gốc giữ nguyên tiếng.
             pass_through = keep_all
 
             # ── [1/6] Download video ──
-            print(f"      📥 [1/6] Download...")
-            dl = download_video(
-                video["url"],
-                video["video_id"],
-                source_type=source.get("source_type", "page"),
-            )
+            if isinstance(video.get("pre_downloaded"), dict) and video["pre_downloaded"].get("path"):
+                dl = video["pre_downloaded"]
+                print(f"      📥 [1/6] Dùng video đã tải sẵn ({os.path.basename(dl['path'])})")
+            else:
+                print(f"      📥 [1/6] Download...")
+                dl = download_video(
+                    video["url"],
+                    video["video_id"],
+                    source_type=source.get("source_type", "page"),
+                    channel_id=_get_source_target_channel(source),
+                )
             if not dl:
                 raise PipelineStageError(
                     "selected",
@@ -493,21 +577,63 @@ class FBNewsPipeline:
                     "hãy kiểm tra lại link hoặc thử lại sau.",
                 )
 
-            if self._check_hash_exists(dl["hash"], source):
+            if not is_vnego_source and self._check_hash_exists(dl["hash"], source):
                 print(f"      ⏭️ Trùng file hash → skip")
                 return "duplicate"
 
-            # Ghi đè caption từ crawler (thường là "34K") bằng title xịn từ yt-dlp
+            # ── Chốt 1b: Băm Video thành Vector hình ảnh (512 chiều + 10 dHash vùng trung tâm) ──
+            # Bắt ngay các video re-up bị nén lại, bị gắn thêm Frame/Logo khác hoặc cắt ngắn đầu/cuối
+            computed_video_sig = None
+            if not source.get("is_telegram_bot"):
+                vid_dup, computed_video_sig = check_duplicate_video_vector(
+                    dl["path"],
+                    video_url=str(video.get("url") or ""),
+                    channel_id=_get_source_target_channel(source),
+                )
+                if vid_dup.is_duplicate:
+                    print(
+                        f"      ⏭️ [Chống trùng Video Vector] {vid_dup.reason} "
+                        f"(trùng với video đã làm: {vid_dup.matched_url}) → Bỏ qua ngay trước khi gửi ChatGPT!"
+                    )
+                    return "duplicate"
+
+            # Ghi đè caption từ crawler (thường là "34K" / "8.5K") bằng title xịn từ yt-dlp
             if dl.get("title") and len(dl["title"]) > 5:
-                real_title = dl["title"]
-                parts = real_title.split(" | ")
-                if len(parts) >= 2 and ("views" in parts[0].lower() or "lượt xem" in parts[0].lower()):
-                    caption = parts[1].strip()
-                elif len(parts) >= 1:
-                    caption = parts[0].strip()
+                real_title = str(dl["title"]).strip()
+                parts = [p.strip() for p in real_title.split(" | ") if p.strip()]
+                _stat_tokens = ("views", "lượt xem", "reactions", "lượt thích", "comments", "bình luận", "shares", "lượt chia sẻ")
+                candidate_caption = ""
+                for part in parts:
+                    part_lower = part.lower()
+                    if any(tok in part_lower for tok in _stat_tokens) and len(part.split()) <= 8:
+                        continue
+                    cleaned_part = clean_facebook_caption(part)
+                    if cleaned_part:
+                        candidate_caption = cleaned_part
+                        break
+                if not candidate_caption:
+                    candidate_caption = clean_facebook_caption(real_title)
+                if candidate_caption:
+                    caption = candidate_caption
+                    print(f"      📝 Tìm thấy Caption xịn: \"{caption[:80]}...\"")
+
+            # Bỏ qua caption rác chỉ là số lượt xem ("8.5K", "244K", "1M", "310 nghìn"),
+            # dọn "… Xem thêm", hashtag, link, emoji và lặp câu từ DOM/yt-dlp.
+            caption = clean_facebook_caption(caption)
+
+            # ── [1.5/6] Bóc tách lời thoại âm thanh bằng Faster-Whisper trước khi gửi AI ──
+            # ChatGPT Web không tự nghe được âm thanh tiếng Việt của file MP4 đính kèm;
+            # cần truyền Lời thoại Whisper thì AI mới đủ dữ kiện để viết kịch bản 70% bám lời thoại.
+            whisper_transcript = ""
+            if not keep_all:
+                if video.get("pre_transcript") is not None:
+                    whisper_transcript = str(video.get("pre_transcript") or "")
+                    print(f"      🎙️ Dùng lại lời thoại Whisper đã bóc tách ({len(whisper_transcript.split())} từ)")
                 else:
-                    caption = real_title
-                print(f"      📝 Tìm thấy Caption xịn: \"{caption[:60]}...\"")
+                    print("      🎙️ Đang bóc tách lời thoại âm thanh từ video (Faster-Whisper)...")
+                    whisper_transcript = extract_transcript_from_media(
+                        dl["path"], model_name="base", language="vi"
+                    )
 
             # ── [2/6] AI Provider phân tích ──
             target_tiktok_id = _get_source_target_channel(source)
@@ -516,6 +642,7 @@ class FBNewsPipeline:
                 source_type="facebook",
                 source_url=video.get("url", ""),
                 caption=caption,
+                transcript=whisper_transcript,
                 metadata={**video, **dl},
             )
             if keep_all:
@@ -542,21 +669,38 @@ class FBNewsPipeline:
                     extra_content=operator_instruction,
                     profile_id=target_tiktok_id,
                     edit_mode=edit_mode,
+                    whisper_transcript=whisper_transcript,
                     hide_chrome=bool(source.get("hide_chrome", False)),
                 )
 
+            ai_was_unavailable = False
             if not ai_result:
-                print(f"      ℹ️ AI không khả dụng — dùng caption gốc")
-                ai_result = {
-                    "title_tiktok": caption[:100],
-                    "hook": caption[:80],
-                    "script_voice": caption[:200],
-                    "main_idea": caption[:150],
-                    "have_frame": False,
-                    "detected_competitor_frame_end_sec": None,
-                    "should_make_video": True,
-                    "scenes": [],
-                }
+                ai_was_unavailable = True
+                if source.get("is_telegram_bot"):
+                    print(f"      ℹ️ AI không khả dụng — dùng caption gốc")
+                    ai_result = {
+                        "title_tiktok": caption[:100],
+                        "hook": caption[:80],
+                        "script_voice": caption[:200],
+                        "main_idea": caption[:150],
+                        "have_frame": False,
+                        "detected_competitor_frame_end_sec": None,
+                        "should_make_video": True,
+                        "scenes": [],
+                    }
+                else:
+                    print("      ℹ️ AI không khả dụng — chuyển sang chế độ đọc Title/Hook + video gốc")
+                    ai_result = {
+                        "title_tiktok": "",
+                        "hook": "",
+                        "script_voice": "",
+                        "main_idea": caption[:150],
+                        "have_frame": False,
+                        "detected_competitor_frame_end_sec": None,
+                        "should_make_video": False,
+                        "skip_reason": "AI không khả dụng — thiếu dữ liệu để viết bản tin đầy đủ",
+                        "scenes": [],
+                    }
             lifecycle.advance("scripted")
 
             editorial_profile = get_content_profile(
@@ -592,6 +736,7 @@ class FBNewsPipeline:
                         profile_id=target_tiktok_id,
                         repair_instruction=instruction,
                         edit_mode=edit_mode,
+                        whisper_transcript=whisper_transcript,
                         hide_chrome=bool(source.get("hide_chrome", False)),
                     ),
                 )
@@ -600,6 +745,98 @@ class FBNewsPipeline:
                 repair_status = "đạt" if prepared_content.repaired else "chưa đạt"
                 print(f"      🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
+            # ── Chốt chống trùng Vector cho nguồn Facebook & TikTok (sau khi ChatGPT trả về Title + Content) ──
+            def _check_vector_duplicate() -> bool:
+                if pass_through or source.get("is_telegram_bot"):
+                    return False
+                ai_title_for_vec = (
+                    f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
+                ).strip(" |")
+                ai_content_for_vec = (
+                    f"{ai_result.get('script_voice') or ''} {ai_result.get('main_idea') or ''} {caption}"
+                ).strip()
+                if not (ai_title_for_vec or ai_content_for_vec):
+                    return False
+                dup_story = check_duplicate_story(
+                    title=ai_title_for_vec,
+                    body=ai_content_for_vec,
+                    url=str(video.get("url") or ""),
+                    channel_id=target_tiktok_id,
+                )
+                if dup_story.is_duplicate:
+                    dup_reason = (
+                        f"Trùng nội dung Vector ({dup_story.reason}) với bài đã làm: "
+                        f"'{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
+                    )
+                    print(f"      ⏭️ [Chống trùng Vector FB/TikTok] {dup_reason} → Bỏ qua không làm lại!")
+                    _append_quality_log(
+                        "facebook",
+                        source.get("source_name", ""),
+                        int(ai_result.get("quality_score", 0) or 0),
+                        "skip",
+                        dup_reason,
+                    )
+                    return True
+                return False
+
+            if _check_vector_duplicate():
+                return "skip"
+
+            hook_fallback_active = False
+
+            def _activate_low_data_hook_fallback(trigger_reason: str) -> bool:
+                nonlocal ai_result, prepared_content, hook_then_original, title_script, intro_frame_clean_ai, hook_fallback_active
+                if (
+                    pass_through
+                    or title_only
+                    or source.get("is_telegram_bot")
+                    or hook_fallback_active
+                ):
+                    return False
+                rewrite_cb = None
+                if not ai_was_unavailable:
+                    rewrite_cb = lambda long_caption: analyze_video_content(
+                        "",
+                        long_caption,
+                        is_tele_bot=False,
+                        extra_content=operator_instruction,
+                        profile_id=target_tiktok_id,
+                        edit_mode=EDIT_MODE_HOOK_THEN_ORIGINAL,
+                        whisper_transcript=whisper_transcript,
+                        hide_chrome=bool(source.get("hide_chrome", False)),
+                    )
+                fallback = build_low_data_hook_fallback(
+                    ai_result,
+                    caption=caption,
+                    channel_id=target_tiktok_id,
+                    source_url=video["url"],
+                    rewrite_hook_callback=rewrite_cb,
+                )
+                if not fallback:
+                    return False
+                prepared_content, strategy = fallback
+                ai_result = prepared_content.content
+                hook_then_original = True
+                title_script = False
+                intro_frame_clean_ai = False
+                hook_fallback_active = True
+                strategy_labels = {
+                    "short_caption_direct": "Title ngắn → lấy trực tiếp title bài làm Hook",
+                    "long_caption_ai_hook": "Title dài → dùng Hook AI đã biến tấu",
+                    "long_caption_ai_title": "Title dài → dùng tiêu đề gọn AI đã biến tấu",
+                    "long_caption_rewritten_by_ai": "Title dài → AI biến tấu lại thành Hook",
+                    "long_caption_condensed": "Title dài → tự động rút gọn thành Hook",
+                    "no_caption_ai_hook": "Không có caption → dùng Hook AI nhận diện từ video",
+                    "no_caption_ai_title": "Không có caption → dùng tiêu đề AI nhận diện từ video",
+                }
+                label = strategy_labels.get(strategy, strategy)
+                print(
+                    f"      🪄 [Thiếu dữ liệu → Chế độ Hook + Video gốc] ({label})\n"
+                    f"         ↳ Lý do ban đầu: {str(trigger_reason)[:140]}\n"
+                    f"         ↳ Hook cho Voice AI đọc: \"{ai_result.get('hook', '')}\""
+                )
+                return True
+
             should_make_video = ai_result.get("should_make_video", True)
             if source.get("is_telegram_bot"):
                 should_make_video = True
@@ -607,30 +844,43 @@ class FBNewsPipeline:
             topic_fit = ai_result.get("topic_fit", True)
             if not pass_through and not source.get("is_telegram_bot") and (str(topic_fit).lower() == "false" or not topic_fit):
                 topic_fit_reason = ai_result.get("topic_fit_reason") or ai_result.get("skip_reason", "")
-                print(f"      ⏭️ Video không đúng định vị kênh → skip. {topic_fit_reason}")
-                _append_quality_log("facebook", source.get("source_name", ""), int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason)
-                return "skip"
+                if is_low_data_reason(topic_fit_reason) and _activate_low_data_hook_fallback(topic_fit_reason):
+                    if _check_vector_duplicate():
+                        return "skip"
+                    should_make_video = True
+                else:
+                    print(f"      ⏭️ Video không đúng định vị kênh → skip. {topic_fit_reason}")
+                    _append_quality_log("facebook", source.get("source_name", ""), int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason)
+                    return "skip"
 
             # Ép kiểu an toàn (nếu ChatGPT trả về chuỗi "false" hoặc boolean False)
             if not pass_through and (str(should_make_video).lower() == "false" or not should_make_video):
                 skip_reason = ai_result.get("skip_reason", "")
-                print(f"      ⏭️ AI đánh giá: KHÔNG NÊN làm video này. {f'Lý do: {skip_reason}' if skip_reason else ''}")
-                return "skip"
+                if _activate_low_data_hook_fallback(skip_reason or "AI đánh giá thiếu dữ liệu"):
+                    if _check_vector_duplicate():
+                        return "skip"
+                else:
+                    print(f"      ⏭️ AI đánh giá: KHÔNG NÊN làm video này. {f'Lý do: {skip_reason}' if skip_reason else ''}")
+                    return "skip"
 
             if not pass_through and not prepared_content.report.passed:
                 validation_reason = summarize_validation(prepared_content.report)
-                print(
-                    f"      ⏭️ ContentValidator không đạt → skip. "
-                    f"{validation_reason}"
-                )
-                _append_quality_log(
-                    "facebook",
-                    source.get("source_name", ""),
-                    int(ai_result.get("quality_score", 0)),
-                    "skip",
-                    validation_reason,
-                )
-                return "skip"
+                if _activate_low_data_hook_fallback(validation_reason):
+                    if _check_vector_duplicate():
+                        return "skip"
+                else:
+                    print(
+                        f"      ⏭️ ContentValidator không đạt → skip. "
+                        f"{validation_reason}"
+                    )
+                    _append_quality_log(
+                        "facebook",
+                        source.get("source_name", ""),
+                        int(ai_result.get("quality_score", 0)),
+                        "skip",
+                        validation_reason,
+                    )
+                    return "skip"
             print(
                 f"      ✅ ContentValidator: "
                 f"{prepared_content.report.content_score}/100"
@@ -643,21 +893,25 @@ class FBNewsPipeline:
                 source_text=evidence_pack.source_text,
                 profile=editorial_profile,
             )
-            # Mode 3 chỉ viết tiêu đề (không script/beats) nên 2 guard thiết kế
-            # cho bản tin đầy đủ sẽ chặn oan (VISUAL_BEATS_MISSING) → bỏ qua.
-            if not EVIDENCE_GUARD_ENABLED or pass_through or title_only:
-                print("      ⏭️ EvidenceGuard đã tắt; tiếp tục xử lý video.")
+            # Mode 3 (chỉ tiêu đề) & chế độ Hook + Video gốc không có full script/beats
+            # nên 2 guard thiết kế cho bản tin đầy đủ sẽ chặn oan (VISUAL_BEATS_MISSING).
+            if not EVIDENCE_GUARD_ENABLED or pass_through or title_only or hook_then_original:
+                print("      ⏭️ EvidenceGuard bỏ qua (tắt hoặc chế độ Hook/Tiêu đề + Video gốc).")
             elif not evidence_report.passed:
                 evidence_reason = summarize_evidence(evidence_report)
-                print(f"      ⏭️ EvidenceGuard không đạt → skip. {evidence_reason}")
-                _append_quality_log(
-                    "facebook",
-                    source.get("source_name", ""),
-                    int(ai_result.get("quality_score", 0)),
-                    "skip",
-                    evidence_reason,
-                )
-                return "skip"
+                if _activate_low_data_hook_fallback(evidence_reason):
+                    if _check_vector_duplicate():
+                        return "skip"
+                else:
+                    print(f"      ⏭️ EvidenceGuard không đạt → skip. {evidence_reason}")
+                    _append_quality_log(
+                        "facebook",
+                        source.get("source_name", ""),
+                        int(ai_result.get("quality_score", 0)),
+                        "skip",
+                        evidence_reason,
+                    )
+                    return "skip"
             else:
                 print(f"      ✅ EvidenceGuard: {evidence_report.score}/100")
 
@@ -666,17 +920,21 @@ class FBNewsPipeline:
                 source_type="facebook",
                 source_text=evidence_pack.source_text,
             )
-            if not pass_through and not title_only and not visual_report.passed:
+            if not pass_through and not title_only and not hook_then_original and not visual_report.passed:
                 visual_reason = summarize_visual_grounding(visual_report)
-                print(f"      ⏭️ VisualGrounding không đạt → skip. {visual_reason}")
-                _append_quality_log(
-                    "facebook",
-                    source.get("source_name", ""),
-                    int(ai_result.get("quality_score", 0)),
-                    "skip",
-                    visual_reason,
-                )
-                return "skip"
+                if _activate_low_data_hook_fallback(visual_reason):
+                    if _check_vector_duplicate():
+                        return "skip"
+                else:
+                    print(f"      ⏭️ VisualGrounding không đạt → skip. {visual_reason}")
+                    _append_quality_log(
+                        "facebook",
+                        source.get("source_name", ""),
+                        int(ai_result.get("quality_score", 0)),
+                        "skip",
+                        visual_reason,
+                    )
+                    return "skip"
             print(f"      ✅ VisualGrounding: {visual_report.score}/100")
 
             # Quality gate: bỏ qua video chất lượng thấp
@@ -691,20 +949,30 @@ class FBNewsPipeline:
                 frame_mode=bool(ai_result.get("have_frame")),
                 threshold=int(os.environ.get("SOCIAL_QUALITY_THRESHOLD", "70")),
             )
-            if not social_report.passed and not pass_through and not source.get("is_telegram_bot"):
+            if (
+                not social_report.passed
+                and not pass_through
+                and not source.get("is_telegram_bot")
+                and not hook_then_original
+                and not hook_fallback_active
+            ):
                 social_reason = summarize_social_quality(social_report)
-                print(f"      Social Quality Gate: {social_reason}")
-                _append_quality_log(
-                    "facebook",
-                    source.get("source_name", ""),
-                    int(ai_result.get("quality_score", 0)),
-                    "skip",
-                    social_reason,
-                    editorial_score=social_report.score,
-                    ai_quality_score=int(ai_result.get("quality_score", 0) or 0),
-                    quality_breakdown=social_report.breakdown,
-                )
-                return "skip"
+                if _activate_low_data_hook_fallback(social_reason):
+                    if _check_vector_duplicate():
+                        return "skip"
+                else:
+                    print(f"      Social Quality Gate: {social_reason}")
+                    _append_quality_log(
+                        "facebook",
+                        source.get("source_name", ""),
+                        int(ai_result.get("quality_score", 0)),
+                        "skip",
+                        social_reason,
+                        editorial_score=social_report.score,
+                        ai_quality_score=int(ai_result.get("quality_score", 0) or 0),
+                        quality_breakdown=social_report.breakdown,
+                    )
+                    return "skip"
             quality_score = int(ai_result.get("quality_score", 5))
             skip_reason = ai_result.get("skip_reason", "")
             quality_threshold = int(os.environ.get("QUALITY_THRESHOLD", "6"))
@@ -752,6 +1020,33 @@ class FBNewsPipeline:
             # thương hiệu xuyên suốt, bất kể AI phán video nguồn là "quay thật"
             # hay phát hiện mốc frame đối thủ.
             channel_force_frame = bool(source.get("force_full_frame"))
+            detected_competitor_frame = bool(ai_result.get("have_frame", False))
+            cv_frame_detected = False
+            if not pass_through and not (
+                channel_force_frame
+                and not (hook_then_original or title_script or title_only)
+            ):
+                try:
+                    from shared.core.frame_detector import cross_check_have_frame
+
+                    final_hf, final_end, cv_res, tag = cross_check_have_frame(
+                        dl["path"],
+                        ai_have_frame=detected_competitor_frame,
+                        ai_frame_end_sec=ai_result.get("detected_competitor_frame_end_sec"),
+                    )
+                    if tag in ("cv_override_to_true", "cv_override_to_false"):
+                        print(
+                            f"      🔄 Kiểm chéo 2 chiều (ChatGPT={detected_competitor_frame} → OpenCV={final_hf}, "
+                            f"tag={tag}, conf={cv_res.confidence:.2f}): {cv_res.reason}"
+                        )
+                    detected_competitor_frame = final_hf
+                    cv_frame_detected = bool(cv_res.has_frame and cv_res.confidence >= 0.55)
+                    ai_result["have_frame"] = final_hf
+                    if final_hf:
+                        ai_result["detected_competitor_frame_end_sec"] = final_end
+                except Exception as cv_err:
+                    print(f"      ⚠️ OpenCV kiểm chéo 2 chiều lỗi ({cv_err}) → giữ theo ChatGPT")
+
             if channel_force_frame and not (
                 pass_through or hook_then_original or title_script or title_only
             ):
@@ -760,7 +1055,7 @@ class FBNewsPipeline:
             else:
                 have_frame = (
                     False if (hook_then_original or title_script or title_only)
-                    else ai_result.get("have_frame", False)
+                    else detected_competitor_frame
                 )
             tone = ai_result.get("tone", "Trung tính").strip()
             music_mood = ai_result.get("music_mood")
@@ -843,9 +1138,9 @@ class FBNewsPipeline:
                 except Exception as e:
                     print(f"      ⚠️ Hook voice lỗi: {e}")
 
-            # Nếu CÓ FRAME (hoặc mode title+script) → tạo voice script
+            # Nếu CÓ FRAME (hoặc mode title+script / intro_frame_clean_ai) → tạo voice script
             # Nếu pass-through → không tạo voice nào
-            if not pass_through and (have_frame or title_script) and script_voice:
+            if not pass_through and (have_frame or title_script or intro_frame_clean_ai) and script_voice:
                 print(f"      🗣️ Tạo voice script (cột C): \"{script_voice[:50]}...\"")
                 try:
                     script_voice_path = create_voice_full_pipeline(
@@ -873,15 +1168,15 @@ class FBNewsPipeline:
                     "voiced", "TTS_FAILED",
                     "Không tạo được hook voice; dừng trước khi dựng intro bị mất tiếng.",
                 )
-            if (have_frame or title_script) and script_voice and not script_voice_path:
+            if (have_frame or title_script or intro_frame_clean_ai) and script_voice and not script_voice_path:
                 raise PipelineStageError(
                     "voiced", "TTS_FAILED",
-                    "Không tạo được script voice cho video có frame.",
+                    "Không tạo được script voice cho video.",
                 )
-            if (have_frame or title_script) and not hook_voice_path and not script_voice_path:
+            if (have_frame or title_script or intro_frame_clean_ai) and not hook_voice_path and not script_voice_path:
                 raise PipelineStageError(
                     "voiced", "TTS_FAILED",
-                    "Chế độ có frame nhưng không tạo được voice.",
+                    "Chế độ voice AI nhưng không tạo được voice.",
                 )
             if (hook_then_original or title_only) and not hook_voice_path:
                 raise PipelineStageError(
@@ -974,6 +1269,24 @@ class FBNewsPipeline:
                     intro_text_config=intro_text_config,
                     body_frame_path=intro_frame_path or "",
                 )
+            elif intro_frame_clean_ai and script_voice_path and os.path.exists(script_voice_path):
+                print("      🎬 [4/6] Dựng video (mode: INTRO CÓ FRAME + BODY VIDEO SẠCH VOICE SCRIPT AI)...")
+                render_result = self._edit_video_no_frame(
+                    source_video=dl["path"],
+                    hook_voice_path=hook_voice_path,
+                    hook_text=hook or title,
+                    title_text=title,
+                    work_dir=work_dir, job_id=job_id,
+                    source=source, tone=tone,
+                    music_mood=music_mood, music_energy=music_energy,
+                    is_sensitive=is_sensitive, channel_id=target_tiktok_id,
+                    beats=ai_result.get("beats"),
+                    preserve_full_source_audio=False,
+                    title_on_body=False,
+                    body_start_sec=0.0,
+                    body_frame_path="",
+                    body_voice_path=script_voice_path,
+                )
             else:
                 mode_name = "CÓ FRAME" if have_frame else "KHÔNG FRAME"
                 print(f"      🎬 [4/6] Dựng video (mode: {mode_name})...")
@@ -1000,6 +1313,59 @@ class FBNewsPipeline:
                         ),
                     )
                 else:
+                    no_frame_body_start_sec = 0.0
+                    no_frame_disable_music = False
+                    no_frame_body_frame_path = (
+                        _download_asset_safe(
+                            "frame", source.get("content_frame_path")
+                        )
+                        if channel_force_frame and title_only else ""
+                    )
+                    # Nếu bài chạy nhánh hook_then_original / title_only nhưng video gốc
+                    # CÓ FRAME đối thủ (vd mất frame ở giây thứ 9), KHÔNG được ghép từ 0.0s
+                    # (sẽ làm lộ frame đối thủ!). Phải lấy intro của họ che bằng Frame kênh,
+                    # rồi cắt phần Body từ đúng điểm mất frame trở đi (hoặc phủ Frame nếu
+                    # frame đối thủ chạy suốt video).
+                    if detected_competitor_frame and (hook_then_original or title_only):
+                        raw_end = ai_result.get("detected_competitor_frame_end_sec")
+                        parsed_end = None
+                        if raw_end not in (None, ""):
+                            try:
+                                parsed_end = float(raw_end)
+                            except (TypeError, ValueError):
+                                parsed_end = None
+                        source_dur = _get_duration(dl["path"])
+                        if parsed_end is not None and parsed_end >= 0 and source_dur > 0:
+                            margin_sec = 0.35 if cv_frame_detected else 1.0
+                            cut_time = min(source_dur, parsed_end + margin_sec)
+                            if cut_time < source_dur * (2 / 3):
+                                no_frame_body_start_sec = cut_time
+                                no_frame_disable_music = True
+                                print(
+                                    f"      ✂️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Mất frame tại {parsed_end:.2f}s "
+                                    f"→ Intro che Frame kênh, Body cắt từ {cut_time:.2f}s/{source_dur:.2f}s giữ tiếng gốc"
+                                )
+                            else:
+                                no_frame_body_frame_path = (
+                                    _download_asset_safe("frame", source.get("content_frame_path"))
+                                    or _download_asset_safe("frame", source.get("title_frame_path"))
+                                    or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
+                                ) or ""
+                                print(
+                                    f"      🖼️ [Hook + Video gốc | FRAME ĐỐI THỦ SUỐT VIDEO] Mốc cắt {cut_time:.2f}s >= 2/3 video "
+                                    f"→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                                )
+                        else:
+                            no_frame_body_frame_path = (
+                                _download_asset_safe("frame", source.get("content_frame_path"))
+                                or _download_asset_safe("frame", source.get("title_frame_path"))
+                                or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
+                            ) or ""
+                            print(
+                                "      🖼️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Không rõ mốc mất frame "
+                                "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                            )
+
                     render_result = self._edit_video_no_frame(
                         source_video=dl["path"],
                         hook_voice_path=hook_voice_path,
@@ -1013,15 +1379,13 @@ class FBNewsPipeline:
                         preserve_full_source_audio=(
                             hook_then_original or title_only
                         ),
-                        # Nguồn không có frame chỉ hiển thị hook trên intro;
-                        # phần body là video nguồn, không lặp frame/text.
-                        title_on_body=False,
-                        body_frame_path=(
-                            _download_asset_safe(
-                                "frame", source.get("content_frame_path")
-                            )
-                            if channel_force_frame and title_only else ""
-                        ),
+                        # Nếu Body không phủ frame thì không lặp text;
+                        # nếu Body có phủ frame thương hiệu (VD: che frame đối thủ chạy suốt video)
+                        # thì BẮT BUỘC giữ chữ tiêu đề trên frame Body để tránh frame rỗng không chữ.
+                        title_on_body=bool(no_frame_body_frame_path),
+                        body_start_sec=no_frame_body_start_sec,
+                        disable_music=no_frame_disable_music,
+                        body_frame_path=no_frame_body_frame_path,
                     )
 
             final_path = (
@@ -1053,15 +1417,23 @@ class FBNewsPipeline:
                 ),
                 watermark_detected=watermark_still_detected,
             )
-            real_blocking = [err for err in qa_result.blocking_errors if err != "WATERMARK_DETECTED"]
+            real_blocking, downgraded_qa = filter_qa_blocking_errors(
+                qa_result.blocking_errors,
+                preserve_original_audio=(
+                    hook_then_original or title_only or pass_through
+                ),
+            )
             if real_blocking:
                 raise PipelineStageError(
                     "qa_passed",
                     real_blocking[0],
                     "VideoQA chặn upload: " + ", ".join(real_blocking),
                 )
-            if "WATERMARK_DETECTED" in qa_result.blocking_errors:
-                print("         ⚠️ Cảnh báo: VideoQA phát hiện mảng watermark nghi vấn nhưng đã xử lý delogo/blur -> Cho phép upload.")
+            if downgraded_qa:
+                print(
+                    "         ⚠️ Cảnh báo VideoQA (cho phép tiếp tục do đã blur watermark "
+                    f"hoặc giữ video/âm thanh gốc): {', '.join(downgraded_qa)}"
+                )
             lifecycle.advance("qa_passed")
             _append_quality_log(
                 "facebook", source.get("source_name", ""), quality_score,
@@ -1069,8 +1441,12 @@ class FBNewsPipeline:
                 qa=qa_result.to_dict(),
             )
 
-            # Group luôn dừng tại hàng chờ duyệt. Chưa upload Drive/Sheet.
-            if source.get("source_type") == SOURCE_TYPE_GROUP:
+            # Mặc định cả Page và Group đều upload thẳng lên Google Drive & Google Sheet
+            # (chỉ dừng chờ duyệt thủ công nếu bật FACEBOOK_GROUP_REQUIRE_REVIEW=true).
+            require_group_review = str(
+                os.environ.get("FACEBOOK_GROUP_REQUIRE_REVIEW", "false")
+            ).strip().lower() in {"1", "true", "yes", "on"}
+            if source.get("source_type") == SOURCE_TYPE_GROUP and require_group_review:
                 review_id = stage_group_review(
                     supabase,
                     source,
@@ -1078,6 +1454,7 @@ class FBNewsPipeline:
                     dl,
                     ai_result,
                     final_path,
+                    record_id=record_id,
                 )
                 _append_quality_log(
                     "facebook_group",
@@ -1089,8 +1466,50 @@ class FBNewsPipeline:
                     review_id=review_id,
                     qa=qa_result.to_dict(),
                 )
-                print(f"      🕵️ Đã đưa vào hàng chờ duyệt: {review_id}")
-                print("      ⛔ Chưa upload Google Drive/Google Sheet.")
+                print(f"      🕵️ [Group] Đã đưa vào hàng chờ duyệt: {review_id}")
+                print("      ⛔ [Group] Chờ duyệt trên Web Hub trước khi đẩy lên Google Drive/Google Sheet.")
+                try:
+                    saved_title = (
+                        f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
+                    ).strip(" |")
+                    saved_body = (
+                        f"{ai_result.get('script_voice') or ''} {ai_result.get('main_idea') or ''} {caption}"
+                    ).strip()
+                    if saved_title or saved_body:
+                        record_processed_story(
+                            title=saved_title,
+                            body=saved_body,
+                            url=str(video.get("url") or ""),
+                            channel_id=target_tiktok_id,
+                        )
+                    if computed_video_sig or dl.get("path"):
+                        record_processed_video_vector(
+                            computed_video_sig or dl["path"],
+                            video_url=str(video.get("url") or ""),
+                            channel_id=target_tiktok_id,
+                            title=saved_title,
+                        )
+                    from shared.core.production_ledger import record_production_item
+                    record_production_item(
+                        channel_id=target_tiktok_id,
+                        source_type="facebook_group",
+                        source_name=str(source.get("source_name") or ""),
+                        source_url=str(video.get("url") or ""),
+                        title_tiktok=str(ai_result.get("title_tiktok") or ""),
+                        hook=str(ai_result.get("hook") or ""),
+                        script_voice=str(ai_result.get("script_voice") or ""),
+                        story_type=str(ai_result.get("story_type") or ""),
+                        hook_type=str(ai_result.get("hook_type") or ""),
+                        tone=str(ai_result.get("tone") or ""),
+                        music_mood=str(ai_result.get("music_mood") or ""),
+                        edit_mode="hook_then_original" if hook_then_original else str(edit_mode or ""),
+                        have_frame=bool(have_frame or detected_competitor_frame),
+                        duration_sec=float(getattr(qa_result, "duration", 0.0) or 0.0),
+                        experiment_id=str(ai_result.get("experiment_id") or ""),
+                        experiment_variant=str(ai_result.get("experiment_variant") or ""),
+                    )
+                except Exception:
+                    pass
                 try:
                     if os.path.exists(work_dir):
                         shutil.rmtree(work_dir)
@@ -1101,8 +1520,9 @@ class FBNewsPipeline:
                     print(f"      ⚠️ Dọn file tạm chưa hết: {cleanup_error}")
                 return "pending_review"
 
-            # ── [5/6] Upload Google Drive ──
-            print(f"      ☁️ [5/6] Đang upload video lên Google Drive...")
+            # ── [5/6] Không cần duyệt → Upload thẳng Google Drive & Google Sheet ──
+            src_kind_label = "Group" if source.get("source_type") == SOURCE_TYPE_GROUP else "Page/Fanpage"
+            print(f"      🚀 [{src_kind_label}] Không cần duyệt → Đang upload thẳng lên Google Drive & Google Sheet để chờ đăng...")
             from shared.modules.upload_drive import upload_video_to_drive
             try:
                 drive_link = upload_video_to_drive(final_path, GDRIVE_FOLDER_ID)
@@ -1126,78 +1546,153 @@ class FBNewsPipeline:
             print(f"      📊 [6/6] Lưu kết quả lên Google Sheet & Database...")
             
             # 1. Lưu Google Sheet
-            sheet_type = source.get("sheet_type", "facebook")
-            if source.get("is_telegram_bot") and sheet_type == "tong":
-                from shared.services.sheet_api import save_to_sheet
+            # Quy tắc tuyệt đối: Sheet 'facebook' CHỈ dành cho kênh Adsupnews;
+            # mọi kênh khác (adsup_sport, taichinh24444h, gbn.car.24h, showbiz124h, tintucthammy24h...)
+            # bắt buộc ghi vào Sheet 'tổng'.
+            target_channel = _get_source_target_channel(source)
+            sheet_type = source.get("sheet_type")
+            write_to_tong = (str(target_channel or "").strip() != "Adsupnews") or (sheet_type == "tong")
+            if write_to_tong:
+                from shared.services.sheet_api import save_to_sheet, update_final_result
                 SHEET_URL_TONG = _env("GOOGLE_SHEET_URL", _env("SHEET_URL", "https://script.google.com/macros/s/AKfycbyW2cMY-3kh2qUMWwc2Tta8BrqrZY1mZLhDyQ1i8G94J9QX7LCr7LY2Brri54PVWmcC/exec"))
                 sheet_result = save_to_sheet(
                     script_url=SHEET_URL_TONG,
                     link=video["url"],
-                    title=ai_result.get("title_tiktok", ""),
+                    title=ai_result.get("hook", "") or ai_result.get("title_tiktok", ""),
                     script=ai_result.get("script_voice", ""),
                     combined_hints=ai_result.get("hook", ""),
-                    original_video=video.get("video_id", ""),
+                    original_video=video.get("video_id", "") or source.get("source_name", ""),
                     title_tiktok=ai_result.get("title_tiktok", ""),
-                    tiktok_id=_get_source_target_channel(source),
-                    file_path=drive_link
+                    tiktok_id=target_channel,
+                    file_path=drive_link,
                 )
                 sheet_row = sheet_result.get("row") if isinstance(sheet_result, dict) else None
                 if sheet_row:
-                    print(f"      ✅ Đã ghi Sheet Tổng dòng {sheet_row}")
-                    # Đối với sheet tổng chạy từ telebot, cột M phải là đăng ngay lập tức
-                    update_fb_status_m(sheet_row, "đăng ngay lập tức", sheet_name="tổng")
-                    # Gửi tool_tk đăng NGAY qua direct-upload API (không warmup;
-                    # nick bận thì tool_tk tự trả về làn ưu tiên). Lỗi webhook
-                    # không ảnh hưởng pipeline: tool_tk vẫn nhận video qua
-                    # đường quét Sheet dự phòng.
-                    try:
-                        from shared.services.tool_tk_webhook import notify_new_video
-                        if notify_new_video(
-                            channel_id=source.get("id_tiktok", ""),
-                            row_index=sheet_row,
-                            title=ai_result.get("title_tiktok", ""),
-                            drive_link=drive_link,
-                        ):
-                            print(f"      📮 Đã gửi tool_tk đăng ngay (kênh {source.get('id_tiktok', '')}).")
-                    except Exception as tooltk_err:
-                        print(f"      ⚠️ ToolTK webhook bỏ qua: {tooltk_err}")
+                    update_final_result(SHEET_URL_TONG, sheet_row, drive_link)
+                    print(f"      ✅ Đã ghi Sheet 'tổng' dòng {sheet_row} (kênh {target_channel})")
+                    if source.get("is_telegram_bot"):
+                        # Đối với sheet tổng chạy từ telebot, cột M phải là đăng ngay lập tức
+                        update_fb_status_m(sheet_row, "đăng ngay lập tức", sheet_name="tổng")
+                        try:
+                            from shared.services.tool_tk_webhook import notify_new_video
+                            if notify_new_video(
+                                channel_id=target_channel,
+                                row_index=sheet_row,
+                                title=ai_result.get("title_tiktok", ""),
+                                drive_link=drive_link,
+                            ):
+                                print(f"      📮 Đã gửi tool_tk đăng ngay (kênh {target_channel}).")
+                        except Exception as tooltk_err:
+                            print(f"      ⚠️ ToolTK webhook bỏ qua: {tooltk_err}")
+                    else:
+                        print(
+                            f"      ✅ [{src_kind_label}] Đã ghi thẳng lên Sheet 'tổng' dòng {sheet_row} "
+                            f"(kênh {target_channel} — chờ Tool TikTok đến lịch tự đăng)."
+                        )
             else:
                 sheet_result = save_fb_to_sheet(
                     ai_result=ai_result,
                     video_url=video["url"],
                     source_name=source.get("source_name", ""),
-                    id_tiktok=_get_source_target_channel(source),
+                    id_tiktok=target_channel,
                 )
                 sheet_row = sheet_result.get("row") if sheet_result else None
                 
                 if sheet_row:
                     update_fb_status(sheet_row, "uploaded")
-                    if source.get("is_telegram_bot"):
-                        update_fb_status_m(sheet_row, "đăng ngay lập tức")
                     update_fb_drive_link(sheet_row, drive_link)
                     update_fb_finished_time(sheet_row, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                    print(f"      ✅ Đã đẩy link Drive vào Google Sheet dòng {sheet_row}")
-                    # Gửi tool_tk đăng NGAY qua direct-upload API. Lỗi webhook không ảnh hưởng:
-                    # tool_tk còn đường quét Sheet dự phòng chu kỳ 10 phút.
-                    try:
-                        from shared.services.tool_tk_webhook import notify_new_video
-                        if notify_new_video(
-                            channel_id=source.get("id_tiktok", ""),
-                            row_index=sheet_row,
-                            title=ai_result.get("title_tiktok", ""),
-                            drive_link=drive_link,
-                        ):
-                            print(f"      📮 Đã gửi tool_tk đăng ngay (kênh {source.get('id_tiktok', '')}).")
-                    except Exception as tooltk_err:
-                        print(f"      ⚠️ ToolTK webhook bỏ qua: {tooltk_err}")
+                    if source.get("is_telegram_bot"):
+                        update_fb_status_m(sheet_row, "đăng ngay lập tức")
+                        print(f"      ✅ Đã đẩy link Drive vào Sheet 'facebook' dòng {sheet_row} (Telegram: đăng ngay)")
+                        try:
+                            from shared.services.tool_tk_webhook import notify_new_video
+                            if notify_new_video(
+                                channel_id=target_channel,
+                                row_index=sheet_row,
+                                title=ai_result.get("title_tiktok", ""),
+                                drive_link=drive_link,
+                            ):
+                                print(f"      📮 Đã gửi tool_tk đăng ngay (kênh {target_channel}).")
+                        except Exception as tooltk_err:
+                            print(f"      ⚠️ ToolTK webhook bỏ qua: {tooltk_err}")
+                    else:
+                        print(
+                            f"      ✅ [{src_kind_label}] Đã ghi thẳng lên Sheet 'facebook' dòng {sheet_row} "
+                            f"(kênh {target_channel}, trạng thái 'uploaded' — chờ Tool TikTok đến lịch tự đăng)."
+                        )
 
             # 2. Hoàn tất claim đã đặt trước khi xử lý. Không insert mới ở
             # đây vì Drive có thể đã upload trước khi database trả lỗi.
             if record_id:
                 self._finalize_video_record(
-                    source, record_id, dl, ai_result, final_path
+                    source,
+                    record_id,
+                    dl,
+                    ai_result,
+                    final_path,
+                    drive_link=drive_link,
+                    sheet_row=sheet_row,
                 )
                 print(f"      ✅ Đã cập nhật record Supabase ID: {record_id}")
+
+            # Lưu Vector Title + Content của video Facebook/TikTok vào kho sau khi đã làm thành công 100%
+            try:
+                saved_title = (
+                    f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
+                ).strip(" |")
+                saved_body = (
+                    f"{ai_result.get('script_voice') or ''} {ai_result.get('main_idea') or ''} {caption}"
+                ).strip()
+                if saved_title or saved_body:
+                    record_processed_story(
+                        title=saved_title,
+                        body=saved_body,
+                        url=str(video.get("url") or ""),
+                        channel_id=target_tiktok_id,
+                    )
+                if computed_video_sig or dl.get("path"):
+                    record_processed_video_vector(
+                        computed_video_sig or dl["path"],
+                        video_url=str(video.get("url") or ""),
+                        channel_id=target_tiktok_id,
+                        title=saved_title,
+                    )
+                from shared.core.production_ledger import record_production_item
+                record_production_item(
+                    channel_id=target_tiktok_id,
+                    source_type=(
+                        "telegram"
+                        if source.get("is_telegram_bot")
+                        else (
+                            "vnego"
+                            if str(source.get("source_type") or "").strip().lower() == "vnego"
+                            else (
+                                "facebook_group"
+                                if source.get("source_type") == SOURCE_TYPE_GROUP
+                                else "facebook_page"
+                            )
+                        )
+                    ),
+                    source_name=str(source.get("source_name") or ""),
+                    source_url=str(video.get("url") or ""),
+                    title_tiktok=str(ai_result.get("title_tiktok") or ""),
+                    hook=str(ai_result.get("hook") or ""),
+                    script_voice=str(ai_result.get("script_voice") or ""),
+                    story_type=str(ai_result.get("story_type") or ""),
+                    hook_type=str(ai_result.get("hook_type") or ""),
+                    tone=str(ai_result.get("tone") or ""),
+                    music_mood=str(ai_result.get("music_mood") or ""),
+                    edit_mode="hook_then_original" if hook_then_original else str(edit_mode or ""),
+                    have_frame=bool(have_frame or detected_competitor_frame),
+                    duration_sec=float(getattr(qa_result, "duration", 0.0) or 0.0),
+                    drive_link=str(drive_link or ""),
+                    sheet_row=sheet_row,
+                    experiment_id=str(ai_result.get("experiment_id") or ""),
+                    experiment_variant=str(ai_result.get("experiment_variant") or ""),
+                )
+            except Exception as vec_err:
+                print(f"      ⚠️ Không lưu được Vector chống trùng: {vec_err}")
 
             print(f"      🎉 XONG!")
             print(f"      📁 Video: {final_path}")
@@ -1212,7 +1707,6 @@ class FBNewsPipeline:
             # Giải phóng bộ nhớ sau khi upload thành công
             print(f"      🧹 Đang dọn dẹp bộ nhớ tạm...")
             try:
-                import shutil
                 if os.path.exists(work_dir):
                     shutil.rmtree(work_dir)
                 if dl and dl.get("path") and os.path.exists(dl["path"]):
@@ -1256,10 +1750,35 @@ class FBNewsPipeline:
                                 channel_id=None, beats=None, script_text="",
                                 subtitle_style="keyword_highlight",
                                 frame_end_sec=None):
-        # Nếu AI phát hiện frame/logo của đối thủ kết thúc giữa video, chuyển
-        # sang layout lai: intro có frame thương hiệu + Hook, phần còn lại là
-        # video nguồn từ sau mốc cắt và giữ nguyên audio nguồn. Mốc AI là động
-        # theo từng video; tool cộng thêm 1 giây để tránh cắt ngay sát frame.
+        # Ưu tiên đo mốc frame đối thủ chính xác bằng OpenCV (Zero-Shot, bỏ qua logo nhỏ);
+        # nếu OpenCV không bắt rõ thì fallback về mốc AI đoán (frame_end_sec).
+        cv_detected = False
+        try:
+            from shared.core.frame_detector import resolve_frame_end_sec
+
+            ai_raw_end = None
+            if frame_end_sec not in (None, ""):
+                try:
+                    ai_raw_end = float(frame_end_sec)
+                except (TypeError, ValueError):
+                    ai_raw_end = None
+            resolved_end, cv_info = resolve_frame_end_sec(
+                source_video,
+                ai_have_frame=True,
+                ai_frame_end_sec=ai_raw_end,
+            )
+            if cv_info.has_frame and cv_info.confidence >= 0.55:
+                cv_detected = True
+                print(
+                    f"      🎯 OpenCV Frame Detector: {cv_info.reason} "
+                    f"| intervals={cv_info.intervals} | conf={cv_info.confidence:.2f}"
+                )
+                frame_end_sec = resolved_end
+        except Exception as cv_err:
+            print(f"      ⚠️ OpenCV Frame Detector lỗi ({cv_err}) → dùng mốc AI")
+
+        # Nếu phát hiện frame đối thủ kết thúc giữa video, chuyển sang layout lai:
+        # intro có frame thương hiệu + Hook, phần còn lại là video nguồn từ sau mốc cắt.
         if frame_end_sec not in (None, ""):
             try:
                 raw_frame_end = float(frame_end_sec)
@@ -1267,10 +1786,12 @@ class FBNewsPipeline:
                 raw_frame_end = None
             if raw_frame_end is not None and raw_frame_end >= 0:
                 source_duration = _get_duration(source_video)
-                cut_time = min(source_duration, raw_frame_end + 1.0)
+                margin_sec = 0.35 if cv_detected else 1.0
+                cut_time = min(source_duration, raw_frame_end + margin_sec)
+                src_label = "OpenCV" if cv_detected else "AI"
                 print(
-                    f"      🧭 Mốc frame đối thủ AI={raw_frame_end:.3f}s, "
-                    f"cắt sau +1s={cut_time:.3f}s/{source_duration:.3f}s"
+                    f"      🧭 Mốc frame đối thủ ({src_label})={raw_frame_end:.3f}s, "
+                    f"cắt sau +{margin_sec:.2f}s={cut_time:.3f}s/{source_duration:.3f}s"
                 )
                 if source_duration > 0 and cut_time >= source_duration * (2 / 3):
                     print("      🖼️ Mốc cắt nằm sau 2/3 video → frame thương hiệu phủ xuyên suốt, giữ video nguồn")
@@ -1289,27 +1810,40 @@ class FBNewsPipeline:
                         channel_id=channel_id,
                     )
                 if source_duration > 0 and cut_time < source_duration:
-                    print("      ✂️ Mốc cắt trước 2/3 video → intro frame + body nguồn sau mốc")
-                    return self._edit_video_no_frame(
-                        source_video=source_video,
-                        hook_voice_path=hook_voice_path,
-                        hook_text=hook_text,
-                        title_text=title,
-                        intro_overlay_text=title,
-                        work_dir=work_dir,
-                        job_id=job_id,
-                        source=source,
-                        tone=tone,
-                        music_mood=music_mood,
-                        music_energy=music_energy,
-                        is_sensitive=is_sensitive,
-                        channel_id=channel_id,
-                        beats=beats,
-                        preserve_full_source_audio=True,
-                        title_on_body=False,
-                        body_start_sec=cut_time,
-                        disable_music=True,
-                    )
+                    same_voice = False
+                    try:
+                        from shared.core.frame_detector import analyze_audio_continuity
+
+                        audio_info = analyze_audio_continuity(source_video, cut_time)
+                        same_voice = audio_info.same_voice
+                        print(f"      🎙️ Kiểm tra tông giọng tại {cut_time:.2f}s: {audio_info.reason}")
+                    except Exception as aud_err:
+                        print(f"      ⚠️ Lỗi phân tích tông giọng ({aud_err}) → mặc định giữ voice gốc sau mốc")
+
+                    if same_voice and script_voice_path and os.path.exists(script_voice_path):
+                        print("      🗣️ Cùng 1 thoại xuyên suốt → dùng voice script AI của content cho đoạn sau")
+                    else:
+                        print("      ✂️ 2 tông giọng khác nhau trước/sau mốc cắt → intro frame + body nguồn giữ nguyên voice gốc")
+                        return self._edit_video_no_frame(
+                            source_video=source_video,
+                            hook_voice_path=hook_voice_path,
+                            hook_text=hook_text,
+                            title_text=title,
+                            intro_overlay_text=title,
+                            work_dir=work_dir,
+                            job_id=job_id,
+                            source=source,
+                            tone=tone,
+                            music_mood=music_mood,
+                            music_energy=music_energy,
+                            is_sensitive=is_sensitive,
+                            channel_id=channel_id,
+                            beats=beats,
+                            preserve_full_source_audio=True,
+                            title_on_body=False,
+                            body_start_sec=cut_time,
+                            disable_music=True,
+                        )
 
         # NATIVE FFmpeg implementation cho chế độ CÓ FRAME
         # Sử dụng 1 pass duy nhất: Loop video gốc + chèn full script_voice
@@ -1330,6 +1864,12 @@ class FBNewsPipeline:
         
         raw_title_frame = source.get("title_frame_path")
         title_frame_path = download_asset_safe("frame", raw_title_frame) if is_tele_bot else (raw_title_frame if raw_title_frame else FRAME_PATH)
+        if not (title_frame_path and os.path.exists(title_frame_path)):
+            _ch_intro = os.path.join(PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "frame_intro.png")
+            if os.path.exists(_ch_intro):
+                title_frame_path = _ch_intro
+            elif os.path.exists(FRAME_PATH):
+                title_frame_path = FRAME_PATH
         
         raw_content_frame = source.get("content_frame_path")
         content_frame_path = download_asset_safe("frame", raw_content_frame) if is_tele_bot else (raw_content_frame if raw_content_frame else FRAME_PATH)
@@ -1337,8 +1877,11 @@ class FBNewsPipeline:
         raw_logo = source.get("logo_path")
         logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
         
-        has_title_frame = title_frame_path and os.path.exists(title_frame_path)
-        has_content_frame = content_frame_path and os.path.exists(content_frame_path)
+        has_title_frame = bool(title_frame_path and os.path.exists(title_frame_path))
+        has_content_frame = bool(content_frame_path and os.path.exists(content_frame_path))
+        if str(hook_text or title or "").strip() and not has_title_frame:
+            print(f"      ❌ BLOCKED_MISSING_TITLE_FRAME: Thiếu ảnh Frame Title cho kênh '{channel_id}' — từ chối dựng video chỉ có text trơ!")
+            return None
         has_logo = False # Tắt lắp logo
 
         # ── XÂY DỰNG FFMPEG COMMAND (1 PASS) ──
@@ -1423,14 +1966,7 @@ class FBNewsPipeline:
         print(f"      🎨 Color grade: {color_grade.name}")
 
         # Auto-detect logo/watermark regions per video
-        _logo_regions = []
-        try:
-            from shared.modules.logo_detector import detect_logo_regions
-            _logo_regions = detect_logo_regions(source_video)
-            if _logo_regions:
-                print(f"   🔍 Phát hiện {len(_logo_regions)} vùng logo → tự động blur")
-        except Exception as _le:
-            print(f"   ⚠️ Logo detection lỗi: {_le}")
+        _logo_regions = _detect_source_logo_regions(source_video, source)
         _bg_init = "[bg_pre]" if _logo_regions else "[bg]"
 
         if is_horiz:
@@ -1482,14 +2018,10 @@ class FBNewsPipeline:
             font_size = int(text_cfg.get("text_size", 65))
         except (TypeError, ValueError):
             font_size = 65
-        title_max_width, _ = resolve_title_layout_box(text_cfg)
+        title_max_width, text_x_val = resolve_title_layout_box(text_cfg)
 
         if has_font and hook_text:
             safe_text = str(hook_text).replace("'", "").replace(":", "\\:").replace("%", "\\%").strip().upper()
-            try:
-                text_x_val = int(text_cfg.get("text_x", 65))
-            except (TypeError, ValueError):
-                text_x_val = 65
             try:
                 text_y1_val = float(text_cfg.get("text_y1", 0) or 0)
                 title_y = int(1920 * text_y1_val) if text_y1_val > 0 else 1230
@@ -1513,6 +2045,14 @@ class FBNewsPipeline:
             )
 
             text_color_val = str(text_cfg.get("text_color") or "white").strip() or "white"
+            try:
+                text_stroke_w = max(0, int(text_cfg.get("text_stroke", 3)))
+            except (TypeError, ValueError):
+                text_stroke_w = 3
+            text_stroke_color = str(text_cfg.get("text_stroke_color") or "black").strip() or "black"
+            text_align_val = str(text_cfg.get("text_align") or "left").strip().lower()
+            if text_align_val not in {"left", "center", "right"}:
+                text_align_val = "left"
 
             # Title hiển thị xuyên suốt video: giai đoạn frame title dùng
             # title_y, giai đoạn frame content dùng content_y. Cho phép xuống
@@ -1534,12 +2074,23 @@ class FBNewsPipeline:
                 )
                 for line_index, line in enumerate(phase_layout.lines):
                     line_y = phase_layout.y + line_index * phase_layout.line_spacing
+                    if text_align_val == "center":
+                        x_expr = f"'{phase_layout.x}+({title_max_width}-text_w)/2'"
+                    elif text_align_val == "right":
+                        x_expr = f"'{phase_layout.x}+{title_max_width}-text_w'"
+                    else:
+                        x_expr = str(phase_layout.x)
+                    border_part = (
+                        f"bordercolor={text_stroke_color}:borderw={text_stroke_w}:"
+                        if text_stroke_w > 0
+                        else "borderw=0:"
+                    )
                     draw_filter = (
                         f"drawtext=fontfile='{safe_font_path}':text='{line}':"
                         f"fontsize={phase_layout.font_size}:fontcolor={text_color_val}:"
-                        f"bordercolor=black:borderw=3:"
+                        f"{border_part}"
                         f"shadowcolor=black:shadowx=3:shadowy=3:"
-                        f"x={phase_layout.x}:y={line_y}:"
+                        f"x={x_expr}:y={line_y}:"
                         f"enable='{enable_expr}'"
                     )
                     label = f"[vtitle_{phase_name}_{line_index}]"
@@ -1843,16 +2394,21 @@ class FBNewsPipeline:
             font_size = int(text_cfg.get("text_size", 65))
         except (TypeError, ValueError):
             font_size = 65
-        try:
-            preferred_x = int(text_cfg.get("text_x", 65))
-        except (TypeError, ValueError):
-            preferred_x = 65
+        frame_only_max_w, preferred_x = resolve_title_layout_box(text_cfg)
         try:
             text_y = float(text_cfg.get("text_y1", 0) or 0)
             preferred_y = int(1920 * text_y) if text_y > 0 else 1230
         except (TypeError, ValueError):
             preferred_y = 1230
         text_color = str(text_cfg.get("text_color") or "white").strip() or "white"
+        try:
+            text_stroke_w = max(0, int(text_cfg.get("text_stroke", 3)))
+        except (TypeError, ValueError):
+            text_stroke_w = 3
+        text_stroke_color = str(text_cfg.get("text_stroke_color") or "black").strip() or "black"
+        text_align_val = str(text_cfg.get("text_align") or "center").strip().lower()
+        if text_align_val not in {"left", "center", "right"}:
+            text_align_val = "center"
         title_value = str(title or "").replace("'", "").replace(":", "\\:").replace("%", "\\%").strip().upper()
 
         # Giữ video nguồn phía dưới frame. Nếu frame có alpha trong suốt,
@@ -1878,18 +2434,29 @@ class FBNewsPipeline:
                 font_size=font_size,
                 preferred_x=preferred_x,
                 preferred_y=preferred_y,
-                max_width=950,
+                max_width=frame_only_max_w,
                 clamp_to_safe_zone=str(text_cfg.get("text_position_mode", "manual")).lower() != "manual",
                 allow_extra_lines=True,
             )
+            border_part = (
+                f"bordercolor={text_stroke_color}:borderw={text_stroke_w}:"
+                if text_stroke_w > 0
+                else "borderw=0:"
+            )
             for index, line in enumerate(layout.lines):
                 y_pos = layout.y + index * layout.line_spacing
+                if text_align_val == "center":
+                    x_expr = f"'{layout.x}+({frame_only_max_w}-text_w)/2'"
+                elif text_align_val == "right":
+                    x_expr = f"'{layout.x}+{frame_only_max_w}-text_w'"
+                else:
+                    x_expr = str(layout.x)
                 output = f"[vtitle{index}]"
                 filters.append(
                     f"{current}drawtext=fontfile='{safe_font_path}':text='{line}':"
                     f"fontsize={layout.font_size}:fontcolor={text_color}:"
-                    f"bordercolor=black:borderw=3:shadowcolor=black:shadowx=3:shadowy=3:"
-                    f"x={layout.x}:y={y_pos}{output}"
+                    f"{border_part}shadowcolor=black:shadowx=3:shadowy=3:"
+                    f"x={x_expr}:y={y_pos}{output}"
                 )
                 current = output
         filters.append(f"{current}null[vout]")
@@ -1928,8 +2495,9 @@ class FBNewsPipeline:
                               preserve_full_source_audio=False,
                               title_on_body=True, title_text="",
                               body_start_sec=0.0, intro_overlay_text="",
-                              disable_music=False, body_frame_path=""):
-        # 3 PASS: Intro (frame + hook/text) -> Body (video gốc từ mốc đã chọn) -> Concat
+                              disable_music=False, body_frame_path="",
+                              body_voice_path=""):
+        # 3 PASS: Intro (frame + hook/text) -> Body (video gốc từ mốc đã chọn, giữ tiếng gốc hoặc ghép voice script AI) -> Concat
         final_path = os.path.join(work_dir, f"final_{job_id}.mp4")
         temp_intro = os.path.join(work_dir, f"intro_{job_id}.mp4")
         temp_body = os.path.join(work_dir, f"body_{job_id}.mp4")
@@ -1944,20 +2512,28 @@ class FBNewsPipeline:
             d = _get_duration(hook_voice_path)
             if d > 0: hook_duration = d
 
+        has_body_voice = bool(body_voice_path and os.path.exists(body_voice_path))
+        body_voice_dur = _get_duration(body_voice_path) if has_body_voice else 0.0
+        if has_body_voice and body_voice_dur <= 0:
+            has_body_voice = False
+
         source_duration = _get_duration(source_video)
         try:
             body_start_sec = max(0.0, min(float(body_start_sec or 0.0), source_duration))
         except (TypeError, ValueError):
             body_start_sec = 0.0
         remaining_source_duration = max(0.1, source_duration - body_start_sec)
-        body_duration = (
-            remaining_source_duration
-            if preserve_full_source_audio
-            else min(
-                remaining_source_duration,
-                max(0.1, TARGET_VIDEO_DURATION_SECONDS - hook_duration),
+        if has_body_voice:
+            body_duration = max(0.5, body_voice_dur + 0.25)
+        else:
+            body_duration = (
+                remaining_source_duration
+                if preserve_full_source_audio
+                else min(
+                    remaining_source_duration,
+                    max(0.1, TARGET_VIDEO_DURATION_SECONDS - hook_duration),
+                )
             )
-        )
         spoken_hook_text = str(hook_text or "").strip()
         title_text = str(title_text or "").strip() or spoken_hook_text
         timeline = plan_beat_timeline(
@@ -1992,7 +2568,16 @@ class FBNewsPipeline:
             if is_tele_bot
             else (raw_title_frame or FRAME_PATH)
         )
+        if not (title_frame_path and os.path.exists(title_frame_path)):
+            _ch_intro = os.path.join(PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "frame_intro.png")
+            if os.path.exists(_ch_intro):
+                title_frame_path = _ch_intro
+            elif os.path.exists(FRAME_PATH):
+                title_frame_path = FRAME_PATH
         has_intro_frame = bool(title_frame_path and os.path.exists(title_frame_path))
+        if str(intro_text or title_text or "").strip() and not has_intro_frame:
+            print(f"      ❌ BLOCKED_MISSING_TITLE_FRAME: Thiếu ảnh Frame Intro cho kênh '{channel_id}' — từ chối dựng video chỉ có text trơ!")
+            return None
         has_logo = False # Tắt lắp logo
         is_horiz = _is_horizontal(source_video)
 
@@ -2005,14 +2590,7 @@ class FBNewsPipeline:
         print(f"      🎨 Color grade: {color_grade.name}")
 
         # Auto-detect logo/watermark regions (run once, used for both intro & body)
-        _logo_regions = []
-        try:
-            from shared.modules.logo_detector import detect_logo_regions
-            _logo_regions = detect_logo_regions(source_video)
-            if _logo_regions:
-                print(f"   🔍 Phát hiện {len(_logo_regions)} vùng logo → tự động blur")
-        except Exception as _le:
-            print(f"   ⚠️ Logo detection lỗi: {_le}")
+        _logo_regions = _detect_source_logo_regions(source_video, source)
         _bg_init = "[bg_pre]" if _logo_regions else "[bg]"
 
         # Cài đặt chung FFmpeg để đảm bảo đồng bộ khi concat
@@ -2122,20 +2700,41 @@ class FBNewsPipeline:
             )
 
         if title_overlay_text:
+            try:
+                no_frame_stroke_w = max(0, int(text_cfg.get("text_stroke", 3)))
+            except (TypeError, ValueError):
+                no_frame_stroke_w = 3
+            no_frame_stroke_color = str(text_cfg.get("text_stroke_color") or "black").strip() or "black"
+            no_frame_align = str(text_cfg.get("text_align") or "center").strip().lower()
+            if no_frame_align not in {"left", "center", "right"}:
+                no_frame_align = "center"
+            no_frame_max_w, title_x = resolve_title_layout_box(text_cfg)
+
             # allow_extra_lines: câu dài tự xuống dòng thêm thay vì bị cắt "…".
             layout = plan_text_layout(
                 title_overlay_text,
                 font_size=title_font_size,
                 preferred_x=title_x,
                 preferred_y=title_intro_y,
-                max_width=950,
+                max_width=no_frame_max_w,
                 clamp_to_safe_zone=not title_manual_position,
                 allow_extra_lines=True,
             )
 
+            border_part = (
+                f"bordercolor={no_frame_stroke_color}:borderw={no_frame_stroke_w}:"
+                if no_frame_stroke_w > 0
+                else "borderw=0:"
+            )
             for i, line in enumerate(layout.lines):
                 y_pos = layout.y + (i * layout.line_spacing)
-                draw_filter = f"drawtext=fontfile='{safe_font_path}':text='{line}':fontsize={layout.font_size}:fontcolor={title_color}:bordercolor=black:borderw=3:shadowcolor=black:shadowx=3:shadowy=3:x={layout.x}:y={y_pos}"
+                if no_frame_align == "center":
+                    x_expr = f"'{layout.x}+({no_frame_max_w}-text_w)/2'"
+                elif no_frame_align == "right":
+                    x_expr = f"'{layout.x}+{no_frame_max_w}-text_w'"
+                else:
+                    x_expr = str(layout.x)
+                draw_filter = f"drawtext=fontfile='{safe_font_path}':text='{line}':fontsize={layout.font_size}:fontcolor={title_color}:{border_part}shadowcolor=black:shadowx=3:shadowy=3:x={x_expr}:y={y_pos}"
                 intro_filters.append(f"{curr_intro}{draw_filter}[vt{i}]")
                 curr_intro = f"[vt{i}]"
 
@@ -2178,28 +2777,55 @@ class FBNewsPipeline:
             "         Tạo video KHÔNG FRAME - Bước 2: Dựng Body "
             f"({body_duration:.1f}s từ {body_start_sec:.3f}s; "
             + (
-                "giữ trọn video và âm thanh nguồn)..."
-                if preserve_full_source_audio
-                else f"tổng mục tiêu khoảng {TARGET_VIDEO_DURATION_SECONDS}s)..."
+                "video gốc sạch + ghép Voice Script AI)..."
+                if has_body_voice
+                else (
+                    "giữ trọn video và âm thanh nguồn)..."
+                    if preserve_full_source_audio
+                    else f"tổng mục tiêu khoảng {TARGET_VIDEO_DURATION_SECONDS}s)..."
+                )
             )
         )
         # 2. DỰNG BODY (từ mốc đã xác định, center, không frame/text)
         body_inputs = []
+        if has_body_voice:
+            body_inputs += ["-stream_loop", "-1"]
         if body_start_sec > 0.001:
             body_inputs += ["-ss", f"{body_start_sec:.3f}"]
         body_inputs += ["-i", source_video]
         src_dur = body_duration
-        if not has_audio: 
+        next_idx = 1
+        if has_body_voice:
+            body_inputs += ["-i", body_voice_path]
+            body_audio_idx = next_idx
+            next_idx += 1
+        elif not has_audio:
             d_str = f":d={src_dur}" if src_dur > 0 else ""
             body_inputs += ["-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate=48000{d_str}"]
-        if has_logo: body_inputs += ["-i", logo_path]
-        body_bgm_idx = 1 + int(not has_audio) + int(bool(has_logo))
-        if music and not has_audio:
+            body_audio_idx = next_idx
+            next_idx += 1
+        else:
+            body_audio_idx = 0
+
+        logo_idx = None
+        if has_logo:
+            body_inputs += ["-i", logo_path]
+            logo_idx = next_idx
+            next_idx += 1
+
+        use_body_bgm = bool(music and (has_body_voice or not has_audio))
+        body_bgm_idx = None
+        if use_body_bgm:
             body_inputs += ["-stream_loop", "-1", "-i", music.path]
+            body_bgm_idx = next_idx
+            next_idx += 1
+
         has_body_frame = bool(body_frame_path and os.path.exists(body_frame_path))
+        body_frame_idx = None
         if has_body_frame:
             body_inputs += ["-i", body_frame_path]
-        body_frame_idx = body_bgm_idx + int(bool(music and not has_audio))
+            body_frame_idx = next_idx
+            next_idx += 1
 
         body_filters = []
         if is_horiz:
@@ -2213,42 +2839,47 @@ class FBNewsPipeline:
         if _logo_regions:
             body_filters.extend(_build_logo_blur_chain("[bg_pre]", _logo_regions))
         curr_body = "[bg]"
-        in_idx = 2 if not has_audio else 1
 
-        if has_body_frame:
+        if has_body_frame and body_frame_idx is not None:
             body_filters.append(f"[{body_frame_idx}:v]scale=1080:1920[frame_b];{curr_body}[frame_b]overlay=0:0[v_bfr]")
             curr_body = "[v_bfr]"
 
-        if has_logo:
-            body_filters.append(f"[{in_idx}:v]scale=1080:1920[logo];{curr_body}[logo]overlay=0:0[v_l]")
+        if has_logo and logo_idx is not None:
+            body_filters.append(f"[{logo_idx}:v]scale=1080:1920[logo];{curr_body}[logo]overlay=0:0[v_l]")
             curr_body = "[v_l]"
 
-        # Giữ điều kiện để tương thích caller cũ; nhánh Facebook hiện truyền
-        # title_on_body=False nên body không có text.
-        if title_overlay_text and title_on_body:
+        # Bất cứ khi nào Body có phủ Frame thương hiệu (has_body_frame) hoặc title_on_body=True,
+        # luôn vẽ đủ chữ tiêu đề theo đúng căn lề/khung của kênh để không bao giờ bị frame rỗng không chữ.
+        if title_overlay_text and (title_on_body or has_body_frame):
             body_title_layout = plan_text_layout(
                 title_overlay_text,
                 font_size=title_font_size,
                 preferred_x=title_x,
                 preferred_y=title_body_y,
-                max_width=950,
+                max_width=no_frame_max_w,
                 clamp_to_safe_zone=not title_manual_position,
                 allow_extra_lines=True,
             )
             for line_index, line in enumerate(body_title_layout.lines):
                 line_y = body_title_layout.y + line_index * body_title_layout.line_spacing
+                if no_frame_align == "center":
+                    x_expr = f"'{body_title_layout.x}+({no_frame_max_w}-text_w)/2'"
+                elif no_frame_align == "right":
+                    x_expr = f"'{body_title_layout.x}+{no_frame_max_w}-text_w'"
+                else:
+                    x_expr = str(body_title_layout.x)
                 body_filters.append(
                     f"{curr_body}drawtext=fontfile='{safe_font_path}':text='{line}':"
                     f"fontsize={body_title_layout.font_size}:fontcolor={title_color}:"
-                    f"bordercolor=black:borderw=3:shadowcolor=black:shadowx=3:shadowy=3:"
-                    f"x={body_title_layout.x}:y={line_y}[vbtitle{line_index}]"
+                    f"{border_part}shadowcolor=black:shadowx=3:shadowy=3:"
+                    f"x={x_expr}:y={line_y}[vbtitle{line_index}]"
                 )
                 curr_body = f"[vbtitle{line_index}]"
 
         body_filters.append(f"{curr_body}null[vout]")
         
-        audio_map = "0:a" if has_audio else "1:a"
-        if music and not has_audio:
+        audio_map = f"{body_audio_idx}:a"
+        if use_body_bgm and body_bgm_idx is not None:
             body_filters.append(
                 build_ducked_mix_filter(
                     audio_map,
@@ -2264,7 +2895,8 @@ class FBNewsPipeline:
             body_filters.append(f"[{audio_map}]loudnorm=I=-14:LRA=9:TP=-1.5[aout]")
         audio_map = "[aout]"
         
-        cmd_body = [FFMPEG_BINARY, "-y"] + body_inputs + ["-filter_complex", ";".join(body_filters), "-map", "[vout]", "-map", audio_map, "-t", f"{body_duration:.3f}"] + COMMON_OUTPUT + ["-shortest", temp_body]
+        extra_tail = [] if has_body_voice else ["-shortest"]
+        cmd_body = [FFMPEG_BINARY, "-y"] + body_inputs + ["-filter_complex", ";".join(body_filters), "-map", "[vout]", "-map", audio_map, "-t", f"{body_duration:.3f}"] + COMMON_OUTPUT + extra_tail + [temp_body]
         
         try:
             subprocess.run(cmd_body, check=True, capture_output=True, text=True)
@@ -2353,7 +2985,15 @@ class FBNewsPipeline:
     #  SUPABASE HELPERS
     # ═══════════════════════════════════════════════════
     def _get_active_sources(self) -> list:
-        return load_active_sources(supabase, self.source_scope)
+        all_sources = load_active_sources(supabase, self.source_scope)
+        if not self.channels:
+            return all_sources
+        allowed = {ch.lower() for ch in self.channels}
+        return [
+            src
+            for src in all_sources
+            if _get_source_target_channel(src).lower() in allowed
+        ]
 
     def _update_scan_time(self, source: dict, last_video_id: str = None):
         try:
@@ -2389,9 +3029,19 @@ class FBNewsPipeline:
         dl: dict,
         ai_result: dict,
         final_path: str,
+        *,
+        drive_link: str | None = None,
+        sheet_row: int | None = None,
     ) -> None:
         finalize_video_record(
-            supabase, source, record_id, dl, ai_result, final_path
+            supabase,
+            source,
+            record_id,
+            dl,
+            ai_result,
+            final_path,
+            drive_link=drive_link,
+            sheet_row=sheet_row,
         )
 
     def _check_hash_exists(self, file_hash: str, source: dict) -> bool:
@@ -2430,6 +3080,12 @@ def main():
         default="page",
         help="page: chỉ nguồn Page cũ | group: chỉ nguồn Group | all: cả hai",
     )
+    parser.add_argument(
+        "--channels",
+        type=str,
+        default="",
+        help="Danh sách kênh cần cào, phân cách bằng dấu phẩy (VD: Adsupnews,gbn.car.24h)",
+    )
     args = parser.parse_args()
 
     if args.command == "login":
@@ -2437,7 +3093,15 @@ def main():
         login_facebook_interactive()
         return
 
-    pipeline = FBNewsPipeline(source_scope=args.source_scope)
+    selected_channels = [
+        ch.strip()
+        for ch in str(args.channels or "").split(",")
+        if ch.strip()
+    ]
+    pipeline = FBNewsPipeline(
+        source_scope=args.source_scope,
+        channels=selected_channels,
+    )
 
     if args.command == "run-once":
         pipeline.run()

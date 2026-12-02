@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 from apps.creator_facebook.facebook_pipeline.group_review import (
@@ -9,8 +10,13 @@ from apps.creator_facebook.facebook_pipeline.group_review import (
     PENDING_REVIEW,
     REJECTED,
     approve_group_review,
+    list_group_reviews,
     reject_group_review,
     stage_group_review,
+)
+from apps.creator_facebook.facebook_pipeline.source_repository import (
+    GROUP_VIDEOS_TABLE,
+    claim_video_record,
 )
 
 
@@ -66,6 +72,18 @@ class _MemoryQuery:
         rows = self.client.rows.setdefault(self.table, [])
         if self.operation == "insert":
             row = dict(self.payload)
+            if not row.get("id"):
+                row["id"] = str(uuid.uuid4())
+            if self.table == GROUP_VIDEOS_TABLE:
+                key = (row.get("source_id"), row.get("facebook_video_id"))
+                if any(
+                    (existing.get("source_id"), existing.get("facebook_video_id")) == key
+                    for existing in rows
+                ):
+                    raise RuntimeError(
+                        "duplicate key value violates unique constraint "
+                        '"facebook_group_videos_source_video_unique" (code: 23505)'
+                    )
             rows.append(row)
             return _MemoryResponse([dict(row)])
         if self.operation == "update":
@@ -201,6 +219,94 @@ class FacebookGroupReviewTests(unittest.TestCase):
             )
             self.assertEqual(result["status"], APPROVED)
             self.assertEqual(calls, {"drive": 1, "sheet": 1})
+
+    def test_stage_updates_claimed_record_without_duplicate_key_error(self):
+        client = _MemoryClient()
+        source = {
+            "id": 2,
+            "source_name": "Hóng Hớt Đường Phố",
+            "id_tiktok": "Adsupnews",
+            "_video_table": GROUP_VIDEOS_TABLE,
+        }
+        video = {
+            "video_id": "2165061507717381",
+            "url": "https://www.facebook.com/groups/1618339848938145/posts/2396878937750895",
+            "caption": "Hai người đi xe ga đổ đèo",
+        }
+        record_id = claim_video_record(client, source, video)
+        self.assertIsNotNone(record_id)
+        self.assertEqual(client.rows[GROUP_VIDEOS_TABLE][0]["status"], "pending")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            rendered = root / "final.mp4"
+            rendered.write_bytes(b"rendered group mp4")
+            review_id = stage_group_review(
+                client,
+                source,
+                video,
+                {"hash": "hash123", "size": 18},
+                {"title_tiktok": "Tiêu đề Group", "script_voice": "Nội dung"},
+                str(rendered),
+                record_id=record_id,
+                review_root=root / "queue",
+            )
+            self.assertEqual(review_id, record_id)
+            self.assertEqual(len(client.rows[GROUP_VIDEOS_TABLE]), 1)
+            row = client.rows[GROUP_VIDEOS_TABLE][0]
+            self.assertEqual(row["status"], PENDING_REVIEW)
+            self.assertEqual(row["ai_title"], "Tiêu đề Group")
+            queued_video = root / "queue" / review_id / "video.mp4"
+            self.assertTrue(queued_video.is_file())
+            self.assertEqual(len(list_group_reviews(client)), 1)
+
+            approved = approve_group_review(
+                client,
+                review_id,
+                "drive-folder",
+                upload_fn=lambda path, _folder: "https://drive.test/group-ok" if Path(path).is_file() else "",
+                save_sheet_fn=lambda **_kwargs: {"status": "success", "row": 55},
+                update_status_fn=lambda _row, _val: True,
+                update_drive_fn=lambda _row, _val: True,
+                update_finished_fn=lambda _row, _val: True,
+                review_root=root / "queue",
+            )
+            self.assertEqual(approved["status"], APPROVED)
+            self.assertFalse(queued_video.exists())
+
+    def test_stage_updates_claimed_record_when_record_id_not_passed(self):
+        client = _MemoryClient()
+        source = {
+            "id": 2,
+            "source_name": "Hóng Hớt Đường Phố",
+            "id_tiktok": "Adsupnews",
+            "_video_table": GROUP_VIDEOS_TABLE,
+        }
+        video = {
+            "video_id": "398323476603705",
+            "url": "https://www.facebook.com/groups/1618339848938145/posts/1783357919103003",
+            "caption": "Chú chó rời nhà",
+        }
+        record_id = claim_video_record(client, source, video)
+        self.assertIsNotNone(record_id)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            rendered = root / "final.mp4"
+            rendered.write_bytes(b"rendered group mp4 2")
+            review_id = stage_group_review(
+                client,
+                source,
+                video,
+                {"hash": "hash456", "size": 20},
+                {"title_tiktok": "Chú chó 10 năm", "script_voice": "Script"},
+                str(rendered),
+                review_root=root / "queue",
+            )
+            self.assertEqual(review_id, record_id)
+            self.assertEqual(len(client.rows[GROUP_VIDEOS_TABLE]), 1)
+            self.assertEqual(client.rows[GROUP_VIDEOS_TABLE][0]["status"], PENDING_REVIEW)
+            self.assertTrue((root / "queue" / review_id / "video.mp4").is_file())
 
 
 if __name__ == "__main__":

@@ -76,6 +76,7 @@ def analyze_video_content(
     is_tele_bot: bool = False,
     extra_content: str = "",
     profile_id: str | None = None,
+    channel_id: str | None = None,
     repair_instruction: str = "",
     source_type: str = "tiktok",
     experiment_content_key: str = "",
@@ -138,6 +139,32 @@ def analyze_video_content(
                 hide_chrome=hide_chrome,
             )
 
+    # Bước 2 (Two-Stage Editorial Writer): Biên tập viên chuyên biệt qua Gemini Text API
+    # Chỉ chạy khi Bước 1 thành công và không phải lượt repair cục bộ.
+    if result and isinstance(result, dict) and not str(repair_instruction or "").strip():
+        try:
+            from shared.core.editorial_writer import polish_editorial_content
+
+            target_ch = str(channel_id or profile_id or "Adsupnews").replace("@", "").strip() or "Adsupnews"
+            polished, meta = polish_editorial_content(
+                result,
+                channel_id=target_ch,
+                source_type=source_type,
+                caption=caption,
+                whisper_transcript=whisper_transcript,
+                edit_mode=edit_mode,
+            )
+            if meta.get("applied"):
+                print(
+                    f"   ✍️ [Bước 2 — BTV ({meta.get('model')}) | {target_ch}] "
+                    f"Đã nâng cấp kịch bản! Hook mới: {str(polished.get('hook') or '')[:85]}"
+                )
+                result = polished
+            elif meta.get("reason") not in {"disabled", "skipped_by_stage1"}:
+                print(f"   ℹ️ [Bước 2 — BTV] Giữ bản Bước 1 ({meta.get('reason')})")
+        except Exception as stage2_err:
+            print(f"   ⚠️ [Bước 2 — BTV] Lỗi nhẹ ({stage2_err}) → giữ bản Bước 1 an toàn")
+
     return result
 
 
@@ -164,6 +191,7 @@ def analyze_article_content(
     except ImportError:
         analyze_article_with_chatgpt = None
 
+    result = None
     if selected_provider == "gemini":
         result = analyze_video_with_gemini(
             video_path="",
@@ -177,7 +205,6 @@ def analyze_article_content(
         )
         if not result:
             print("   ⚠️ Gemini không trả về kịch bản cho bài viết. Giữ nguyên lựa chọn Gemini (không mở ChatGPT)...")
-        return result
     else:
         if analyze_article_with_chatgpt:
             merged_article_data = dict(article_data) if isinstance(article_data, dict) else {}
@@ -212,4 +239,28 @@ def analyze_article_content(
                 experiment_content_key=article_url,
                 hide_chrome=hide_chrome,
             )
-        return result
+
+    if result and isinstance(result, dict) and not str(repair_instruction or "").strip():
+        try:
+            from shared.core.editorial_writer import polish_editorial_content
+
+            target_ch = str(id_tiktok or "Adsupnews").replace("@", "").strip() or "Adsupnews"
+            polished, meta = polish_editorial_content(
+                result,
+                channel_id=target_ch,
+                source_type="article",
+                caption=article_title,
+                article_content=article_content,
+            )
+            if meta.get("applied"):
+                print(
+                    f"   ✍️ [Bước 2 — BTV Bài Báo ({meta.get('model')}) | {target_ch}] "
+                    f"Đã nâng cấp kịch bản! Hook mới: {str(polished.get('hook') or '')[:85]}"
+                )
+                result = polished
+            elif meta.get("reason") not in {"disabled", "skipped_by_stage1"}:
+                print(f"   ℹ️ [Bước 2 — BTV Bài Báo] Giữ bản Bước 1 ({meta.get('reason')})")
+        except Exception as stage2_err:
+            print(f"   ⚠️ [Bước 2 — BTV Bài Báo] Lỗi nhẹ ({stage2_err}) → giữ bản Bước 1 an toàn")
+
+    return result

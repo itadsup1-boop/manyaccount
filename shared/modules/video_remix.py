@@ -436,9 +436,13 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
 
     # Thêm Text
     if text_content:
-        t_color = text_settings.get("text_color", "#FFFFFF").replace("#", "0x")
+        t_color = str(text_settings.get("text_color", "#FFFFFF") or "#FFFFFF").replace("#", "0x")
         f_size = int(text_settings.get("font_size", 60))
-        border_w = int(text_settings.get("stroke_width", 2))
+        border_w = max(0, int(text_settings.get("stroke_width", 2)))
+        border_color = str(text_settings.get("stroke_color", "#000000") or "#000000").replace("#", "0x")
+        text_align = str(text_settings.get("text_align", "left") or "left").strip().lower()
+        if text_align not in {"left", "center", "right"}:
+            text_align = "left"
         box_w_pct = float(text_settings.get("box_width_percentage", 0.85))
         y_start_pct = float(text_settings.get("box_y_start", 0.7))
         x_offset = int(float(text_settings.get("box_x_offset", 0) or 0))
@@ -471,11 +475,17 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
 
         for i, line in enumerate(layout.lines):
             current_line_y = layout.y + (i * layout.line_spacing)
+            if text_align == "center":
+                x_expr = f"{layout.x}+({max_text_width}-text_w)/2"
+            elif text_align == "right":
+                x_expr = f"{layout.x}+{max_text_width}-text_w"
+            else:
+                x_expr = str(layout.x)
             v = v.drawtext(
                 text=line, fontfile=font_file_clean, fontsize=layout.font_size,
-                fontcolor=t_color, borderw=border_w, bordercolor="black",
+                fontcolor=t_color, borderw=border_w, bordercolor=border_color,
                 shadowcolor="black", shadowx=2, shadowy=2,
-                x=str(layout.x), y=str(current_line_y), fix_bounds=True
+                x=x_expr, y=str(current_line_y), fix_bounds=True
             )
     # Intermediate giữ audio lossless. Loudness, BGM và SFX chỉ xử lý một lần
     # trong lần encode final sau khi concat.
@@ -687,6 +697,43 @@ def create_video_from_source_video(
 
         src_t_frame = find_asset_src(title_frame_path, "title_frame_filename", FRAME_DIR)
         src_c_frame = find_asset_src(content_frame_path, "content_frame_filename", FRAME_DIR)
+
+        # Fallback + Chot chan bat buoc: TUYET DOI KHONG dung video chi co text title ma khong co anh Frame Title
+        _frame_intro_disabled = False
+        _clean_tid_for_frame = str(tiktok_id or "").replace("@", "").strip()
+        if _clean_tid_for_frame:
+            _ch_dir = os.path.join(os.path.dirname(PROJECT_ROOT), "assets", "channels", _clean_tid_for_frame)
+            _ch_cfg_path = os.path.join(_ch_dir, "config.json")
+            _ch_cfg = {}
+            if os.path.exists(_ch_cfg_path):
+                try:
+                    with open(_ch_cfg_path, "r", encoding="utf-8") as _cf:
+                        _ch_cfg = json.load(_cf) or {}
+                except Exception:
+                    _ch_cfg = {}
+            _frame_intro_disabled = bool(_ch_cfg.get("frame_intro_disabled", False))
+            if not src_t_frame and not _frame_intro_disabled:
+                _cand_intro = os.path.join(_ch_dir, "frame_intro.png")
+                if os.path.exists(_cand_intro):
+                    src_t_frame = _cand_intro
+                elif _ch_cfg.get("frame_intro_name"):
+                    _alt_intro = os.path.join(FRAME_DIR, str(_ch_cfg["frame_intro_name"]).strip())
+                    if os.path.exists(_alt_intro):
+                        src_t_frame = _alt_intro
+                if src_t_frame:
+                    print(f"🖼️ Auto-fallback Frame Title cho kênh {_clean_tid_for_frame}: {os.path.basename(src_t_frame)}")
+            if not src_c_frame and _ch_cfg.get("has_frame_content", False) and not _ch_cfg.get("frame_content_disabled", False):
+                _cand_c = os.path.join(_ch_dir, "frame_content.png")
+                if os.path.exists(_cand_c):
+                    src_c_frame = _cand_c
+                elif _ch_cfg.get("frame_content_name"):
+                    _alt_c = os.path.join(FRAME_DIR, str(_ch_cfg["frame_content_name"]).strip())
+                    if os.path.exists(_alt_c):
+                        src_c_frame = _alt_c
+        if str(title_tiktok or "").strip() and not src_t_frame and not _frame_intro_disabled:
+            _err_msg = f"BLOCKED_MISSING_TITLE_FRAME: Kênh '{_clean_tid_for_frame or tiktok_id}' thiếu ảnh Frame Title — từ chối dựng video chỉ có text trơ không có frame!"
+            print(f"❌ {_err_msg}")
+            return {"error": _err_msg}
         src_t_logo = find_asset_src(title_logo_path, "title_logo_filename", LOGO_DIR)
         src_c_logo = find_asset_src(content_logo_path, "content_logo_filename", LOGO_DIR)
         src_font_name = cfg["text_content_settings"].get("font_filename", "arialbd.ttf")
@@ -779,19 +826,40 @@ def create_video_from_source_video(
                 if raw_end is not None and (raw_end < 0 or raw_end != raw_end):
                     raw_end = None
 
+            cv_detected = False
+            try:
+                from shared.core.frame_detector import resolve_frame_end_sec
+
+                resolved_end, cv_info = resolve_frame_end_sec(
+                    p_vid_name,
+                    ai_have_frame=True,
+                    ai_frame_end_sec=raw_end,
+                )
+                if cv_info.has_frame and cv_info.confidence >= 0.55:
+                    cv_detected = True
+                    raw_end = resolved_end
+                    print(
+                        f"🎯 TikTok OpenCV Frame Detector: {cv_info.reason} "
+                        f"| intervals={cv_info.intervals} | conf={cv_info.confidence:.2f}"
+                    )
+            except Exception as cv_err:
+                print(f"⚠️ TikTok OpenCV Frame Detector lỗi ({cv_err}) → dùng mốc AI")
+
             # null/invalid means we cannot safely locate the end of the
             # competitor frame, so keep the brand frame for the whole output.
             if raw_end is None:
                 frame_only_mode = True
                 print(
-                    "🖼️ TikTok have_frame=true nhưng không có mốc hợp lệ "
+                    "🖼️ TikTok frame đối thủ phủ xuyên suốt hoặc không rõ mốc kết thúc "
                     "→ frame thương hiệu xuyên suốt"
                 )
             else:
-                cut_time = min(source_duration, raw_end + 1.0)
+                margin_sec = 0.35 if cv_detected else 1.0
+                cut_time = min(source_duration, raw_end + margin_sec)
+                src_label = "OpenCV" if cv_detected else "AI"
                 print(
-                    f"🧭 TikTok mốc frame AI={raw_end:.3f}s, "
-                    f"cắt sau +1s={cut_time:.3f}s/{source_duration:.3f}s"
+                    f"🧭 TikTok mốc frame ({src_label})={raw_end:.3f}s, "
+                    f"cắt sau +{margin_sec:.2f}s={cut_time:.3f}s/{source_duration:.3f}s"
                 )
                 if cut_time >= source_duration * (2 / 3):
                     frame_only_mode = True
@@ -800,11 +868,28 @@ def create_video_from_source_video(
                         "→ frame thương hiệu xuyên suốt"
                     )
                 elif has_intro and cut_time < source_duration:
-                    frame_transition_mode = True
-                    print(
-                        "✂️ TikTok mốc cắt trước 2/3 "
-                        "→ intro frame + body video gốc sau mốc"
-                    )
+                    same_voice = False
+                    try:
+                        from shared.core.frame_detector import analyze_audio_continuity
+
+                        audio_info = analyze_audio_continuity(p_vid_name, cut_time)
+                        same_voice = audio_info.same_voice
+                        print(f"🎙️ TikTok kiểm tra tông giọng tại {cut_time:.2f}s: {audio_info.reason}")
+                    except Exception as aud_err:
+                        print(f"⚠️ TikTok lỗi phân tích tông giọng ({aud_err}) → mặc định giữ voice gốc sau mốc")
+
+                    if same_voice and os.path.exists(p_aud_main_name):
+                        cfg["content_settings"]["source_start"] = cut_time
+                        print(
+                            "🗣️ TikTok cùng 1 thoại xuyên suốt → cắt qua mốc intro, "
+                            "đoạn sau dùng voice script AI của content"
+                        )
+                    else:
+                        frame_transition_mode = True
+                        print(
+                            "✂️ TikTok 2 tông giọng khác nhau trước/sau mốc cắt "
+                            "→ intro frame + body video gốc giữ nguyên voice gốc"
+                        )
                 else:
                     print(
                         "⚠️ TikTok không có Hook audio hoặc mốc nằm ngoài video "

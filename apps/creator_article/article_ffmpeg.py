@@ -287,7 +287,13 @@ def create_article_video(
         subtitle_preset = get_subtitle_preset(id_tiktok, {
             "font_size": cfg.get("sub_font_size"),
             "margin_v": cfg.get("sub_margin_v"),
+            "margin_l": cfg.get("sub_margin_l"),
+            "margin_r": cfg.get("sub_margin_r"),
             "hex_color": cfg.get("sub_color"),
+            "highlight_color": cfg.get("sub_highlight_color"),
+            "outline": cfg.get("sub_stroke"),
+            "outline_color": cfg.get("sub_stroke_color"),
+            "text_align": cfg.get("sub_align"),
         })
         manual_text_position = (
             str(cfg.get("text_position_mode", "manual")).lower() == "manual"
@@ -315,6 +321,9 @@ def create_article_video(
             margin_l=subtitle_preset["margin_l"],
             margin_r=subtitle_preset["margin_r"],
             clamp_to_safe_zone=not manual_text_position,
+            outline=subtitle_preset.get("outline", 4),
+            outline_color=subtitle_preset.get("outline_color", "#000000"),
+            text_align=subtitle_preset.get("text_align", "center"),
         )
         if not ass_path and script_text:
             print("   ⚠️ Whisper không tạo được subtitle, dùng script_voice text để tạo karaoke gần đúng...")
@@ -333,6 +342,9 @@ def create_article_video(
                 margin_l=subtitle_preset["margin_l"],
                 margin_r=subtitle_preset["margin_r"],
                 clamp_to_safe_zone=not manual_text_position,
+                outline=subtitle_preset.get("outline", 4),
+                outline_color=subtitle_preset.get("outline_color", "#000000"),
+                text_align=subtitle_preset.get("text_align", "center"),
             )
         if ass_path:
             print(
@@ -552,6 +564,10 @@ def create_article_video(
         preferred_y = int(1920 * text_y1_val)
         text_color = str(cfg.get("text_color") or "#ffffff").strip() or "#ffffff"
         stroke = int(cfg.get("text_stroke", 0))
+        stroke_color = str(cfg.get("text_stroke_color") or "#000000").strip() or "#000000"
+        text_align = str(cfg.get("text_align") or "center").strip().lower()
+        if text_align not in {"left", "center", "right"}:
+            text_align = "center"
         
         # Chỉ hiển thị text trong khoảng hook (0 → hook_dur giây)
         hook_show_dur = hook_dur if hook_dur > 0 else 5.0
@@ -598,9 +614,14 @@ def create_article_video(
                 .replace("%", "\\%")
             )
             y_pos = start_y + (i * layout.line_spacing)
-            stroke_part = f":bordercolor=black:borderw={stroke}" if stroke > 0 else ":borderw=0"
+            stroke_part = f":bordercolor={stroke_color}:borderw={stroke}" if stroke > 0 else ":borderw=0"
             shadow_part = ":shadowcolor=black@0.6:shadowx=2:shadowy=2"
-            x_expr = f"{preferred_x}+({max_width_px}-text_w)/2"
+            if text_align == "left":
+                x_expr = f"{preferred_x}"
+            elif text_align == "right":
+                x_expr = f"{preferred_x}+{max_width_px}-text_w"
+            else:
+                x_expr = f"{preferred_x}+({max_width_px}-text_w)/2"
             draw_filter = (
                 f"drawtext=fontfile='{safe_font_path}':text='{escaped_line}':"
                 f"fontsize={layout.font_size}:fontcolor={text_color}{stroke_part}{shadow_part}:"

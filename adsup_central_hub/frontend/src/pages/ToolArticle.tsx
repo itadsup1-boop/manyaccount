@@ -113,10 +113,14 @@ export default function ToolArticle() {
     setSelectedChannel(channel);
     
     if (channel !== '-- Chọn kênh --') {
-      fetch(`/api/article/config/${channel}`)
+      fetch(`/api/article/config/${encodeURIComponent(channel)}?t=${Date.now()}`, { cache: 'no-store' })
         .then(res => res.json())
         .then(data => {
-          setConfig({ ...data, content_profile: normalizeContentProfile(data.content_profile) });
+          setConfig((prev: any) => ({
+            ...prev,
+            ...data,
+            content_profile: normalizeContentProfile(data.content_profile),
+          }));
         })
         .catch(console.error);
     }
@@ -136,13 +140,22 @@ export default function ToolArticle() {
     }));
   };
 
-  const handleSaveConfig = () => {
+  const handleSaveConfig = async () => {
     if (selectedChannel === '-- Chọn kênh --') return;
-    fetch(`/api/article/config/${selectedChannel}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config)
-    }).then(() => alert('✅ Đã lưu cấu hình thành công!'));
+    try {
+      const res = await fetch(`/api/article/config/${encodeURIComponent(selectedChannel)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || result.status !== 'success') {
+        throw new Error(result.detail || result.error || `HTTP ${res.status}`);
+      }
+      alert(`✅ Đã lưu cấu hình kênh ${selectedChannel} thành công!`);
+    } catch (err: any) {
+      alert(`❌ Lưu cấu hình thất bại: ${err?.message || 'Lỗi kết nối server'}`);
+    }
   };
 
   const handleOpenChrome = () => {
@@ -155,6 +168,34 @@ export default function ToolArticle() {
           throw new Error(data.error || `Không mở được Chrome (HTTP ${response.status})`);
         }
         alert(`✅ Đã gửi lệnh mở Chrome Article cho kênh ${channel}.`);
+      })
+      .catch(error => {
+        alert(`❌ ${error.message}`);
+      });
+  };
+
+  const handleImportArticleCookies = () => {
+    const channel = (document.getElementById("chromeChannelSelect") as HTMLSelectElement)?.value;
+    if (!channel || channel === '-- Chọn kênh để đăng nhập ChatGPT --') {
+      alert('⚠️ Vui lòng chọn kênh ở ô phía trên trước khi nạp Cookie!');
+      return;
+    }
+    const rawCookies = (document.getElementById("articleCookieTextarea") as HTMLTextAreaElement)?.value?.trim();
+    if (!rawCookies) {
+      alert('⚠️ Vui lòng dán nội dung Cookie (JSON từ Cookie-Editor / J2Team hoặc chuỗi cookie) vào ô!');
+      return;
+    }
+    fetch(`/api/article/cookies/${encodeURIComponent(channel)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookies: rawCookies }),
+    })
+      .then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.status === 'error') {
+          throw new Error(data.error || `Không nạp được Cookie (HTTP ${response.status})`);
+        }
+        alert(`✅ Đã nạp thành công ${data.added}/${data.total} cookie vào profile ChatGPT của kênh ${channel}!`);
       })
       .catch(error => {
         alert(`❌ ${error.message}`);
@@ -541,6 +582,23 @@ export default function ToolArticle() {
                 </div>
                 <div className="form-group">
                   <button className="btn btn-success" onClick={handleOpenChrome}><Key size={18} /> Mở Chrome Article</button>
+                </div>
+              </div>
+              <div style={{ marginTop: '1.25rem', borderTop: '1px solid var(--border)', paddingTop: '1rem' }}>
+                <label className="form-label" style={{ display: 'block', marginBottom: '0.5rem' }}>
+                  🍪 Hoặc dán trực tiếp Cookie ChatGPT cho kênh đang chọn (JSON từ Cookie-Editor / J2Team / EditThisCookie — không cần cài extension):
+                </label>
+                <textarea
+                  id="articleCookieTextarea"
+                  className="form-input"
+                  rows={5}
+                  placeholder='[{"domain": ".chatgpt.com", "name": "__Secure-next-auth.session-token", "value": "..."}]'
+                  style={{ width: '100%', fontFamily: 'monospace', fontSize: '0.8rem' }}
+                />
+                <div style={{ marginTop: '0.75rem', display: 'flex', justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-primary" onClick={handleImportArticleCookies}>
+                    🍪 Nạp Cookie trực tiếp vào Kênh
+                  </button>
                 </div>
               </div>
             </div>

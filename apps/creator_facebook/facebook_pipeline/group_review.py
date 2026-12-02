@@ -63,16 +63,32 @@ def stage_group_review(
     ai_result: dict[str, Any],
     final_path: str,
     *,
+    record_id: str | None = None,
     review_root: Path = REVIEW_ROOT,
 ) -> str:
-    """Di chuyển MP4 hoàn chỉnh vào kho bền vững rồi tạo hàng chờ duyệt."""
+    """Di chuyển MP4 hoàn chỉnh vào kho bền vững rồi tạo/cập nhật hàng chờ duyệt."""
     source_path = Path(final_path)
     if not source_path.is_file():
         raise FileNotFoundError(f"Không tìm thấy video render: {source_path}")
 
-    review_id = str(uuid.uuid4())
-    destination = _review_path(review_id, review_root)
-    destination.parent.mkdir(parents=True, exist_ok=False)
+    existing_id = str(record_id or "").strip()
+    source_id = source.get("id")
+    video_id = video.get("video_id")
+    if not existing_id and source_id is not None and video_id:
+        existing = (
+            client.table(GROUP_VIDEOS_TABLE)
+            .select("id")
+            .eq("source_id", source_id)
+            .eq("facebook_video_id", video_id)
+            .limit(1)
+            .execute()
+        )
+        if existing.data and existing.data[0].get("id"):
+            existing_id = str(existing.data[0]["id"]).strip()
+
+    review_id = existing_id or str(uuid.uuid4())
+    destination = safe_review_path(_review_path(review_id, review_root), review_root)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(source_path), str(destination))
     payload = {
         "ai_result": ai_result,
@@ -81,26 +97,34 @@ def stage_group_review(
         "source_name": source.get("source_name", ""),
         "id_tiktok": source.get("id_tiktok") or "Adsupnews",
     }
+    record_fields = {
+        "original_url": video.get("url", ""),
+        "caption": video.get("caption", "")[:500],
+        "status": PENDING_REVIEW,
+        "file_hash": download.get("hash"),
+        "file_size_bytes": destination.stat().st_size,
+        "downloaded_path": "",
+        "ai_title": ai_result.get("title_tiktok", ""),
+        "ai_script": ai_result.get("script_voice", ""),
+        "processed_path": str(destination),
+        "review_video_path": str(destination),
+        "review_payload": payload,
+        "review_error": "",
+    }
     try:
-        client.table(GROUP_VIDEOS_TABLE).insert(
-            {
-                "id": review_id,
-                "source_id": source.get("id"),
-                "facebook_video_id": video.get("video_id"),
-                "original_url": video.get("url", ""),
-                "caption": video.get("caption", "")[:500],
-                "status": PENDING_REVIEW,
-                "file_hash": download.get("hash"),
-                "file_size_bytes": destination.stat().st_size,
-                "downloaded_path": "",
-                "ai_title": ai_result.get("title_tiktok", ""),
-                "ai_script": ai_result.get("script_voice", ""),
-                "processed_path": str(destination),
-                "review_video_path": str(destination),
-                "review_payload": payload,
-                "review_error": "",
-            }
-        ).execute()
+        if existing_id:
+            client.table(GROUP_VIDEOS_TABLE).update(record_fields).eq(
+                "id", review_id
+            ).execute()
+        else:
+            client.table(GROUP_VIDEOS_TABLE).insert(
+                {
+                    "id": review_id,
+                    "source_id": source_id,
+                    "facebook_video_id": video_id,
+                    **record_fields,
+                }
+            ).execute()
     except Exception:
         remove_review_artifact(destination, review_root)
         raise
@@ -187,7 +211,12 @@ def approve_group_review(
         from shared.modules.upload_drive import upload_video_to_drive
 
         upload_fn = upload_video_to_drive
-    if any(
+    payload = record.get("review_payload") or {}
+    ai_result = payload.get("ai_result") or {}
+    target_channel = str(payload.get("id_tiktok") or "Adsupnews").strip() or "Adsupnews"
+    use_tong_sheet = (target_channel != "Adsupnews") and (save_sheet_fn is None)
+
+    if not use_tong_sheet and any(
         function is None
         for function in (
             save_sheet_fn,
@@ -208,8 +237,6 @@ def approve_group_review(
         update_drive_fn = update_drive_fn or update_fb_drive_link
         update_finished_fn = update_finished_fn or update_fb_finished_time
 
-    payload = record.get("review_payload") or {}
-    ai_result = payload.get("ai_result") or {}
     try:
         drive_link = str(record.get("drive_link") or "").strip()
         if not drive_link:
@@ -221,27 +248,52 @@ def approve_group_review(
             ).eq("id", review_id).execute()
 
         sheet_row = record.get("sheet_row")
-        if not sheet_row:
-            sheet_result = save_sheet_fn(
-                ai_result=ai_result,
-                video_url=payload.get("video_url") or record.get("original_url", ""),
-                source_name=payload.get("source_name", ""),
-                id_tiktok=payload.get("id_tiktok") or "Adsupnews",
-            )
-            sheet_row = sheet_result.get("row") if sheet_result else None
-        if not sheet_row:
-            raise RuntimeError("Google Sheet không trả về số dòng đã ghi.")
-        client.table(GROUP_VIDEOS_TABLE).update(
-            {"sheet_row": int(sheet_row)}
-        ).eq("id", review_id).execute()
-        if not update_status_fn(sheet_row, "uploaded"):
-            raise RuntimeError("Không cập nhật được trạng thái Google Sheet.")
-        if not update_drive_fn(sheet_row, drive_link):
-            raise RuntimeError("Không cập nhật được link Drive trên Google Sheet.")
-        if not update_finished_fn(
-            sheet_row, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        ):
-            raise RuntimeError("Không cập nhật được thời gian hoàn tất trên Google Sheet.")
+        if use_tong_sheet:
+            from apps.creator_facebook.fb_sheet_api import SHEET_URL as FB_SHEET_URL
+            from shared.services.sheet_api import save_to_sheet, update_final_result
+
+            if not sheet_row:
+                sheet_result = save_to_sheet(
+                    script_url=FB_SHEET_URL,
+                    link=payload.get("video_url") or record.get("original_url", ""),
+                    title=ai_result.get("hook", "") or ai_result.get("title_tiktok", ""),
+                    script=ai_result.get("script_voice", ""),
+                    combined_hints=ai_result.get("hook", ""),
+                    original_video=payload.get("source_name", ""),
+                    title_tiktok=ai_result.get("title_tiktok", ""),
+                    tiktok_id=target_channel,
+                    file_path=drive_link,
+                )
+                sheet_row = sheet_result.get("row") if isinstance(sheet_result, dict) else None
+            if not sheet_row:
+                raise RuntimeError("Google Sheet 'tổng' không trả về số dòng đã ghi.")
+            client.table(GROUP_VIDEOS_TABLE).update(
+                {"sheet_row": int(sheet_row)}
+            ).eq("id", review_id).execute()
+            if not update_final_result(FB_SHEET_URL, sheet_row, drive_link):
+                raise RuntimeError("Không cập nhật được link Drive trên Sheet 'tổng'.")
+        else:
+            if not sheet_row:
+                sheet_result = save_sheet_fn(
+                    ai_result=ai_result,
+                    video_url=payload.get("video_url") or record.get("original_url", ""),
+                    source_name=payload.get("source_name", ""),
+                    id_tiktok=target_channel,
+                )
+                sheet_row = sheet_result.get("row") if sheet_result else None
+            if not sheet_row:
+                raise RuntimeError("Google Sheet không trả về số dòng đã ghi.")
+            client.table(GROUP_VIDEOS_TABLE).update(
+                {"sheet_row": int(sheet_row)}
+            ).eq("id", review_id).execute()
+            if not update_status_fn(sheet_row, "uploaded"):
+                raise RuntimeError("Không cập nhật được trạng thái Google Sheet.")
+            if not update_drive_fn(sheet_row, drive_link):
+                raise RuntimeError("Không cập nhật được link Drive trên Google Sheet.")
+            if not update_finished_fn(
+                sheet_row, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ):
+                raise RuntimeError("Không cập nhật được thời gian hoàn tất trên Google Sheet.")
         client.table(GROUP_VIDEOS_TABLE).update(
             {
                 "status": APPROVED,

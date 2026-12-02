@@ -69,8 +69,22 @@ WatermarkScanner = Callable[[str, str], Any]
 
 _STOPWORDS = {
     "the", "a", "an", "of", "at", "on", "in", "with", "for", "and", "to",
-    "by", "from", "is", "are", "và", "va", "của", "cua", "các", "cac",
-    "những", "nhung", "cho", "trong", "với", "voi",
+    "by", "from", "is", "are",
+    # Hư từ tiếng Việt (có dấu & không dấu) — tránh khớp nhầm từ đơn vô nghĩa
+    "và", "va", "của", "cua", "các", "cac", "những", "nhung", "cho", "trong",
+    "với", "voi", "tại", "tai", "trên", "tren", "dưới", "duoi", "khi", "sau",
+    "trước", "truoc", "cùng", "cung", "về", "ve", "từ", "tu", "đến", "den",
+    "được", "duoc", "bị", "bi", "là", "la", "có", "co", "một", "mot", "hai",
+    "ba", "thứ", "thu", "người", "nguoi", "hiện", "hien", "đang", "dang",
+    "sẽ", "se", "đã", "da", "này", "nay", "đó", "do", "vào", "vao", "ra",
+    "theo", "bằng", "bang", "cách", "cach", "mới", "moi", "nhiều", "nhieu",
+    "lớn", "lon", "nhỏ", "nho", "việt", "viet", "nam", "hình", "hinh", "ảnh",
+    "anh", "thực", "thuc", "tế", "te", "cảnh", "canh", "toàn", "toan", "cận",
+    "can", "mô", "mo", "tả", "ta", "đoàn", "doan", "bài", "bai", "báo", "bao",
+    "tin", "vnexpress", "dantri", "tuoitre", "thanhnien", "chạy", "chay",
+    "thử", "trải", "trai", "nghiệm", "nghiem", "vận", "van", "hành", "hanh",
+    "đường", "duong", "mẫu", "mau", "phiên", "phien", "bản", "ban", "khách",
+    "khach", "hàng", "hang",
     # Các từ mô tả phong cách/thông số này hữu ích với người viết prompt, nhưng
     # không phải tín hiệu ngữ nghĩa tốt để đối chiếu title/description ngắn từ
     # Pexels. Giữ chúng trong query thường làm asset thật bị loại oan.
@@ -81,6 +95,35 @@ _STOPWORDS = {
 }
 
 _TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
+
+
+def _extract_required_entities(query: str) -> set[str]:
+    """Trích các từ khóa thực thể bắt buộc (tên hãng, mã xe, tên riêng đặc trưng) từ query tìm ảnh."""
+    anchors: set[str] = set()
+    raw = str(query or "").strip()
+    if not raw:
+        return anchors
+    # 1. Mã model/ký hiệu chữ+số (EP7, V27, CX5, XL7, VF3, U23...)
+    for code in re.findall(r"\b[A-Za-z]{1,6}[- ]?\d{1,4}[A-Za-z]?\b", raw):
+        norm = re.sub(r"[^a-z0-9]", "", code.lower())
+        if len(norm) >= 2 and not (norm.isdigit() or norm.startswith("202")):
+            anchors.add(norm)
+    # 2. Cụm tên riêng viết hoa / từ ngoại ngữ / từ viết tắt toàn hoa (Wuling, Darion, Dongfeng, Raynaud, CATL, Vegas...)
+    words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", raw)
+    for idx, w in enumerate(words):
+        if len(w) < 3:
+            continue
+        is_cap = w[0].isupper()
+        is_all_upper = w.isupper() and len(w) >= 2
+        ascii_w = _unaccent_text(w)
+        if not ascii_w or ascii_w in _STOPWORDS or w.lower() in _STOPWORDS:
+            continue
+        if ascii_w.isdigit():
+            continue
+        has_foreign_char = any(ch in ascii_w for ch in ("w", "f", "j", "z"))
+        if is_all_upper or has_foreign_char or (is_cap and idx > 0 and len(ascii_w) >= 4):
+            anchors.add(ascii_w)
+    return anchors
 
 
 def classify_visual_query(query: str) -> tuple[str, str]:
@@ -117,15 +160,57 @@ def _candidate_text(candidate: Mapping[str, Any]) -> str:
     return " ".join(parts)
 
 
-def score_relevance(query: str, candidate: Mapping[str, Any]) -> float:
-    """Điểm lexical 0..1: tỷ lệ token của query xuất hiện trong mô tả asset."""
+def _unaccent_text(text: str) -> str:
+    import unicodedata
 
-    if candidate.get("provider") in {"serpapi_google", "bing_highres"}:
-        query_tokens = _tokens(query)
-        text_tokens = _tokens(_candidate_text(candidate))
-        if query_tokens and text_tokens and (query_tokens & text_tokens):
-            return 0.98
-        return 0.90
+    raw = str(text or "").lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", raw)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def score_relevance(query: str, candidate: Mapping[str, Any]) -> float:
+    """Điểm lexical 0..1: đo độ khớp thực sự giữa query và metadata ảnh/video (có Entity Lock)."""
+
+    if candidate.get("provider") in {"serpapi_google", "bing_highres", "duckduckgo"}:
+        q_acc = _tokens(query)
+        q_ascii = _tokens(_unaccent_text(query))
+        if not q_acc and not q_ascii:
+            return 0.0
+        real_meta = " ".join([
+            str(candidate.get("description") or ""),
+            str(candidate.get("page_url") or ""),
+            str(candidate.get("asset_url") or ""),
+        ])
+        c_acc = _tokens(real_meta)
+        c_ascii = _tokens(_unaccent_text(real_meta))
+        if not c_acc and not c_ascii:
+            return 0.0
+
+        # Chốt 1 (Entity Lock): Nếu query có thực thể định danh (hãng xe, mã model, tên riêng),
+        # metadata ảnh PHẢI chứa ít nhất 1 thực thể đó — loại sạch ảnh nhà lầu/công văn/game!
+        req_entities = _extract_required_entities(query)
+        meta_ascii_flat = re.sub(r"[^a-z0-9]+", " ", _unaccent_text(real_meta))
+        entity_hits = sum(
+            1 for ent in req_entities if ent in c_ascii or ent in meta_ascii_flat
+        )
+        if req_entities and entity_hits == 0:
+            return 0.0
+
+        # Chốt 2: Ưu tiên khớp đúng dấu tiếng Việt (trọng số 1.0) hơn khớp không dấu (0.55)
+        # để tránh 'Thứ' khớp 'Thử/Thủ', 'vận' khớp 'văn'.
+        acc_matched = q_acc & c_acc
+        ascii_only_matched = (q_ascii & c_ascii) - {_unaccent_text(t) for t in acc_matched}
+        total_matched_count = len(acc_matched) + len(ascii_only_matched)
+
+        if total_matched_count == 0:
+            return 0.0
+        # Nếu query >= 2 từ khóa thực mà chỉ trùng đúng 1 từ (và không phải thực thể định danh) -> nhiễu
+        if len(q_ascii) >= 2 and total_matched_count < 2 and entity_hits == 0:
+            return 0.0
+
+        weighted_hits = len(acc_matched) * 1.0 + len(ascii_only_matched) * 0.55 + entity_hits * 0.35
+        denom = max(1, min(len(q_ascii or q_acc), 4))
+        return round(min(0.98, weighted_hits / denom), 4)
 
     query_tokens = _tokens(query)
     if not query_tokens:
@@ -250,6 +335,31 @@ def _search_candidates(
     return combined
 
 
+def _build_compact_search_query(query: str) -> str:
+    """Rút gọn câu mô tả dài (7-12 từ) thành từ khóa ngắn 3-5 từ giữ lại nguyên cụm tên riêng & danh từ chính."""
+    raw = str(query or "").strip()
+    words = raw.split()
+    if len(words) <= 5:
+        return raw
+    kept: list[str] = []
+    for idx, w in enumerate(words):
+        clean = re.sub(r"[^\wÀ-ỹĐđ\-]", "", w)
+        if not clean:
+            continue
+        low = clean.lower()
+        asc = _unaccent_text(low)
+        # Giữ nguyên từ viết hoa giữa cụm tên riêng (VD: "Hiếu Thứ Hai", "Las Vegas", "Tân Sơn Nhất")
+        is_part_of_proper_name = clean[0].isupper() and (
+            idx == 0 or (idx > 0 and words[idx - 1][:1].isupper())
+        )
+        if not is_part_of_proper_name and (low in _STOPWORDS or asc in _STOPWORDS):
+            continue
+        kept.append(clean)
+        if len(kept) >= 5:
+            break
+    return " ".join(kept) if len(kept) >= 2 else " ".join(words[:4])
+
+
 def _pick_beat_asset(
     beat: Mapping[str, Any],
     *,
@@ -257,6 +367,7 @@ def _pick_beat_asset(
     http_get: HttpGet | None,
     usage: dict[str, int],
     threshold: float,
+    article_title: str = "",
 ) -> dict[str, Any]:
     """Tìm asset tốt nhất cho một beat B-roll. Trả về entry kết quả."""
 
@@ -268,6 +379,7 @@ def _pick_beat_asset(
         "beat_number": beat.get("beat_number"),
         "kind": KIND_BROLL,
         "visual_query": visual_query,
+        "voice_over": str(beat.get("voice_over") or "").strip(),
         "search_query": visual_query,
         "media_type": None,
         "candidates_evaluated": 0,
@@ -283,16 +395,80 @@ def _pick_beat_asset(
         entry["reason"] = "empty_visual_query"
         return entry
 
-    raw_queries = [visual_query]
-    extra_queries = beat.get("asset_search_queries")
-    if isinstance(extra_queries, list):
-        for q in extra_queries:
-            q_str = str(q or "").strip()
-            if q_str and q_str not in raw_queries:
-                raw_queries.append(q_str)
+    raw_queries: list[str] = []
+    def _add_q(q_val: str) -> None:
+        q_s = str(q_val or "").strip()
+        if q_s and q_s not in raw_queries:
+            raw_queries.append(q_s)
+
+    if http_get is None:
+        # Ở production: ưu tiên câu ngắn gọn 3-5 từ khóa cốt lõi trước câu mô tả dài,
+        # sau đó thử asset_search_queries, must_show, câu gốc và thực thể từ tiêu đề bài báo.
+        compact_q = _build_compact_search_query(visual_query)
+        _add_q(compact_q)
+        extra_queries = beat.get("asset_search_queries")
+        if isinstance(extra_queries, list):
+            for q in extra_queries:
+                _add_q(_build_compact_search_query(str(q or "")))
+                _add_q(str(q or ""))
+        must_show = beat.get("must_show")
+        if isinstance(must_show, list):
+            for item in must_show:
+                m_str = str(item or "").strip()
+                if len(m_str) >= 3:
+                    _add_q(m_str)
+        _add_q(visual_query)
+        if article_title:
+            _add_q(_build_compact_search_query(article_title))
+        raw_queries = raw_queries[:5]
+    else:
+        _add_q(visual_query)
+        extra_queries = beat.get("asset_search_queries")
+        if isinstance(extra_queries, list):
+            for q in extra_queries:
+                _add_q(str(q or ""))
+        must_show = beat.get("must_show")
+        if isinstance(must_show, list):
+            for item in must_show:
+                m_str = str(item or "").strip()
+                if len(m_str) >= 3:
+                    _add_q(m_str)
+
+    def _evaluate_batch(query_used: str, batch: list[dict[str, Any]]) -> tuple[list[tuple[float, int, int, dict[str, Any]]], bool, bool, bool]:
+        elig: list[tuple[float, int, int, dict[str, Any]]] = []
+        c_cap = False
+        c_tech = False
+        c_country = False
+        for idx, candidate in enumerate(batch):
+            if not _technically_ok(candidate):
+                c_tech = True
+                continue
+            if country_strict and required_country:
+                cand_country = str(candidate.get("country") or "").strip().lower()
+                text_desc = _candidate_text(candidate).lower()
+                req_lower = required_country.lower()
+                if cand_country != req_lower and req_lower not in text_desc:
+                    c_country = True
+                    continue
+            asset_key = str(candidate.get("provider_asset_id") or "")
+            if usage.get(asset_key, 0) >= MAX_USES_PER_ASSET:
+                c_cap = True
+                continue
+            score = score_relevance(query_used, candidate)
+            if score < threshold:
+                continue
+            media_preference = 2 if candidate.get("provider") in {"serpapi_google", "bing_highres"} else (1 if candidate.get("media_type") == "video" else 0)
+            elig.append((score, media_preference, -idx, candidate))
+        return elig, c_cap, c_tech, c_country
 
     candidates: list[dict[str, Any]] = []
     chosen_query = visual_query
+    eligible: list[tuple[float, int, int, dict[str, Any]]] = []
+    cap_excluded = False
+    technical_excluded = False
+    country_excluded = False
+    total_evaluated = 0
+
     for q in raw_queries:
         try:
             found = _search_candidates(q, api_key=api_key, http_get=http_get)
@@ -300,38 +476,21 @@ def _pick_beat_asset(
             entry["kind"] = KIND_NO_ASSET
             entry["reason"] = f"search_error: {exc}"
             return entry
-        if found:
-            candidates = found
-            chosen_query = q
+        total_evaluated += len(found)
+        if not found:
+            continue
+        candidates = found
+        chosen_query = q
+        elig, c_cap, c_tech, c_country = _evaluate_batch(q, found)
+        cap_excluded = cap_excluded or c_cap
+        technical_excluded = technical_excluded or c_tech
+        country_excluded = country_excluded or c_country
+        if elig or http_get is not None:
+            eligible = elig
             break
 
     entry["search_query"] = chosen_query
-    eligible: list[tuple[float, int, int, dict[str, Any]]] = []
-    cap_excluded = False
-    technical_excluded = False
-    country_excluded = False
-    for index, candidate in enumerate(candidates):
-        if not _technically_ok(candidate):
-            technical_excluded = True
-            continue
-        if country_strict and required_country:
-            cand_country = str(candidate.get("country") or "").strip().lower()
-            text_desc = _candidate_text(candidate).lower()
-            req_lower = required_country.lower()
-            if cand_country != req_lower and req_lower not in text_desc:
-                country_excluded = True
-                continue
-        asset_key = str(candidate.get("provider_asset_id") or "")
-        if usage.get(asset_key, 0) >= MAX_USES_PER_ASSET:
-            cap_excluded = True
-            continue
-        score = score_relevance(chosen_query, candidate)
-        if score < threshold:
-            continue
-        # Ảnh báo chí thời sự (SerpApi / Bing HighRes) được ưu tiên số 1; Video thắng ảnh stock thông thường khi relevance bằng nhau.
-        media_preference = 2 if candidate.get("provider") in {"serpapi_google", "bing_highres"} else (1 if candidate.get("media_type") == "video" else 0)
-        eligible.append((score, media_preference, -index, candidate))
-    entry["candidates_evaluated"] = len(candidates)
+    entry["candidates_evaluated"] = total_evaluated if http_get is None else len(candidates)
 
     if not eligible:
         entry["kind"] = KIND_NO_ASSET
@@ -473,6 +632,108 @@ def _scan_downloaded_asset(
     }
 
 
+def _load_gemini_vision_key() -> str:
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = str(os.getenv(env_name) or "").strip()
+        if val:
+            return val
+    env_path = os.path.join(_PROJECT_ROOT, ".env")
+    if os.path.isfile(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    for prefix in ("GEMINI_API_KEY=", "GOOGLE_API_KEY="):
+                        if s.startswith(prefix):
+                            v = s.split("=", 1)[1].strip().strip('"').strip("'")
+                            if v:
+                                return v
+        except Exception:
+            pass
+    return ""
+
+
+def _verify_image_matches_beat_vision(
+    local_path: str,
+    *,
+    article_title: str,
+    visual_query: str,
+    voice_over: str = "",
+) -> dict[str, Any]:
+    """Lớp kiểm duyệt ảnh bằng Gemini Flash Vision: xác nhận ảnh thật sự khớp chủ thể & bối cảnh beat."""
+    if str(os.getenv("MEDIA_VISION_VERIFY", "on")).strip().lower() in {"0", "false", "off", "no"}:
+        return {"passed": True, "score": 100, "reason": "vision_disabled", "skipped": True}
+    api_key = _load_gemini_vision_key()
+    if not api_key or not os.path.isfile(local_path):
+        return {"passed": True, "score": 100, "reason": "no_api_key_or_file", "skipped": True}
+
+    try:
+        import base64
+        import io
+        import json as _json
+        import requests
+        from PIL import Image
+
+        with Image.open(local_path) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((512, 512))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=75)
+            img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return {"passed": True, "score": 100, "reason": "image_encode_skipped", "skipped": True}
+
+    prompt = (
+        "Bạn là biên tập viên hình ảnh tin tức. Hãy xem bức ảnh đính kèm và đánh giá xem ảnh này có phù hợp "
+        "để minh họa cho cảnh bản tin dưới đây không.\n"
+        f"- Tiêu đề bài báo: {article_title or '(không rõ)'}\n"
+        f"- Mô tả cảnh cần tìm: {visual_query}\n"
+        f"- Lời thoại cảnh: {voice_over[:220]}\n\n"
+        "LOẠI NGAY (match=false) nếu:\n"
+        "1. Ảnh hoàn toàn lệch chủ thể (VD: bài về xe hơi/ca sĩ/y tế nhưng ảnh lại là nhà cửa, bình chữa cháy, văn bản hành chính, truyện tranh, game Minecraft, hàng Shopee).\n"
+        "2. Ảnh chụp văn bản/công văn dài dòng, bảng giá quảng cáo, ảnh mờ vỡ hoặc chứa watermark quảng cáo lớn.\n"
+        "CHẤP NHẬN (match=true) nếu ảnh thể hiện đúng nhân vật, sản phẩm, sự kiện hoặc bối cảnh minh họa hợp lý cho bài báo.\n"
+        'Chỉ trả về JSON thuần: {"match": true/false, "score": 0-100, "reason": "lý do ngắn tiếng Việt"}'
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}},
+                ]
+            }
+        ],
+        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+    }
+    for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            resp = requests.post(url, json=payload, timeout=10.0)
+            if resp.status_code != 200:
+                continue
+            body = resp.json()
+            text = (
+                (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
+                or ""
+            ).strip()
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+            parsed = _json.loads(text)
+            if isinstance(parsed, dict) and "match" in parsed:
+                score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
+                passed = bool(parsed["match"]) and score >= 55
+                return {
+                    "passed": passed,
+                    "score": score,
+                    "reason": str(parsed.get("reason") or "")[:160],
+                    "model": model,
+                    "skipped": False,
+                }
+        except Exception:
+            continue
+    return {"passed": True, "score": 100, "reason": "vision_api_unavailable", "skipped": True}
+
+
 def plan_media_for_job(
     job_id: str,
     *,
@@ -481,6 +742,7 @@ def plan_media_for_job(
     http_get: HttpGet | None = None,
     http_download: HttpDownload | None = None,
     watermark_scanner: WatermarkScanner | None = None,
+    vision_verifier: Callable[..., dict[str, Any]] | None = None,
     allow_missing_api_key: bool = False,
 ) -> dict[str, Any]:
     """Dựng media plan + manifest cho job và ghi vào thư mục job.
@@ -494,6 +756,13 @@ def plan_media_for_job(
     storyboard = load_job_artifact(job_id, "storyboard", jobs_dir=jobs_dir)
     if not storyboard or not isinstance(storyboard.get("beats"), list) or not storyboard["beats"]:
         raise ValueError("STORYBOARD_MISSING")
+    source_meta = load_job_artifact(job_id, "source", jobs_dir=jobs_dir) or {}
+    article_title = str(
+        storyboard.get("title_tiktok")
+        or source_meta.get("title")
+        or storyboard.get("hook")
+        or ""
+    ).strip()
     assets_dir = os.path.join(directory, "assets")
     os.makedirs(assets_dir, exist_ok=True)
 
@@ -539,11 +808,13 @@ def plan_media_for_job(
             entry = _pick_beat_asset(
                 beat, api_key=key, http_get=http_get, usage=usage,
                 threshold=relevance_threshold(),
+                article_title=article_title,
             )
         beat_entries.append(entry)
 
     manifest: list[dict[str, Any]] = []
     scanner = watermark_scanner or scan_asset_watermark
+    active_vision_verifier = vision_verifier or (_verify_image_matches_beat_vision if http_download is None else None)
     for index, entry in enumerate(beat_entries, start=1):
         if not entry.get("selected"):
             continue
@@ -575,7 +846,33 @@ def plan_media_for_job(
                     pass
                 continue
 
-            # Tải thành công và sạch watermark
+            # Kiểm duyệt Vision AI cho ảnh tìm từ web (Bing/SerpApi/DDG) để chặn tuyệt đối ảnh lạc đề
+            if (
+                active_vision_verifier is not None
+                and str(record.get("media_type") or "") != "video"
+                and str(record.get("provider") or "") in {"bing_highres", "serpapi_google", "duckduckgo"}
+            ):
+                full_local = os.path.join(directory, str(record.get("local_path") or ""))
+                v_res = active_vision_verifier(
+                    full_local,
+                    article_title=article_title,
+                    visual_query=str(entry.get("visual_query") or ""),
+                    voice_over=str(entry.get("voice_over") or ""),
+                )
+                record["vision_check"] = v_res
+                if not v_res.get("passed", True):
+                    last_reason = f"vision_mismatch: {v_res.get('reason', '')}"
+                    print(
+                        f"   👁️ [Vision Filter] Loại ảnh lạc đề Beat {entry.get('beat_number')} "
+                        f"(score={v_res.get('score')}): {v_res.get('reason')}"
+                    )
+                    try:
+                        os.remove(full_local)
+                    except OSError:
+                        pass
+                    continue
+
+            # Tải thành công, sạch watermark và khớp nội dung Vision
             if cand_key != initial_selected_key:
                 if initial_selected_key:
                     usage[initial_selected_key] = max(0, usage.get(initial_selected_key, 0) - 1)

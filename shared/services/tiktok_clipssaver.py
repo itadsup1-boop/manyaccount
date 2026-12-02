@@ -383,15 +383,54 @@ def download_candidate(candidate: dict[str, Any], temp_dir: str) -> str:
                 button.wait_for(state="visible", timeout=timeout_ms)
 
                 media_urls: list[str] = []
+                captured_downloads: list[Any] = []
+                api_errors: list[str] = []
+
+                def _remember_url(url_value: str) -> None:
+                    clean = str(url_value or "").strip()
+                    if clean and clean not in media_urls:
+                        media_urls.append(clean)
 
                 def capture_download_request(route: Any, request: Any) -> None:
-                    request_url = str(request.url or "")
-                    if request_url and request_url not in media_urls:
-                        media_urls.append(request_url)
-                    # Không để Chromium tải thêm một bản blob rất lớn. Sau khi
-                    # lấy được URL, requests sẽ tải thẳng vào file đích.
+                    _remember_url(str(request.url or ""))
+                    # Không để Chromium tải thêm một bản blob rất lớn ở API cdn cũ.
                     route.abort()
 
+                def capture_download_event(download: Any) -> None:
+                    captured_downloads.append(download)
+                    _remember_url(str(getattr(download, "url", "") or ""))
+
+                def capture_api_response(response: Any) -> None:
+                    res_url = str(getattr(response, "url", "") or "")
+                    if "/api/download/video" not in res_url:
+                        return
+                    try:
+                        payload = response.json()
+                    except Exception:
+                        if getattr(response, "status", 200) >= 400:
+                            api_errors.append(f"HTTP {response.status}")
+                        return
+                    if not isinstance(payload, dict):
+                        return
+                    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+                    filename = str(data.get("filename") or "").strip()
+                    if filename:
+                        _remember_url(
+                            f"https://clipssaver.com/api/download/file?platform=tiktok&filename={quote(filename, safe='')}"
+                        )
+                    for key in ("downloadUrl", "download_url", "fileUrl", "url"):
+                        val = str(data.get(key) or payload.get(key) or "").strip()
+                        if val.startswith("http"):
+                            _remember_url(val)
+                        elif val.startswith("/"):
+                            _remember_url(f"https://clipssaver.com{val}")
+                    if payload.get("success") is False:
+                        err = str(payload.get("error") or payload.get("message") or "").strip()
+                        if err:
+                            api_errors.append(err)
+
+                page.on("download", capture_download_event)
+                page.on("response", capture_api_response)
                 page.route(
                     re.compile(r"https://clipssaver\.com/api/download/cdn\?.+"),
                     capture_download_request,
@@ -407,28 +446,42 @@ def download_candidate(candidate: dict[str, Any], temp_dir: str) -> str:
                         click_action()
                     except Exception:
                         pass
-                    for _ in range(30):
-                        if media_urls:
+                    for _ in range(40):
+                        if captured_downloads or media_urls:
                             break
                         page.wait_for_timeout(500)
-                    if media_urls:
+                    if captured_downloads or media_urls:
+                        # Chờ thêm ngắn nếu sự kiện download sắp kích hoạt sau /api/download/video
+                        if not captured_downloads:
+                            page.wait_for_timeout(1500)
                         break
 
-                download_urls = list(reversed(media_urls))
-                for media_url in list(download_urls):
-                    query = parse_qs(urlsplit(media_url).query)
-                    direct_url = str((query.get("url") or [""])[0]).strip()
-                    if direct_url:
-                        download_urls.append(direct_url)
+                # Ưu tiên lưu trực tiếp từ sự kiện download của trình duyệt (API mới /api/download/file)
+                for download in reversed(captured_downloads):
+                    try:
+                        download.save_as(str(output_path))
+                        if _valid_video(output_path):
+                            break
+                    except Exception:
+                        output_path.unlink(missing_ok=True)
 
-                for media_url in download_urls:
-                    if _download_response_url(context, media_url, output_path):
-                        break
+                if not _valid_video(output_path):
+                    download_urls = list(reversed(media_urls))
+                    for media_url in list(download_urls):
+                        query = parse_qs(urlsplit(media_url).query)
+                        direct_url = str((query.get("url") or [""])[0]).strip()
+                        if direct_url and direct_url not in download_urls:
+                            download_urls.append(direct_url)
+
+                    for media_url in download_urls:
+                        if _download_response_url(context, media_url, output_path):
+                            break
 
                 if not _valid_video(output_path):
                     output_path.unlink(missing_ok=True)
+                    detail = f" ({'; '.join(api_errors[:2])})" if api_errors else ""
                     raise ClipSaverError(
-                        "ClipSaver không trả về file video hợp lệ sau khi bấm Save."
+                        f"ClipSaver không trả về file video hợp lệ sau khi bấm Save.{detail}"
                     )
                 return str(output_path)
             finally:

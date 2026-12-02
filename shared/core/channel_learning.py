@@ -509,20 +509,102 @@ def performance_learning_enabled(value: bool | None = None) -> bool:
     }
 
 
-def load_prompt_learning(
-    channel_id: str,
-    *,
-    path: str = DEFAULT_CHANNEL_LEARNING_PATH,
-    enabled: bool | None = None,
-) -> list[str]:
-    if not performance_learning_enabled(enabled) or not os.path.exists(path):
-        return []
-    learning = ChannelLearningStore(path).get(channel_id)
+MIN_READY_SAMPLES = 30
+MIN_COMPARISON_GROUP_SAMPLES = 10
+MAX_ACTIVE_PROMPT_LESSONS = 3
+
+
+def _is_rule_expired(expires_at: Any, now_dt: datetime | None = None) -> bool:
+    raw = str(expires_at or "").strip()
+    if not raw:
+        return False
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ref = now_dt or datetime.now(timezone.utc)
+        return dt < ref
+    except Exception:
+        return False
+
+
+def _is_learning_eligible(learning: Mapping[str, Any] | None) -> bool:
     if (
         not learning
         or not learning.get("enabled")
         or learning.get("status") != "ready"
-        or int(learning.get("usable_sample_size", 0) or 0) < 30
+        or int(learning.get("usable_sample_size", 0) or 0) < MIN_READY_SAMPLES
     ):
+        return False
+    if learning.get("comparison_group_min_size") is not None:
+        if int(learning.get("comparison_group_min_size", 0) or 0) < MIN_COMPARISON_GROUP_SAMPLES:
+            return False
+    return True
+
+
+def _extract_active_prompt_lessons(
+    learning: Mapping[str, Any],
+    *,
+    now_dt: datetime | None = None,
+) -> list[str]:
+    active_rules = learning.get("active_rules")
+    if isinstance(active_rules, list) and active_rules:
+        valid: list[str] = []
+        for item in active_rules:
+            if not isinstance(item, Mapping):
+                continue
+            if _is_rule_expired(item.get("expires_at"), now_dt=now_dt):
+                continue
+            rule_text = str(item.get("rule") or "").strip()
+            if rule_text:
+                valid.append(rule_text)
+        return valid[:MAX_ACTIVE_PROMPT_LESSONS]
+    if _is_rule_expired(learning.get("expires_at"), now_dt=now_dt):
         return []
-    return [str(item) for item in learning.get("prompt_lessons", []) if str(item).strip()]
+    return [
+        str(item).strip()
+        for item in (learning.get("prompt_lessons") or [])
+        if str(item).strip()
+    ][:MAX_ACTIVE_PROMPT_LESSONS]
+
+
+def load_prompt_learning(
+    channel_id: str,
+    *,
+    path: str | None = None,
+    enabled: bool | None = None,
+) -> list[str]:
+    resolved_path = path or DEFAULT_CHANNEL_LEARNING_PATH
+    if not performance_learning_enabled(enabled) or not os.path.exists(resolved_path):
+        return []
+    learning = ChannelLearningStore(resolved_path).get(channel_id)
+    if not _is_learning_eligible(learning):
+        return []
+    return _extract_active_prompt_lessons(learning)
+
+
+def load_prompt_learning_bundle(
+    channel_id: str,
+    *,
+    path: str | None = None,
+    enabled: bool | None = None,
+) -> dict[str, list[str]]:
+    """Trả về gói bài học đầy đủ gồm `prompt_lessons` (<=3, còn hạn), `winning_hooks` (Few-Shot) và `losing_examples`."""
+    empty = {"prompt_lessons": [], "winning_hooks": [], "losing_examples": []}
+    resolved_path = path or DEFAULT_CHANNEL_LEARNING_PATH
+    if not performance_learning_enabled(enabled) or not os.path.exists(resolved_path):
+        return empty
+    learning = ChannelLearningStore(resolved_path).get(channel_id)
+    if not _is_learning_eligible(learning):
+        return empty
+    lessons = _extract_active_prompt_lessons(learning)
+    if not lessons and (
+        _is_rule_expired(learning.get("expires_at"))
+        or (isinstance(learning.get("active_rules"), list) and bool(learning.get("active_rules")))
+    ):
+        return empty
+    return {
+        "prompt_lessons": lessons[:MAX_ACTIVE_PROMPT_LESSONS],
+        "winning_hooks": [str(x).strip() for x in (learning.get("winning_hooks") or []) if str(x).strip()][:3],
+        "losing_examples": [str(x).strip() for x in (learning.get("losing_examples") or []) if str(x).strip()][:3],
+    }

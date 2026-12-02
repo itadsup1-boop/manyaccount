@@ -29,11 +29,14 @@ if __name__ == "__main__":
     import sys
 
     if len(sys.argv) > 1 and sys.argv[1] == "login":
-        print(json.dumps(login_facebook_interactive(), ensure_ascii=False, indent=2))
+        ch_arg = sys.argv[2] if len(sys.argv) > 2 else None
+        print(json.dumps(login_facebook_interactive(channel_id=ch_arg), ensure_ascii=False, indent=2))
     elif len(sys.argv) > 1 and sys.argv[1] == "browse":
-        print(json.dumps(open_facebook_browse(), ensure_ascii=False, indent=2))
+        ch_arg = sys.argv[2] if len(sys.argv) > 2 else None
+        print(json.dumps(open_facebook_browse(channel_id=ch_arg), ensure_ascii=False, indent=2))
     elif len(sys.argv) > 1:
-        results = crawl_facebook_videos(sys.argv[1])
+        ch_arg = sys.argv[2] if len(sys.argv) > 2 else None
+        results = crawl_facebook_videos(sys.argv[1], channel_id=ch_arg)
         print(f"\n📊 Tổng: {len(results)} video")
     else:
-        print("Dùng: python3 fb_crawler.py login | browse | <URL Facebook>")
+        print("Dùng: python3 fb_crawler.py login [channel_id] | browse [channel_id] | <URL Facebook>")

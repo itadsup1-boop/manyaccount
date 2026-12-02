@@ -5,7 +5,11 @@ import Sidebar from './components/Sidebar';
 import ToolArticle from './pages/ToolArticle';
 import ToolAffiliate from './pages/ToolAffiliate';
 import ToolFacebook from './pages/ToolFacebook';
+import ToolVneGo from './pages/ToolVneGo';
 import ToolTikTok from './pages/ToolTikTok';
+import ToolAILearning from './pages/ToolAILearning';
+import ToolWorkflowMap from './pages/ToolWorkflowMap';
+import ToolStats from './pages/ToolStats';
 import LoginPage from './pages/LoginPage';
 import UserRolesPage from './pages/UserRolesPage';
 
@@ -39,7 +43,12 @@ function AppContent() {
             <Route path="/article" element={<ToolArticle />} />
             <Route path="/affiliate" element={<ToolAffiliate />} />
             <Route path="/facebook" element={<ToolFacebook />} />
+            <Route path="/news-videos" element={<ToolVneGo />} />
+            <Route path="/vnego" element={<Navigate to="/news-videos" replace />} />
             <Route path="/tiktok" element={<ToolTikTok />} />
+            <Route path="/learning" element={<ToolAILearning />} />
+            <Route path="/flow" element={<ToolWorkflowMap />} />
+            <Route path="/stats" element={<ToolStats />} />
             <Route path="/admin/users" element={<UserRolesPage />} />
             <Route path="/login" element={<Navigate to="/article" replace />} />
             <Route path="*" element={<Navigate to="/article" replace />} />

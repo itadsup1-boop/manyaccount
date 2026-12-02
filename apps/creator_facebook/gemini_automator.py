@@ -77,9 +77,13 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from shared.core.experiment_manager import apply_experiment_metadata
 from shared.core.prompt_builder import build_prompt, resolve_prompt_experiment
-from apps.creator_facebook.facebook_pipeline.hook_mode import build_hook_prompt
+from apps.creator_facebook.facebook_pipeline.hook_mode import (
+    build_hook_prompt,
+    build_low_data_fallback_prompt_note,
+)
 from apps.creator_facebook.facebook_pipeline.title_mode import build_title_only_prompt
 from apps.creator_facebook.facebook_pipeline.source_config import (
+    EDIT_MODE_FULL_AI,
     EDIT_MODE_HOOK_THEN_ORIGINAL,
     EDIT_MODE_TITLE_ONLY,
     EDIT_MODE_TITLE_SCRIPT,
@@ -513,6 +517,7 @@ def analyze_video_with_gemini_web(
             channel_id=clean_id,
             extra_content=extra_content,
             repair_instruction=repair_instruction,
+            whisper_transcript=whisper_transcript,
         )
     elif edit_mode == EDIT_MODE_TITLE_ONLY:
         experiment_assignment = None
@@ -549,6 +554,8 @@ def analyze_video_with_gemini_web(
                 "viết gọn nhưng vẫn đủ Mở đầu - Thân bài - Kết thúc.\n"
                 "- should_make_video bắt buộc là true vì người dùng đã duyệt video."
             )
+        elif edit_mode == EDIT_MODE_FULL_AI:
+            title_script_override = build_low_data_fallback_prompt_note()
         full_prompt = build_prompt(
             prompt_text,
             clean_id,

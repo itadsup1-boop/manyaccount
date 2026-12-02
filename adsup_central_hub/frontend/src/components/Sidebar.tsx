@@ -22,6 +22,7 @@ import {
   Shirt,
   PlayCircle,
   Zap,
+  BarChart3,
 } from 'lucide-react';
 
 interface MenuSubItem {
@@ -40,6 +41,16 @@ interface ToolGroup {
 }
 
 const TOOL_GROUPS: ToolGroup[] = [
+  {
+    id: 'stats',
+    basePath: '/stats',
+    title: 'Thống Kê Sản Lượng',
+    icon: BarChart3,
+    color: '#0f766e',
+    subItems: [
+      { tabId: 'live', label: 'Realtime Hôm Nay & Tổng', icon: BarChart3 },
+    ],
+  },
   {
     id: 'article',
     basePath: '/article',
@@ -72,6 +83,18 @@ const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    id: 'news-videos',
+    basePath: '/news-videos',
+    title: 'Video Của Nhà Báo',
+    icon: PlayCircle,
+    color: '#dc2626',
+    subItems: [
+      { tabId: 'pipeline', label: 'Pipeline & Quét Thử', icon: Workflow },
+      { tabId: 'config', label: 'Nguồn Báo & Phân Kênh', icon: Settings },
+      { tabId: 'history', label: 'Lịch Sử Đã Làm', icon: ClipboardCheck },
+    ],
+  },
+  {
     id: 'tiktok',
     basePath: '/tiktok',
     title: 'Tool TikTok',
@@ -98,6 +121,26 @@ const TOOL_GROUPS: ToolGroup[] = [
       { tabId: 'queue', label: 'Hàng Chờ Render Queue', icon: PlayCircle },
     ],
   },
+  {
+    id: 'learning',
+    basePath: '/learning',
+    title: 'AI Tự Học',
+    icon: BrainCircuit,
+    color: '#7c3aed',
+    subItems: [
+      { tabId: 'overview', label: 'Playbook & Hiệu Suất', icon: BrainCircuit },
+    ],
+  },
+  {
+    id: 'flow',
+    basePath: '/flow',
+    title: 'Sơ Đồ Luồng (n8n)',
+    icon: Workflow,
+    color: '#0891b2',
+    subItems: [
+      { tabId: 'map', label: 'Toàn Cảnh Quy Trình', icon: Workflow },
+    ],
+  },
 ];
 
 export default function Sidebar() {
@@ -109,10 +152,14 @@ export default function Sidebar() {
 
   // Open group state (expand current active tool by default)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    stats: currentPath.includes('/stats'),
     article: currentPath.includes('/article') || currentPath === '/',
     facebook: currentPath.includes('/facebook'),
+    'news-videos': currentPath.includes('/news-videos') || currentPath.includes('/vnego'),
     tiktok: currentPath.includes('/tiktok'),
     affiliate: currentPath.includes('/affiliate'),
+    learning: currentPath.includes('/learning'),
+    flow: currentPath.includes('/flow'),
   });
 
   const toggleGroup = (groupId: string, basePath: string) => {

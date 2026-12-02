@@ -1088,6 +1088,7 @@ def login_chatgpt_interactive(id_tiktok: str):
         context = p.chromium.launch_persistent_context(
             user_data_dir=profile_dir,
             headless=False,
+            ignore_default_args=["--disable-extensions", "--disable-component-extensions-with-background-pages"],
             args=[
                 "--no-sandbox",
                 "--no-first-run",
@@ -1099,10 +1100,20 @@ def login_chatgpt_interactive(id_tiktok: str):
             ],
             viewport={"width": 1280, "height": 800},
         )
+        try:
+            from shared.core.chatgpt_cookie_importer import attach_cookie_importer_ui
+            attach_cookie_importer_ui(context)
+        except Exception as cookie_ui_err:
+            print(f"⚠️ Không gắn được nút nạp Cookie nhanh: {cookie_ui_err}")
         page = _use_single_browser_page(context)
         page.goto("https://chatgpt.com/", wait_until="domcontentloaded")
+        try:
+            from shared.core.chatgpt_cookie_importer import attach_cookie_importer_ui
+            attach_cookie_importer_ui(context)
+        except Exception:
+            pass
         ensure_chat_mode_selected(page, timeout_seconds=4.0)
-        print("🌐 Chrome đã mở. Hãy đăng nhập ChatGPT...")
+        print("🌐 Chrome đã mở. Bạn có thể đăng nhập trực tiếp hoặc bấm nút '🍪 Dán Cookie ChatGPT' ở góc phải màn hình!")
         wait_for_login_finish(context)
         context.close()
 

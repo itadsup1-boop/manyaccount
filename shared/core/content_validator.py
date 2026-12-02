@@ -24,6 +24,18 @@ GENERIC_HOOK_PREFIXES = (
     "đang gây xôn xao",
 )
 
+FLAT_DESCRIPTIVE_HOOK_MARKERS = (
+    "màn sương mờ",
+    "hàng cây phía xa",
+    "hành động bất thường",
+    "diễn biến bất thường",
+    "cần được xác minh",
+    "khoảnh khắc hai người",
+    "người mặc áo mưa",
+    "du khách liên tục thốt lên",
+    "du khách bất ngờ trước",
+)
+
 GENERIC_CTAS = (
     "theo bạn thì sao",
     "bạn nghĩ sao",
@@ -358,6 +370,16 @@ def validate_content(
             "selected_hook",
             "hook",
         )
+    elif selected_hook:
+        _hook_low = _key(selected_hook)
+        if any(marker in _hook_low for marker in FLAT_DESCRIPTIVE_HOOK_MARKERS):
+            add_error(
+                "HOOK_FLAT_DESCRIPTIVE",
+                "Hook đang tả cảnh bề mặt hoặc mơ hồ; hãy viết lại nêu thẳng sự kiện, con số, xung đột hoặc tác động trực diện tới người xem.",
+                "selected_hook",
+                "hook",
+                10,
+            )
 
     variant_keys = {_key(item) for item in unique_hooks}
     if selected_hook and _key(selected_hook) not in variant_keys:
@@ -448,6 +470,17 @@ def validate_content(
             "script_voice",
             "clarity",
             3,
+        )
+
+    # Chặn lối kể liệt kê niên biểu khô cứng kiểu Wikipedia ("Năm 1997... Năm 2011... Năm 2021... Năm 2026...")
+    year_chronology_hits = re.findall(r"\bnăm\s+(?:19|20)\d{2}\b", script_key)
+    if len(year_chronology_hits) >= 4:
+        add_error(
+            "SCRIPT_TIMELINE_LISTING",
+            f"Kịch bản đang liệt kê {len(year_chronology_hits)} mốc năm khô cứng kiểu niên biểu; hãy mở bằng cao trào hiện tại rồi rút gọn còn tối đa 1-2 bước ngoặt đắt giá.",
+            "script_voice",
+            "clarity",
+            8,
         )
 
     script_sentences = _sentences(script)

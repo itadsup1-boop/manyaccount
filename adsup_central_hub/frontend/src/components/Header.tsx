@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Newspaper, Video, ShoppingBag, Radio, Sparkles, CheckCircle2, LogOut, ShieldCheck, UserCheck, KeyRound } from 'lucide-react';
+import { Newspaper, Video, Users, BarChart3, Radio, Sparkles, CheckCircle2, LogOut, ShieldCheck, UserCheck, KeyRound } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 interface SystemStats {
-  article_count: number;
-  affiliate_count: number;
-  tiktok_status: string;
+  today_total: number;
+  today_article: number;
+  today_tiktok: number;
+  today_facebook: number;
+  all_time_total: number;
   voice_status: string;
 }
 
@@ -14,30 +16,35 @@ export default function Header() {
   const { user, isAdmin, logout } = useAuth();
   const navigate = useNavigate();
   const [stats, setStats] = useState<SystemStats>({
-    article_count: 0,
-    affiliate_count: 0,
-    tiktok_status: 'sẵn sàng',
+    today_total: 0,
+    today_article: 0,
+    today_tiktok: 0,
+    today_facebook: 0,
+    all_time_total: 0,
     voice_status: 'hoạt động',
   });
 
   useEffect(() => {
     const fetchStats = async () => {
       try {
-        const res = await fetch('/api/dashboard/stats');
+        const res = await fetch('/api/stats/production');
         if (res.ok) {
           const data = await res.json();
           setStats((prev) => ({
             ...prev,
-            article_count: data.article_processed || data.article_count || 12,
-            affiliate_count: data.affiliate_count || 8,
+            today_total: data?.today?.total ?? 0,
+            today_article: data?.today?.article ?? 0,
+            today_tiktok: data?.today?.tiktok ?? 0,
+            today_facebook: data?.today?.facebook ?? 0,
+            all_time_total: data?.all_time?.total ?? 0,
           }));
         }
-      } catch (err) {
-        // Fallback stats
+      } catch {
+        // Ignore transient network errors
       }
     };
     fetchStats();
-    const interval = setInterval(fetchStats, 10000);
+    const interval = setInterval(fetchStats, 20000);
     return () => clearInterval(interval);
   }, []);
 
@@ -109,17 +116,22 @@ export default function Header() {
         </div>
         <div className="ticker-white__wrapper">
           <div className="ticker-white__track">
-            <span className="ticker-item">
-              <Newspaper size={14} /> 📰 Tool Bài Báo: Đã xử lý <strong>{stats.article_count}</strong> bài viết hôm nay
-            </span>
+            <Link to="/stats" className="ticker-item" style={{ textDecoration: 'none', color: 'inherit' }}>
+              <BarChart3 size={14} /> Hôm nay: <strong>{stats.today_total.toLocaleString('vi-VN')}</strong> bài • Lũy kế:{' '}
+              <strong>{stats.all_time_total.toLocaleString('vi-VN')}</strong>
+            </Link>
             <span className="ticker-divider">•</span>
-            <span className="ticker-item">
-              <ShoppingBag size={14} /> 🛍️ Tool Video Affiliate: Đã render <strong>{stats.affiliate_count}</strong> video
-            </span>
+            <Link to="/stats" className="ticker-item" style={{ textDecoration: 'none', color: 'inherit' }}>
+              <Video size={14} /> TikTok hôm nay: <strong>{stats.today_tiktok.toLocaleString('vi-VN')}</strong>
+            </Link>
             <span className="ticker-divider">•</span>
-            <span className="ticker-item">
-              <Video size={14} /> 🎵 Tool TikTok: Auto Matrix Upload Bot 24/7
-            </span>
+            <Link to="/stats" className="ticker-item" style={{ textDecoration: 'none', color: 'inherit' }}>
+              <Users size={14} /> Facebook hôm nay: <strong>{stats.today_facebook.toLocaleString('vi-VN')}</strong>
+            </Link>
+            <span className="ticker-divider">•</span>
+            <Link to="/stats" className="ticker-item" style={{ textDecoration: 'none', color: 'inherit' }}>
+              <Newspaper size={14} /> Bài Báo hôm nay: <strong>{stats.today_article.toLocaleString('vi-VN')}</strong>
+            </Link>
           </div>
         </div>
       </div>

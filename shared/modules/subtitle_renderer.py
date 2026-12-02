@@ -38,8 +38,16 @@ def _get_ass_header(
     margin_l=90,
     margin_r=150,
     clamp_to_safe_zone=True,
+    outline=4,
+    outline_color="#000000",
+    text_align="center",
 ):
     ass_color = _ass_color(hex_color)
+    ass_outline_color = _ass_color(outline_color, default="&H00000000")
+    safe_outline = max(0, min(12, int(outline if outline is not None else 4)))
+    safe_shadow = 1 if safe_outline > 0 else 0
+    align_map = {"left": 1, "center": 2, "right": 3}
+    ass_alignment = align_map.get(str(text_align or "center").strip().lower(), 2)
     constraints = get_subtitle_constraints()
     if clamp_to_safe_zone:
         font_size = max(
@@ -71,7 +79,7 @@ WrapStyle: 1
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size},{ass_color},&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,{margin_l},{margin_r},{margin_v},0
+Style: Default,{font_name},{font_size},{ass_color},&H00FFFFFF,{ass_outline_color},&H80000000,-1,0,0,0,100,100,0,0,1,{safe_outline},{safe_shadow},{ass_alignment},{margin_l},{margin_r},{margin_v},0
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -162,6 +170,9 @@ def get_subtitle_preset(channel_id: str = "", overrides: dict | None = None) -> 
         "margin_r": 150,
         "hex_color": "#FFFFFF",
         "highlight_color": "#FFD54A",
+        "outline": 4,
+        "outline_color": "#000000",
+        "text_align": "center",
         "max_words": int(constraints.get("max_words", 7)),
     }
     try:
@@ -223,6 +234,9 @@ def generate_word_ass(
     margin_r: int = 150,
     clamp_to_safe_zone: bool = True,
     adaptive_long_caption: bool = False,
+    outline: int = 4,
+    outline_color: str = "#000000",
+    text_align: str = "center",
 ):
     """
     Transcribe audio with Faster-Whisper and generate an ASS subtitle file.
@@ -288,6 +302,9 @@ def generate_word_ass(
                 margin_l=margin_l,
                 margin_r=margin_r,
                 clamp_to_safe_zone=clamp_to_safe_zone,
+                outline=outline,
+                outline_color=outline_color,
+                text_align=text_align,
             ))
             f.write("\n".join(lines))
             f.write("\n")
@@ -315,6 +332,9 @@ def generate_text_ass(
     margin_r: int = 150,
     clamp_to_safe_zone: bool = True,
     adaptive_long_caption: bool = False,
+    outline: int = 4,
+    outline_color: str = "#000000",
+    text_align: str = "center",
 ):
     """
     Generate an approximate karaoke ASS file directly from the known script text.
@@ -394,6 +414,9 @@ def generate_text_ass(
                 margin_l=margin_l,
                 margin_r=margin_r,
                 clamp_to_safe_zone=clamp_to_safe_zone,
+                outline=outline,
+                outline_color=outline_color,
+                text_align=text_align,
             ))
             f.write("\n".join(lines))
             f.write("\n")

@@ -2,7 +2,10 @@ import { Save, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import TitlePositionEditor from '../../../components/TitlePositionEditor';
-import { DEFAULT_TITLE_TEXT_SETTINGS } from '../contentProfiles';
+import {
+  DEFAULT_CONTENT_TEXT_SETTINGS,
+  DEFAULT_TITLE_TEXT_SETTINGS,
+} from '../contentProfiles';
 import type { TikTokController } from '../useTikTokController';
 
 type Props = { controller: TikTokController };
@@ -14,6 +17,7 @@ function channelLabel(url: string) {
 
 export default function TikTokChannelsTab({ controller }: Props) {
   const [selectedChannelIndex, setSelectedChannelIndex] = useState(0);
+  const [activeFrameTab, setActiveFrameTab] = useState<'intro' | 'content'>('intro');
   const account = useMemo(
     () => controller.accounts.find((item) => item.tiktok_id === controller.selectedAccountId),
     [controller.accounts, controller.selectedAccountId],
@@ -30,6 +34,16 @@ export default function TikTokChannelsTab({ controller }: Props) {
     ...DEFAULT_TITLE_TEXT_SETTINGS,
     ...(channel?.render_settings?.text_overlay_settings || {}),
   };
+
+  const contentSettings = {
+    ...DEFAULT_CONTENT_TEXT_SETTINGS,
+    ...(channel?.render_settings?.text_content_settings || {}),
+  };
+
+  const contentFrameFilename = channel?.render_settings?.assets?.content_frame_filename ?? '';
+  const contentFallbackUrl = controller.selectedAccountId
+    ? `/api/article/channel-image/${encodeURIComponent(controller.selectedAccountId)}/frame_content.png`
+    : '';
 
   return (
     <section className="tiktok-tab-panel" aria-label="Quản lý kênh nguồn TikTok">
@@ -62,20 +76,93 @@ export default function TikTokChannelsTab({ controller }: Props) {
           {channel && (
             <article className="tiktok-card channel-editor">
               <div className="tiktok-card__header channel-editor__header">
-                <div><h3>Chỉnh title mở đầu</h3><p>{channelLabel(channel.url)}</p></div>
+                <div><h3>Chỉnh bố cục Frame Intro & Frame Content</h3><p>{channelLabel(channel.url)}</p></div>
                 <button className="icon-action is-danger" type="button" onClick={() => controller.handleDeleteChannel(selectedChannelIndex)} aria-label="Xóa kênh đang chọn"><Trash2 size={17} /></button>
               </div>
 
-              <TitlePositionEditor
-                channelId={controller.selectedAccountId}
-                frameFilename={channel.render_settings?.assets?.title_frame_filename ?? ''}
-                yStart={Number(titleSettings.box_y_start)}
-                xOffset={Number(titleSettings.box_x_offset)}
-                boxWidth={Number(titleSettings.box_width_percentage)}
-                fontSize={Number(titleSettings.font_size)}
-                color={String(titleSettings.text_color || '#ffffff')}
-                onChange={(updates) => controller.handleChannelTitleSettings(selectedChannelIndex, updates)}
-              />
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 8,
+                  marginBottom: 14,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveFrameTab('intro')}
+                  style={{
+                    flex: '1 1 200px',
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    border: activeFrameTab === 'intro' ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
+                    background: activeFrameTab === 'intro' ? '#eef2ff' : '#ffffff',
+                    color: activeFrameTab === 'intro' ? '#3730a3' : '#475569',
+                  }}
+                >
+                  🎬 Frame Intro — Tiêu đề mở đầu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFrameTab('content')}
+                  style={{
+                    flex: '1 1 200px',
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    border: activeFrameTab === 'content' ? '1.5px solid #059669' : '1px solid #cbd5e1',
+                    background: activeFrameTab === 'content' ? '#ecfdf5' : '#ffffff',
+                    color: activeFrameTab === 'content' ? '#047857' : '#475569',
+                  }}
+                >
+                  🎞️ Frame Content — Nội dung chính
+                </button>
+              </div>
+
+              {activeFrameTab === 'intro' ? (
+                <TitlePositionEditor
+                  key={`intro-${controller.selectedAccountId}-${selectedChannelIndex}`}
+                  channelId={controller.selectedAccountId}
+                  label={`🎬 Frame Intro — Căn text Tiêu đề (${channelLabel(channel.url)})`}
+                  frameFilename={channel.render_settings?.assets?.title_frame_filename ?? ''}
+                  yStart={Number(titleSettings.box_y_start)}
+                  yEnd={titleSettings.box_y_end !== undefined ? Number(titleSettings.box_y_end) : undefined}
+                  xOffset={Number(titleSettings.box_x_offset)}
+                  boxWidth={Number(titleSettings.box_width_percentage)}
+                  fontSize={Number(titleSettings.font_size)}
+                  color={String(titleSettings.text_color || '#ffffff')}
+                  strokeWidth={Number(titleSettings.stroke_width ?? 2)}
+                  strokeColor={String(titleSettings.stroke_color || '#000000')}
+                  textAlign={(titleSettings.text_align as 'left' | 'center' | 'right') || 'left'}
+                  fontFilename={String(titleSettings.font_filename || 'RobotoCondensed-Bold.ttf')}
+                  onChange={(updates) => controller.handleChannelTitleSettings(selectedChannelIndex, updates)}
+                />
+              ) : (
+                <TitlePositionEditor
+                  key={`content-${controller.selectedAccountId}-${selectedChannelIndex}`}
+                  channelId={controller.selectedAccountId}
+                  label={`🎞️ Frame Content — Căn text Nội dung (${channelLabel(channel.url)})`}
+                  frameFilename={contentFrameFilename}
+                  frameUrl={contentFrameFilename ? '' : contentFallbackUrl}
+                  sampleText="Tiêu đề gắn cố định trên Frame Content trong suốt phần nội dung"
+                  yStart={Number(contentSettings.box_y_start)}
+                  yEnd={contentSettings.box_y_end !== undefined ? Number(contentSettings.box_y_end) : undefined}
+                  xOffset={Number(contentSettings.box_x_offset ?? 0)}
+                  boxWidth={Number(contentSettings.box_width_percentage)}
+                  fontSize={Number(contentSettings.font_size)}
+                  color={String(contentSettings.text_color || '#ffffff')}
+                  strokeWidth={Number(contentSettings.stroke_width ?? 0)}
+                  strokeColor={String(contentSettings.stroke_color || '#000000')}
+                  textAlign={(contentSettings.text_align as 'left' | 'center' | 'right') || 'left'}
+                  fontFilename={String(contentSettings.font_filename || 'Inter_18pt-Bold.ttf')}
+                  onChange={(updates) => controller.handleChannelContentSettings(selectedChannelIndex, updates)}
+                />
+              )}
 
               <div className="subtitle-lock">
                 <div><strong>Subtitle karaoke nguồn TikTok</strong><span>Đang khóa tắt. Video vẫn có title và lời đọc.</span></div>
@@ -83,8 +170,8 @@ export default function TikTokChannelsTab({ controller }: Props) {
               </div>
 
               <div className="channel-editor__actions">
-                <button className="tiktok-btn tiktok-btn--outline" type="button" onClick={() => controller.handleApplyTitleToAllChannels(selectedChannelIndex)}>Áp dụng cho tất cả nguồn</button>
-                <button className="tiktok-btn tiktok-btn--primary" type="button" onClick={() => controller.handleSaveChannelRenderSettings(selectedChannelIndex)}><Save size={16} /> Lưu title</button>
+                <button className="tiktok-btn tiktok-btn--outline" type="button" onClick={() => controller.handleApplyTitleToAllChannels(selectedChannelIndex)}>Áp dụng Intro & Content cho tất cả nguồn</button>
+                <button className="tiktok-btn tiktok-btn--primary" type="button" onClick={() => controller.handleSaveChannelRenderSettings(selectedChannelIndex)}><Save size={16} /> Lưu bố cục</button>
               </div>
             </article>
           )}

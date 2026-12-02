@@ -744,6 +744,11 @@ JUNK_IMAGE_PATTERNS = (
     "adserver", "/ads/", "quangcao", "sponsor", "share-fb",
     "og-default", "facebook-share", "default-thumbnail",
     "watermark", "button", "badge", "nav-",
+    # Sàn TMĐT, ảnh game/truyện tranh & link tạm dễ gây ảnh lạc đề
+    "shopee.vn", "susercontent.com", "lazada.vn", "tiki.vn", "tikicdn.com",
+    "sendo.vn", "pinterest.com", "pinimg.com", "tiktok.com/api/img",
+    "minecraft", "pixelmon", "roblox", "freefire", "truyentranh", "nettruyen",
+    "businesswiki.codx.vn", "thietbipccc", "nhasang.net", "168property.vn",
 )
 
 
@@ -753,18 +758,103 @@ def _is_junk_image_url(url: str) -> bool:
     return any(pat in low for pat in JUNK_IMAGE_PATTERNS)
 
 
+_VIET_ASCII_STOPWORDS = {
+    "tai", "cua", "cho", "tren", "duoi", "trong", "voi", "nhung", "cac", "mot",
+    "hai", "ba", "thu", "nam", "ngay", "thang", "khi", "sau", "truoc", "ngoai",
+    "that", "noi", "viet", "http", "https", "www", "com", "html", "htm", "chn",
+    "epi", "jpg", "jpeg", "png", "webp", "cung", "tu", "den", "ve", "duoc",
+    "dang", "se", "da", "la", "co", "nay", "do", "vao", "ra", "theo", "bang",
+    "cach", "moi", "nhieu", "lon", "nho", "nguoi", "hinh", "anh", "thuc", "te",
+    "canh", "toan", "can", "doan", "bai", "bao", "tin", "vnexpress", "dantri",
+    "tuoitre", "thanhnien", "vietnamnet", "hien", "trai", "nghiem", "van", "hanh",
+    "chay", "thu", "duong", "mau", "phien", "ban", "khach", "hang", "cong",
+}
+
+
+def _unaccent_tokens(text: str) -> set[str]:
+    import unicodedata
+
+    raw = str(text or "").lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", raw)
+    ascii_text = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{2,}", ascii_text)
+        if tok not in _VIET_ASCII_STOPWORDS and not (tok.isdigit() and len(tok) == 4 and tok.startswith("202"))
+    }
+
+
+def _extract_entity_anchor_tokens(query: str) -> set[str]:
+    """Trích các từ khóa thực thể bắt buộc (tên hãng, mã xe, tên riêng đặc trưng) để khóa lạc đề."""
+    import unicodedata
+
+    anchors: set[str] = set()
+    # 1. Mã hiệu / tên model chứa chữ + số (EP7, V27, CX5, XL7, U23, VF3...)
+    for code in re.findall(r"\b[A-Za-z]{1,6}[- ]?\d{1,4}[A-Za-z]?\b", str(query or "")):
+        norm = re.sub(r"[^a-z0-9]", "", code.lower())
+        if len(norm) >= 2 and not (norm.isdigit() or norm.startswith("202")):
+            anchors.add(norm)
+    # 2. Từ viết hoa giữa câu hoặc tên hãng/ngoại ngữ không dấu (Wuling, Darion, Dongfeng, Raynaud, Huawei, CATL, Vegas...)
+    words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", str(query or ""))
+    for idx, w in enumerate(words):
+        if len(w) < 3:
+            continue
+        is_cap = w[0].isupper()
+        is_all_upper = w.isupper() and len(w) >= 2
+        decomposed = unicodedata.normalize("NFD", w.lower().replace("đ", "d"))
+        ascii_w = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+        if ascii_w in _VIET_ASCII_STOPWORDS:
+            continue
+        # Từ ngoại ngữ / tên riêng có chữ cái không thuộc tiếng Việt phổ thông (w, f, j, z) hoặc viết hoa từ vị trí thứ 2 trở đi
+        has_foreign_char = any(ch in ascii_w for ch in ("w", "f", "j", "z"))
+        if is_all_upper or has_foreign_char or (is_cap and idx > 0 and len(ascii_w) >= 4):
+            anchors.add(ascii_w)
+    return anchors
+
+
+def _fetch_bing_html_ipv4(url: str, headers: Mapping[str, str], timeout: int = 10) -> str:
+    """Ưu tiên gọi qua IPv4 (curl -4) để tránh node IPv6 của Bing trả cache rác từ người dùng khác."""
+    import shutil
+    import subprocess
+    import requests
+
+    if shutil.which("curl"):
+        try:
+            cmd = [
+                "curl", "-4", "-sL", "--max-time", str(timeout),
+                "-A", str(headers.get("User-Agent") or DEFAULT_USER_AGENT),
+                "-H", f"Accept: {headers.get('Accept', 'text/html,*/*;q=0.8')}",
+                "-H", f"Accept-Language: {headers.get('Accept-Language', 'vi-VN,vi;q=0.9')}",
+                "-H", f"Referer: {headers.get('Referer', 'https://www.bing.com/')}",
+                url,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 2)
+            if proc.returncode == 0 and proc.stdout and "iusc" in proc.stdout:
+                return proc.stdout
+        except Exception:
+            pass
+
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        if resp.status_code == 200 and resp.text:
+            return resp.text
+    except Exception:
+        pass
+    return ""
+
+
 def search_bing_highres_images(
     query: str,
     *,
     per_page: int = 15,
     http_get: HttpGet | None = None,
+    _allow_short_retry: bool = True,
 ) -> list[dict[str, Any]]:
     """Tìm ảnh báo chí, thời sự độ phân giải cao trực tiếp từ Bing Images (100% FREE, không cần API key)."""
     import html
     import json
     import re
     from urllib.parse import quote_plus
-    import requests
 
     clean_query = str(query or "").strip()
     if not clean_query:
@@ -786,25 +876,13 @@ def search_bing_highres_images(
 
     url = (
         f"https://www.bing.com/images/async?q={quote_plus(clean_query)}"
-        f"&first=0&count={max(15, min(int(per_page) * 2, 35))}&scenario=ImageBasicHover&datsrc=N_I&layout=RowBased"
+        f"&first=0&count={max(20, min(int(per_page) * 2, 35))}&scenario=ImageBasicHover&datsrc=N_I&layout=RowBased"
     )
-
-    text = ""
-    try:
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code == 200 and resp.text:
-            text = resp.text
-    except Exception as exc:
-        pass
+    text = _fetch_bing_html_ipv4(url, headers, timeout=10)
 
     if not text or "iusc" not in text:
-        try:
-            url_std = f"https://www.bing.com/images/search?q={quote_plus(clean_query)}&form=HDRSC2&first=1"
-            resp = requests.get(url_std, headers=headers, timeout=12)
-            if resp.status_code == 200 and resp.text:
-                text = resp.text
-        except Exception:
-            pass
+        url_std = f"https://www.bing.com/images/search?q={quote_plus(clean_query)}&form=HDRSC2&first=1"
+        text = _fetch_bing_html_ipv4(url_std, headers, timeout=12)
 
     if not text:
         return []
@@ -813,9 +891,12 @@ def search_bing_highres_images(
     if not matches:
         matches = re.findall(r'm="({&quot;[^"]+})"', text)
     if not matches:
-        matches = re.findall(r'm=\'([^\']+)\'', text)
+        matches = re.findall(r"m='([^']+)'", text)
 
-    results: list[dict[str, Any]] = []
+    query_tokens = _unaccent_tokens(clean_query)
+    entity_anchors = _extract_entity_anchor_tokens(clean_query)
+    min_required_overlap = 2 if len(query_tokens) >= 2 else 1
+    scored_results: list[tuple[int, int, int, dict[str, Any]]] = []
     seen_urls: set[str] = set()
     for index, raw_m in enumerate(matches):
         try:
@@ -826,36 +907,60 @@ def search_bing_highres_images(
                 continue
             if _is_junk_image_url(murl):
                 continue
-            seen_urls.add(murl)
 
             width = int(data.get("w") or data.get("width") or 1200)
             height = int(data.get("h") or data.get("height") or 800)
             title = str(data.get("desc") or data.get("t") or "").strip()
             page_url = str(data.get("purl") or "").strip()
+            if _is_junk_image_url(page_url) or _is_junk_image_url(title):
+                continue
+
+            # Kiểm tra khớp từ khóa thật sự + Entity Lock với tiêu đề & URL bài gốc để loại bỏ hoàn toàn ảnh lạc đề
+            surface_text = f"{title} {page_url} {murl}"
+            cand_tokens = _unaccent_tokens(surface_text)
+            surface_ascii = re.sub(r"[^a-z0-9]+", " ", _unaccent_tokens.__globals__["re"].sub(r"\s+", " ", surface_text.lower()))
+            anchor_hits = sum(1 for a in entity_anchors if a in cand_tokens or a in surface_ascii)
+            if entity_anchors and anchor_hits == 0:
+                continue
+            overlap_count = len(query_tokens & cand_tokens) if query_tokens else 1
+            if query_tokens and overlap_count < min_required_overlap and anchor_hits == 0:
+                continue
+
+            seen_urls.add(murl)
             photo_id = str(data.get("cid") or index + 1)
             asset_id = f"bing_highres_{photo_id}_{abs(hash(murl)) % 100000}"
 
-            results.append(
-                {
-                    "provider": "bing_highres",
-                    "provider_asset_id": asset_id,
-                    "media_type": "photo",
-                    "asset_url": murl,
-                    "thumbnail_url": str(data.get("turl") or ""),
-                    "page_url": page_url,
-                    "width": width,
-                    "height": height,
-                    "duration_seconds": 0.0,
-                    "author": "Bing HighRes Images",
-                    "description": f"{title} {clean_query}".strip(),
-                    "tags": [],
-                    "license_source": "bing_editorial_photo",
-                }
-            )
-            if len(results) >= per_page:
-                break
+            entry = {
+                "provider": "bing_highres",
+                "provider_asset_id": asset_id,
+                "media_type": "photo",
+                "asset_url": murl,
+                "thumbnail_url": str(data.get("turl") or ""),
+                "page_url": page_url,
+                "width": width,
+                "height": height,
+                "duration_seconds": 0.0,
+                "author": "Bing HighRes Images",
+                # Tuyệt đối KHÔNG nối clean_query vào description để không đánh lừa bộ chấm điểm relevance
+                "description": f"{title} {page_url}".strip(),
+                "tags": [],
+                "license_source": "bing_editorial_photo",
+            }
+            scored_results.append((anchor_hits, overlap_count, -index, entry))
         except Exception:
             continue
+
+    scored_results.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    results = [item[3] for item in scored_results[:per_page]]
+
+    # Nếu câu truy vấn quá dài không khớp kết quả nào, rút gọn ưu tiên thực thể chính + từ khóa cốt lõi
+    if not results and _allow_short_retry:
+        words = clean_query.split()
+        if len(words) > 4:
+            short_q = " ".join(words[:4])
+            return search_bing_highres_images(
+                short_q, per_page=per_page, http_get=http_get, _allow_short_retry=False
+            )
     return results
 
 
@@ -928,7 +1033,7 @@ def search_stock(
                             "height": int(item.get("height") or 1080),
                             "duration_seconds": 0.0,
                             "author": "DuckDuckGo Images",
-                            "description": clean_query,
+                            "description": f"{item.get('title') or ''} {item.get('url') or ''}".strip(),
                             "tags": [],
                             "license_source": "web_editorial",
                         })
@@ -945,17 +1050,23 @@ def search_stock(
         or str(api_key or "").strip() == "wikimedia_keyless"
     )
 
-    # Ưu tiên Unsplash nếu SerpApi không có hoặc trả về rỗng
+    # Ưu tiên Unsplash nếu SerpApi/Bing/DDG không có hoặc trả về rỗng
     if unsplash_key and media_type == "photo":
-        results = search_unsplash(
-            clean_query,
-            per_page=per_page,
-            access_key=unsplash_key,
-        )
-        if results:
-            return results
+        try:
+            results = search_unsplash(
+                clean_query,
+                per_page=per_page,
+                access_key=unsplash_key,
+            )
+            if results:
+                return results
+        except Exception as exc:
+            print(f"   ⚠️ Unsplash tạm lỗi/hết lượt ({exc}), chuyển nguồn dự phòng...")
         if wikimedia_enabled:
-            return search_wikimedia(clean_query, media_type="photo", per_page=per_page)
+            try:
+                return search_wikimedia(clean_query, media_type="photo", per_page=per_page)
+            except Exception:
+                return []
         return []
 
     # Khi dùng Unsplash làm nguồn chính (không có Pexels/Pixabay), không lấy video

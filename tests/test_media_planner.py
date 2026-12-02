@@ -665,6 +665,62 @@ class TestPexelsProviderInjection(unittest.TestCase):
         self.assertEqual(res[0]["width"], 1920)
         self.assertEqual(res[0]["height"], 1080)
 
+    def test_bing_entity_lock_blocks_unrelated_images_and_keeps_true_matches(self):
+        from apps.creator_article.stock_provider import _is_junk_image_url
+
+        # 1. All real off-topic Bing garbage cases must score 0.0
+        bad_cases = [
+            (
+                "Wuling Darion chạy thử cùng đoàn VnExpress",
+                {"provider": "bing_highres", "description": "nhà lầu 3 tầng mái dốc - Mẫu nhà đẹp", "page_url": "https://nhasang.net/mau-nha-dep"},
+            ),
+            (
+                "Wuling Darion cửa trượt khoang ghế hành khách",
+                {"provider": "bing_highres", "description": "Bố Trí Bình Chữa Cháy (Bao nhiêu m2 = 1 bình chữa cháy)", "page_url": "https://thietbipcccbinhduong.com/binh-chua-chay"},
+            ),
+            (
+                "Wuling Darion vận hành trên đường trải nghiệm",
+                {"provider": "bing_highres", "description": "Công văn là gì? Mẫu văn bản công văn theo Nghị định 30", "page_url": "https://businesswiki.codx.vn/cong-van"},
+            ),
+            (
+                "Hiếu Thứ Hai biểu diễn concert Las Vegas",
+                {"provider": "bing_highres", "description": "LUMIÈRE Boulevard At Vinhomes Grand Park, Thu Duc City", "page_url": "https://168property.vn/en"},
+            ),
+            (
+                "Ê-kíp concert Hiếu Thứ Hai dựng sân khấu Mỹ",
+                {"provider": "bing_highres", "description": "MINECRAFT PIXELMON SIÊU CẤP *TẬP 38 | LỘC THỬ THÁCH", "page_url": "https://www.youtube.com/watch?v=123"},
+            ),
+            (
+                "Dongfeng EP7 phiên bản thay pin triển lãm",
+                {"provider": "bing_highres", "description": "Truyện tranh Gia sư hoàng gia - Lẻ tập 1 2 3", "page_url": "https://shopee.vn/truyen-tranh"},
+            ),
+            (
+                "Bác sĩ kiểm tra tuần hoàn ngón tay bệnh nhân",
+                {"provider": "bing_highres", "description": "75 năm Ngày truyền thống Công an nhân dân (19/8/1945)", "page_url": "https://vnanet.vn/cong-an-nhan-dan"},
+            ),
+        ]
+        for query, cand in bad_cases:
+            self.assertEqual(score_relevance(query, cand), 0.0, msg=f"Should reject '{cand['description']}' for '{query}'")
+
+        # 2. Junk URL patterns block Shopee / Minecraft / Pinterest
+        self.assertTrue(_is_junk_image_url("https://shopee.vn/item"))
+        self.assertTrue(_is_junk_image_url("https://down-vn.img.susercontent.com/file/abc"))
+        self.assertTrue(_is_junk_image_url("MINECRAFT PIXELMON SIÊU CẤP"))
+
+        # 3. Genuine matching Bing press photos must pass cleanly
+        good_cases = [
+            (
+                "Wuling Darion ngoại thất xe điện",
+                {"provider": "bing_highres", "description": "Wuling Darion mẫu xe điện 7 chỗ ra mắt tại Việt Nam", "page_url": "https://vnexpress.net/wuling-darion.html"},
+            ),
+            (
+                "Ngón tay trắng tím đỏ hiện tượng Raynaud",
+                {"provider": "bing_highres", "description": "Hội chứng Raynaud: Ngón tay trắng tím đỏ khi trời lạnh", "page_url": "https://suckhoedoisong.vn/hoi-chung-raynaud"},
+            ),
+        ]
+        for query, cand in good_cases:
+            self.assertGreaterEqual(score_relevance(query, cand), 0.70, msg=f"Should accept '{cand['description']}' for '{query}'")
+
 
 if __name__ == "__main__":
     unittest.main()

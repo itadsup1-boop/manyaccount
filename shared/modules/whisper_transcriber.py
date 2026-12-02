@@ -16,9 +16,14 @@ def get_whisper_model(model_name: str = "base"):
         from faster_whisper import WhisperModel
 
         print(f"   🤖 Loading Faster-Whisper model '{model_name}'...")
-        _WHISPER_MODEL_CACHE[model_name] = WhisperModel(
-            model_name, device="cpu", compute_type="float32"
-        )
+        try:
+            _WHISPER_MODEL_CACHE[model_name] = WhisperModel(
+                model_name, device="cpu", compute_type="int8"
+            )
+        except Exception:
+            _WHISPER_MODEL_CACHE[model_name] = WhisperModel(
+                model_name, device="cpu", compute_type="float32"
+            )
     return _WHISPER_MODEL_CACHE[model_name]
 
 

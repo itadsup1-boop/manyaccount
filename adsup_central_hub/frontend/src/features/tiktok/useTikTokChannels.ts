@@ -1,6 +1,10 @@
 import type { Dispatch, SetStateAction } from 'react';
 
-import { DEFAULT_SUBTITLE_SETTINGS, DEFAULT_TITLE_TEXT_SETTINGS } from './contentProfiles';
+import {
+  DEFAULT_CONTENT_TEXT_SETTINGS,
+  DEFAULT_SUBTITLE_SETTINGS,
+  DEFAULT_TITLE_TEXT_SETTINGS,
+} from './contentProfiles';
 
 type ChannelDraft = { url: string; limit: number };
 
@@ -26,6 +30,12 @@ export function useTikTokChannels({
     const account = accounts.find(a => a.tiktok_id === selectedAccountId);
     if (!account) return;
 
+    const existingWithFrame = (account.channels || []).find(
+      (c: any) => c?.render_settings?.assets?.title_frame_filename
+    );
+    const inheritedTitleFrame = existingWithFrame?.render_settings?.assets?.title_frame_filename || '';
+    const inheritedContentFrame = existingWithFrame?.render_settings?.assets?.content_frame_filename || '';
+
     const updatedChannels = [...(account.channels || []), {
       url: newChannel.url,
       limit: newChannel.limit,
@@ -34,9 +44,20 @@ export function useTikTokChannels({
         title_settings: { source_start: 2.0, source_end: 5.0, zoom_factor: 1.0, manual_x_offset: 0, manual_y_offset: 100 },
         content_settings: { source_start: 10.0, source_end: "auto", zoom_factor: 1.05, manual_x_offset: 0, manual_y_offset: -11 },
         text_overlay_settings: { ...DEFAULT_TITLE_TEXT_SETTINGS },
-        text_content_settings: { text_color: "#ffffff", stroke_width: 0, font_size: 45, box_y_start: 0.73, box_y_end: 0.83, box_width_percentage: 0.65, font_filename: "Inter_18pt-Bold.ttf" },
+        text_content_settings: { ...DEFAULT_CONTENT_TEXT_SETTINGS },
         subtitle_settings: { ...DEFAULT_SUBTITLE_SETTINGS },
-        assets: { title_frame_filename: "", content_frame_filename: "", title_logo_filename: "", content_logo_filename: "", title_logo_width_percentage: 0.14, title_logo_x: "main_w-overlay_w-30", title_logo_y: "30", content_logo_width_percentage: 0.14, content_logo_x: "main_w-overlay_w-30", content_logo_y: "30" }
+        assets: {
+          title_frame_filename: inheritedTitleFrame,
+          content_frame_filename: inheritedContentFrame,
+          title_logo_filename: "",
+          content_logo_filename: "",
+          title_logo_width_percentage: 0.14,
+          title_logo_x: "main_w-overlay_w-30",
+          title_logo_y: "30",
+          content_logo_width_percentage: 0.14,
+          content_logo_x: "main_w-overlay_w-30",
+          content_logo_y: "30"
+        }
       }
     }];
 
@@ -113,6 +134,31 @@ export function useTikTokChannels({
             text_overlay_settings: {
               ...DEFAULT_TITLE_TEXT_SETTINGS,
               ...(channel.render_settings?.text_overlay_settings || {}),
+              ...updates,
+              position_mode: 'manual'
+            }
+          }
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
+  const handleChannelContentSettings = (
+    channelIdx: number,
+    updates: Record<string, number | string>
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            text_content_settings: {
+              ...DEFAULT_CONTENT_TEXT_SETTINGS,
+              ...(channel.render_settings?.text_content_settings || {}),
               ...updates,
               position_mode: 'manual'
             }
@@ -208,11 +254,17 @@ export function useTikTokChannels({
       ...(sourceChannel.render_settings?.text_overlay_settings || {}),
       position_mode: 'manual'
     };
+    const contentSettings = {
+      ...DEFAULT_CONTENT_TEXT_SETTINGS,
+      ...(sourceChannel.render_settings?.text_content_settings || {}),
+      position_mode: 'manual'
+    };
     const updatedChannels = (account.channels || []).map((channel: any) => ({
       ...channel,
       render_settings: {
         ...(channel.render_settings || {}),
-        text_overlay_settings: { ...titleSettings }
+        text_overlay_settings: { ...titleSettings },
+        text_content_settings: { ...contentSettings }
       }
     }));
 
@@ -227,10 +279,10 @@ export function useTikTokChannels({
       body: JSON.stringify({ channels: updatedChannels })
     }).then(res => res.json()).then(data => {
       if (data.status === 'success') {
-        alert('Đã áp dụng cùng vị trí title cho tất cả nguồn của tài khoản.');
+        alert('Đã áp dụng cùng bố cục Frame Intro & Frame Content cho tất cả nguồn của tài khoản.');
         fetchAccounts();
       } else {
-        alert('Lỗi áp dụng title: ' + (data.error || 'Không rõ lỗi'));
+        alert('Lỗi áp dụng bố cục: ' + (data.error || 'Không rõ lỗi'));
       }
     });
   };
@@ -242,6 +294,7 @@ export function useTikTokChannels({
     handleChannelSubtitlePosition,
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
+    handleChannelContentSettings,
     handleSaveChannelRenderSettings,
     handleApplySubtitleToAllChannels,
     handleApplyTitleToAllChannels,
