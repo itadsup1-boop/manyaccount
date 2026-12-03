@@ -647,7 +647,36 @@ def focus_prompt_box(page, timeout: int = 30000):
     return textarea
 
 
+def _read_prompt_box_text(page) -> str:
+    try:
+        prompt_box = page.locator("#prompt-textarea, [contenteditable='true']").first
+        if prompt_box.count() == 0:
+            return ""
+        try:
+            return str(prompt_box.input_value(timeout=1000) or "")
+        except Exception:
+            return str(prompt_box.inner_text(timeout=1000) or "")
+    except Exception:
+        return ""
+
+
+def _prompt_probe_snippet(text: str) -> str:
+    """Pick a distinctive line from the prompt (preferring caption/input section)."""
+    for marker in ("Caption/Tiêu đề gốc:", "ĐẦU VÀO TÁC VỤ"):
+        idx = text.find(marker)
+        if idx != -1:
+            line = text[idx:].splitlines()[0].strip()
+            if len(line) >= 12:
+                return line[:48]
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if len(stripped) >= 12:
+            return stripped[:48]
+    return text.strip()[:48]
+
+
 def replace_prompt_text(page, text: str):
+    """Clear any stale draft in ChatGPT composer, insert ``text``, and verify it matches."""
     focus_prompt_box(page)
 
     import platform
@@ -657,65 +686,352 @@ def replace_prompt_text(page, text: str):
     page.keyboard.press("Backspace")
     time.sleep(0.2)
 
+    # Nếu ProseMirror vẫn giữ draft cũ sau Ctrl+A + Backspace, xóa cưỡng bức qua DOM
+    if len(_read_prompt_box_text(page).strip()) > 0 and hasattr(page, "evaluate"):
+        try:
+            page.evaluate(
+                """() => {
+                    const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                    if (!el) return;
+                    el.focus();
+                    if (el.isContentEditable) {
+                        const sel = window.getSelection();
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                        document.execCommand('delete', false, null);
+                        if ((el.innerText || '').trim().length > 0) {
+                            el.innerHTML = '<p><br></p>';
+                            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+                        }
+                    } else {
+                        el.value = '';
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+                    }
+                }"""
+            )
+            time.sleep(0.2)
+        except Exception:
+            pass
+
+    probe = _prompt_probe_snippet(text)
+    expected_min = max(20, int(len(text.strip()) * 0.75))
+
+    def _inserted_correctly() -> bool:
+        current = _read_prompt_box_text(page)
+        if not current:
+            return False
+        if probe and probe not in current:
+            return False
+        return len(current.strip()) >= min(expected_min, len(text.strip()))
+
     try:
         page.keyboard.insert_text(text)
-        return
+        time.sleep(0.4)
+        if _inserted_correctly():
+            return
     except Exception:
         pass
 
     page.evaluate(
-        """(text) => {
+        """(value) => {
             const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
             if (!el) throw new Error('prompt textarea not found');
             el.focus();
             if (el.isContentEditable) {
-                document.execCommand('selectAll', false, null);
-                document.execCommand('insertText', false, text);
+                const sel = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.execCommand('delete', false, null);
+                document.execCommand('insertText', false, value);
             } else {
-                el.value = text;
-                el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+                const setter = Object.getOwnPropertyDescriptor(
+                    HTMLTextAreaElement.prototype, 'value'
+                )?.set;
+                if (setter) setter.call(el, value); else el.value = value;
+                el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
             }
         }""",
         text,
     )
-
-
-def click_send_button(page):
-    selector = '[data-testid="send-button"], button[aria-label="Send"], button[aria-label="Gửi lời nhắc"]'
-    send_btn = page.locator(selector).first
-
-    deadline = time.time() + 120
-    last_error = None
-    while time.time() < deadline:
-        try:
-            if send_btn.count() > 0 and send_btn.is_visible(timeout=1000) and send_btn.is_enabled(timeout=1000):
-                send_btn.click(timeout=15000, force=True)
-                return
-        except Exception as e:
-            last_error = e
-        time.sleep(1)
-
-    try:
-        page.evaluate(
-            """(selector) => {
-                const btn = document.querySelector(selector);
-                if (!btn) throw new Error('send button not found');
-                btn.click();
-            }""",
-            selector,
+    time.sleep(0.4)
+    if not _inserted_correctly():
+        raise RuntimeError(
+            "Không xác nhận được prompt mới đã được thay thế vào ô chat (có thể còn dính draft cũ)."
         )
-        return
-    except Exception as e:
-        last_error = e
+
+
+SEND_BUTTON_SELECTORS = (
+    'button[type="submit"][aria-label="Send"]',
+    'button[type="submit"][aria-label="Send prompt"]',
+    'button[type="submit"][aria-label="Gửi lời nhắc"]',
+    'button[type="submit"][aria-label="Gửi"]',
+    '[data-testid="send-button"]',
+    '#composer-submit-button',
+    'button[type="submit"].size-token-button-composer',
+    'button[aria-label="Send"]',
+    'button[aria-label="Send prompt"]',
+    'button[aria-label="Gửi lời nhắc"]',
+    'button[aria-label="Gửi"]',
+    'form button[type="submit"]',
+)
+STOP_BUTTON_SELECTOR = (
+    '[data-testid="stop-button"], '
+    'button[aria-label="Stop"], '
+    'button[aria-label="Stop streaming"], '
+    'button[aria-label="Stop generating"], '
+    'button[aria-label="Dừng tạo"]'
+)
+
+
+def _get_prompt_box_text_length(page) -> int:
+    try:
+        prompt_box = page.locator("#prompt-textarea, [contenteditable='true']").first
+        if prompt_box.count() == 0:
+            return 0
+        try:
+            value = prompt_box.input_value(timeout=1000) or ""
+        except Exception:
+            value = prompt_box.inner_text(timeout=1000) or ""
+        return len(value.strip())
+    except Exception:
+        return -1
+
+
+def _user_message_count(page) -> int:
+    try:
+        return page.locator('[data-message-author-role="user"]').count()
+    except Exception:
+        return 0
+
+
+def _find_visible_send_button(page):
+    """Return the first visible, truly enabled composer Send button and its selector."""
+    for sel in SEND_BUTTON_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            count = loc.count()
+            if count == 0:
+                continue
+            for idx in range(min(count, 4)):
+                btn = loc.nth(idx)
+                if not btn.is_visible(timeout=500):
+                    continue
+                if not btn.is_enabled(timeout=500):
+                    continue
+                aria_disabled = str(btn.get_attribute("aria-disabled") or "").strip().lower()
+                if aria_disabled == "true":
+                    continue
+                aria_label = str(btn.get_attribute("aria-label") or "").strip().lower()
+                if "stop" in aria_label or "dừng" in aria_label:
+                    continue
+                return btn, sel
+        except Exception:
+            continue
+    return None, ""
+
+
+def _is_prompt_submitted(
+    page,
+    *,
+    initial_url: str,
+    initial_prompt_len: int,
+    initial_user_count: int,
+    initial_assistant_count: int,
+) -> bool:
+    """Confirm that clicking Send actually triggered submission on ChatGPT."""
+    try:
+        current_url = str(getattr(page, "url", "") or "")
+        if "/c/" in current_url and current_url != initial_url:
+            return True
+    except Exception:
+        pass
 
     try:
-        focus_prompt_box(page, timeout=5000)
-        page.keyboard.press("Enter")
-        return
+        stop_btn = page.locator(STOP_BUTTON_SELECTOR).first
+        if stop_btn.count() > 0 and stop_btn.is_visible(timeout=300):
+            return True
     except Exception:
-        if last_error:
-            raise last_error
-        raise
+        pass
+
+    if _user_message_count(page) > initial_user_count:
+        return True
+
+    if assistant_message_count(page) > initial_assistant_count:
+        return True
+
+    if initial_prompt_len >= 20:
+        current_len = _get_prompt_box_text_length(page)
+        if 0 <= current_len <= 5:
+            return True
+
+    return False
+
+
+def _wait_for_submission_confirm(
+    page,
+    *,
+    initial_url: str,
+    initial_prompt_len: int,
+    initial_user_count: int,
+    initial_assistant_count: int,
+    wait_seconds: float = 2.5,
+) -> bool:
+    deadline = time.time() + max(0.3, float(wait_seconds))
+    while time.time() < deadline:
+        if _is_prompt_submitted(
+            page,
+            initial_url=initial_url,
+            initial_prompt_len=initial_prompt_len,
+            initial_user_count=initial_user_count,
+            initial_assistant_count=initial_assistant_count,
+        ):
+            return True
+        time.sleep(0.25)
+    return _is_prompt_submitted(
+        page,
+        initial_url=initial_url,
+        initial_prompt_len=initial_prompt_len,
+        initial_user_count=initial_user_count,
+        initial_assistant_count=initial_assistant_count,
+    )
+
+
+def click_send_button(page, timeout_seconds: int = 90):
+    """Click the ChatGPT Send button and verify submission actually occurred."""
+    initial_url = str(getattr(page, "url", "") or "")
+    initial_prompt_len = _get_prompt_box_text_length(page)
+    initial_user_count = _user_message_count(page)
+    initial_assistant_count = assistant_message_count(page)
+
+    deadline = time.time() + max(10, int(timeout_seconds))
+    last_error = None
+    attempt_round = 0
+
+    while time.time() < deadline:
+        if dismiss_rate_limit_dialog(page):
+            raise RuntimeError("Rate limited while sending prompt")
+
+        if _is_prompt_submitted(
+            page,
+            initial_url=initial_url,
+            initial_prompt_len=initial_prompt_len,
+            initial_user_count=initial_user_count,
+            initial_assistant_count=initial_assistant_count,
+        ):
+            return
+
+        send_btn, matched_sel = _find_visible_send_button(page)
+        if send_btn is not None:
+            attempt_round += 1
+
+            # 1. Click chuẩn của Playwright (không force để đảm bảo actionability và event React)
+            try:
+                send_btn.click(timeout=5000)
+                if _wait_for_submission_confirm(
+                    page,
+                    initial_url=initial_url,
+                    initial_prompt_len=initial_prompt_len,
+                    initial_user_count=initial_user_count,
+                    initial_assistant_count=initial_assistant_count,
+                    wait_seconds=2.5,
+                ):
+                    return
+            except Exception as e:
+                last_error = e
+
+            # 2. Click theo tọa độ chuột thật lên tâm nút Send (tránh Radix tooltip/overlay chặn)
+            try:
+                if hasattr(page, "mouse"):
+                    box = send_btn.bounding_box()
+                    if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
+                        page.mouse.click(
+                            box["x"] + box["width"] / 2.0,
+                            box["y"] + box["height"] / 2.0,
+                        )
+                        if _wait_for_submission_confirm(
+                            page,
+                            initial_url=initial_url,
+                            initial_prompt_len=initial_prompt_len,
+                            initial_user_count=initial_user_count,
+                            initial_assistant_count=initial_assistant_count,
+                            wait_seconds=2.5,
+                        ):
+                            return
+            except Exception as e:
+                last_error = e
+
+            # 3. Kích hoạt form.requestSubmit(btn) / btn.click() trực tiếp trên DOM
+            try:
+                if hasattr(page, "evaluate"):
+                    page.evaluate(
+                        """(sel) => {
+                            const btn = document.querySelector(sel);
+                            if (!btn) return false;
+                            if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+                            const form = btn.closest('form');
+                            if (form && typeof form.requestSubmit === 'function') {
+                                try {
+                                    form.requestSubmit(btn);
+                                    return true;
+                                } catch (e) {}
+                            }
+                            btn.click();
+                            return true;
+                        }""",
+                        matched_sel,
+                    )
+                    if _wait_for_submission_confirm(
+                        page,
+                        initial_url=initial_url,
+                        initial_prompt_len=initial_prompt_len,
+                        initial_user_count=initial_user_count,
+                        initial_assistant_count=initial_assistant_count,
+                        wait_seconds=2.5,
+                    ):
+                        return
+            except Exception as e:
+                last_error = e
+
+            # 4. Fallback phím Enter trong ô prompt
+            try:
+                focus_prompt_box(page, timeout=3000)
+                page.keyboard.press("Enter")
+                if _wait_for_submission_confirm(
+                    page,
+                    initial_url=initial_url,
+                    initial_prompt_len=initial_prompt_len,
+                    initial_user_count=initial_user_count,
+                    initial_assistant_count=initial_assistant_count,
+                    wait_seconds=2.5,
+                ):
+                    return
+            except Exception as e:
+                last_error = e
+
+            if attempt_round == 1:
+                print(
+                    "      ⚠️ Đã bấm nút Send nhưng ChatGPT chưa gửi (có thể video vẫn đang xử lý); "
+                    "đang chờ và thử lại..."
+                )
+        time.sleep(1.5)
+
+    try:
+        debug_dir = os.path.join(APP_DIR, "data", "logs")
+        os.makedirs(debug_dir, exist_ok=True)
+        debug_path = os.path.join(debug_dir, f"chatgpt_send_failed_{int(time.time())}.png")
+        page.screenshot(path=debug_path)
+        print(f"         📸 Screenshot send failed: {debug_path}")
+    except Exception:
+        pass
+
+    if last_error:
+        raise RuntimeError(f"Không xác nhận được ChatGPT đã gửi prompt: {last_error}") from last_error
+    raise RuntimeError("Nút Send không gửi được prompt sau khi thử click/mouse/requestSubmit/Enter")
 
 
 def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> str:
@@ -765,9 +1081,13 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
                         const value = text(node);
                         return /remove.*(file|attachment)|attachment.*(file|video)|file.*(attached|uploaded)/.test(value);
                     });
-                    const uploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(
+                    const textUploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(
                         document.body.innerText.toLowerCase()
                     );
+                    const spinnerUploading = Boolean(document.querySelector(
+                        'form [role="progressbar"], form .animate-spin, [data-testid*="upload-progress"]'
+                    ));
+                    const uploading = textUploading || spinnerUploading;
                     return { named, attachment, uploading };
                 }""",
                 filename,
@@ -1074,7 +1394,7 @@ def wait_for_assistant_response(
 
         stop_visible = False
         try:
-            stop_btn = page.locator('[data-testid="stop-button"], button[aria-label="Stop"], button[aria-label="Dừng tạo"]').first
+            stop_btn = page.locator(STOP_BUTTON_SELECTOR).first
             stop_visible = stop_btn.count() > 0 and stop_btn.is_visible(timeout=1000)
         except Exception:
             stop_visible = False
