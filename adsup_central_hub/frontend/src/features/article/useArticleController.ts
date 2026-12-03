@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { articleApi } from '../../api/articleApi';
+import { channelsApi } from '../../api/channelsApi';
 import {
   DEFAULT_ARTICLE_CONFIG,
   normalizeContentProfile,
@@ -49,20 +50,26 @@ export function useArticleController() {
   };
 
   const fetchSources = () => {
-    articleApi
-      .getSources()
-      .then((data) => {
-        if (!data.error) {
+    Promise.all([
+      articleApi.getSources().catch(() => ({ error: true })),
+      channelsApi.getRegistered().catch(() => ({ items: [] })),
+    ])
+      .then(([data, regData]) => {
+        const registeredIds = (regData?.items || [])
+          .map((item: any) => String(item.channel_id || '').trim())
+          .filter(Boolean);
+        if (Array.isArray(data)) {
           setSources(data);
-          // Article Chrome có thể được login trước khi kênh có nguồn danh mục
-          // trong bảng article_sources. Luôn cho phép chọn profile Adsupnews.
           const channels = Array.from(
             new Set([
               'Adsupnews',
+              ...registeredIds,
               ...data.map((item: any) => item.id_tiktok).filter(Boolean),
             ]),
           );
           setUniqueChannels(channels as string[]);
+        } else if (registeredIds.length > 0) {
+          setUniqueChannels(Array.from(new Set(['Adsupnews', ...registeredIds])));
         }
       })
       .catch(console.error);

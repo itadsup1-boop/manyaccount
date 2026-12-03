@@ -22,7 +22,21 @@ import re
 import unicodedata
 from typing import Any
 
-from apps.creator_vnego.config import ALL_TARGET_CHANNELS, PROJECT_ROOT
+from apps.creator_vnego.config import (
+    ALL_TARGET_CHANNELS,
+    PROJECT_ROOT,
+    get_all_target_channels,
+    load_custom_routing_rules,
+)
+
+
+def get_effective_channel_rules() -> dict[str, dict[str, Any]]:
+    """Merge built-in channel rules with dynamically registered JSON routing rules."""
+    merged: dict[str, dict[str, Any]] = dict(CHANNEL_RULES)
+    custom = load_custom_routing_rules()
+    for ch_id, rule in custom.items():
+        merged[ch_id] = rule
+    return merged
 
 
 def _norm(text: str) -> str:
@@ -203,7 +217,7 @@ def _load_channel_profile_summaries(enabled_channels: list[str]) -> dict[str, st
             except Exception:
                 pass
         if not niche:
-            niche = CHANNEL_RULES.get(ch, {}).get("label", ch)
+            niche = get_effective_channel_rules().get(ch, {}).get("label", ch)
         summaries[ch] = niche
     return summaries
 
@@ -221,9 +235,10 @@ def _score_by_rules(
 
     scores: dict[str, float] = {ch: 0.0 for ch in enabled_channels}
     hits: dict[str, list[str]] = {ch: [] for ch in enabled_channels}
+    effective_rules = get_effective_channel_rules()
 
     for ch in enabled_channels:
-        rule = CHANNEL_RULES.get(ch)
+        rule = effective_rules.get(ch)
         if not rule:
             continue
         # Category hint
@@ -343,10 +358,11 @@ def route_vnego_video(
     enabled_channels: list[str] | None = None,
     use_ai: bool = True,
 ) -> dict[str, Any]:
-    """Analyze a VNE-GO video and decide which of the 6 channels should receive it."""
-    allowed = [c for c in (enabled_channels or ALL_TARGET_CHANNELS) if c in ALL_TARGET_CHANNELS]
+    """Analyze a VNE-GO video and decide which of the system channels should receive it."""
+    all_channels = get_all_target_channels()
+    allowed = [c for c in (enabled_channels or all_channels) if c in all_channels]
     if not allowed:
-        allowed = list(ALL_TARGET_CHANNELS)
+        allowed = list(all_channels)
 
     combined_norm = _norm(f"{title} {description} {transcript[:400]}")
     for skip_kw in SKIP_KEYWORDS:
@@ -406,7 +422,7 @@ def route_vnego_video(
         chosen = best_ch
         matched_terms = list(dict.fromkeys(hits.get(chosen, [])))[:4]
         term_str = ", ".join(matched_terms) if matched_terms else (category or "Thời sự")
-        reason = f"Khớp chủ đề {CHANNEL_RULES.get(chosen, {}).get('label', chosen)} ({term_str})."
+        reason = f"Khớp chủ đề {get_effective_channel_rules().get(chosen, {}).get('label', chosen)} ({term_str})."
         conf = min(0.96, round(0.65 + best_score * 0.05, 2))
 
     return {
@@ -463,7 +479,7 @@ def route_tiktok_video(
         category=hint,
         transcript=transcript,
         description="",
-        enabled_channels=enabled_channels or list(ALL_TARGET_CHANNELS),
+        enabled_channels=enabled_channels or get_all_target_channels(),
         use_ai=use_ai,
     )
     if decision.get("should_skip") and default_channel:

@@ -10,6 +10,7 @@ import ToolTikTok from './pages/ToolTikTok';
 import ToolAILearning from './pages/ToolAILearning';
 import ToolWorkflowMap from './pages/ToolWorkflowMap';
 import ToolStats from './pages/ToolStats';
+import ToolChannelRegister from './pages/ToolChannelRegister';
 import LoginPage from './pages/LoginPage';
 import UserRolesPage from './pages/UserRolesPage';
 
@@ -40,6 +41,7 @@ function AppContent() {
         <main className="main-content" id="main-content" tabIndex={-1}>
           <Routes>
             <Route path="/" element={<Navigate to="/article" replace />} />
+            <Route path="/channels" element={<ToolChannelRegister />} />
             <Route path="/article" element={<ToolArticle />} />
             <Route path="/affiliate" element={<ToolAffiliate />} />
             <Route path="/facebook" element={<ToolFacebook />} />

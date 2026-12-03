@@ -23,6 +23,8 @@ import {
   PlayCircle,
   Zap,
   BarChart3,
+  UserPlus,
+  ListChecks,
 } from 'lucide-react';
 
 interface MenuSubItem {
@@ -49,6 +51,17 @@ const TOOL_GROUPS: ToolGroup[] = [
     color: '#0f766e',
     subItems: [
       { tabId: 'live', label: 'Realtime Hôm Nay & Tổng', icon: BarChart3 },
+    ],
+  },
+  {
+    id: 'channels',
+    basePath: '/channels',
+    title: 'Đăng Ký Kênh Mới',
+    icon: UserPlus,
+    color: '#0284c7',
+    subItems: [
+      { tabId: 'register', label: 'Khởi Tạo Đa Nguồn', icon: UserPlus },
+      { tabId: 'list', label: 'Danh Sách Kênh', icon: ListChecks },
     ],
   },
   {

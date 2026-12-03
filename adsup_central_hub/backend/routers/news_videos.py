@@ -59,8 +59,8 @@ def _launch_vnego_worker(loop_mode: bool = False):
 def get_vnego_config():
     from apps.creator_vnego.config import (
         ALL_NEWS_SOURCES,
-        ALL_TARGET_CHANNELS,
         ALL_VNEGO_CATEGORIES,
+        get_all_target_channels,
         load_vnego_config,
     )
 
@@ -68,7 +68,7 @@ def get_vnego_config():
         "config": load_vnego_config(),
         "all_sources": ALL_NEWS_SOURCES,
         "all_categories": ALL_VNEGO_CATEGORIES,
-        "all_channels": ALL_TARGET_CHANNELS,
+        "all_channels": get_all_target_channels(),
     }
 
 

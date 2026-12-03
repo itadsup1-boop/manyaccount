@@ -4,6 +4,7 @@ from adsup_central_hub.backend.routers import (
     affiliate,
     article,
     auth,
+    channels,
     dashboard,
     facebook,
     learning,
@@ -14,6 +15,7 @@ from adsup_central_hub.backend.routers import (
 
 ALL_ROUTERS = (
     dashboard.router,
+    channels.router,
     article.router,
     facebook.router,
     tiktok.router,
@@ -29,6 +31,7 @@ __all__ = [
     "affiliate",
     "article",
     "auth",
+    "channels",
     "dashboard",
     "facebook",
     "learning",

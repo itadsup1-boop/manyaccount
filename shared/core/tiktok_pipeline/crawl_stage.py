@@ -189,6 +189,11 @@ def download_dedup_and_transcribe(
     }
 
 
+TIKTOK_AUTO_REROUTE_ENABLED = (
+    os.getenv("TIKTOK_AUTO_REROUTE_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+)
+
+
 def route_candidate_channel(
     ctx,
     *,
@@ -202,13 +207,28 @@ def route_candidate_channel(
     tts_voice_id: str,
     rerouted_account_cache: dict,
 ) -> dict[str, Any]:
-    """Auto-route a TikTok video to the best-fitting target channel."""
+    """Keep the configured TikTok channel by default (auto-reroute disabled)."""
     target_tid = clean_tid
     target_content_profile = resolved_content_profile
     target_operator_profiles = operator_profiles
     target_render_settings = render_settings
     target_voice_id = tts_voice_id
     rerouted_bundle = None
+
+    if not TIKTOK_AUTO_REROUTE_ENABLED:
+        ctx.logger.info(
+            f"   🎯 Giữ nguyên kênh nguồn TikTok: {clean_tid} (đã tắt tự động chuyển kênh)."
+        )
+        return {
+            "status": "ok",
+            "target_tid": target_tid,
+            "target_content_profile": target_content_profile,
+            "target_operator_profiles": target_operator_profiles,
+            "target_render_settings": target_render_settings,
+            "target_voice_id": target_voice_id,
+            "rerouted_bundle": rerouted_bundle,
+            "target_sheet_name": "facebook" if target_tid == "Adsupnews" else "tổng",
+        }
 
     try:
         from apps.creator_vnego.channel_router import route_tiktok_video

@@ -1021,7 +1021,7 @@ def create_video_from_source_video(
                 out2,
                 content_settings_goc,
                 cfg["text_content_settings"],
-                persistent_title,
+                None,
                 None,
                 None,
                 {},
@@ -1062,13 +1062,14 @@ def create_video_from_source_video(
                     "transition": segment.transition,
                 })
                 out2 = f"seg_body_{beat_index}_{unique_session_id}.mkv"
+                body_title_text = persistent_title if local_c_frame_name else None
                 if render_segment_to_file(
                     p_vid_name,
                     p_aud_main_name,
                     out2,
                     beat_settings,
                     cfg["text_content_settings"],
-                    persistent_title,
+                    body_title_text,
                     local_c_frame_name,
                     local_c_logo_name,
                     content_logo_settings,

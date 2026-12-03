@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { facebookApi } from '../../api/facebookApi';
+import { channelsApi } from '../../api/channelsApi';
 import {
   DEFAULT_FACEBOOK_CONTENT_PROFILE,
   FACEBOOK_DEFAULT_CHANNEL_ID,
@@ -205,15 +206,18 @@ export function useFacebookController() {
     fetchVoiceConfig();
     fetchFacebookAuth();
 
-    facebookApi
-      .getArticleSources()
-      .then((data) => {
-        if (Array.isArray(data)) {
-          const chs = Array.from(
-            new Set(data.map((item: any) => String(item.id_tiktok || '').trim()).filter(Boolean)),
-          ) as string[];
-          setArticleChannels(chs);
-        }
+    Promise.all([
+      facebookApi.getArticleSources().catch(() => []),
+      channelsApi.getRegistered().catch(() => ({ items: [] })),
+    ])
+      .then(([data, regData]) => {
+        const fromArticle = Array.isArray(data)
+          ? data.map((item: any) => String(item.id_tiktok || '').trim()).filter(Boolean)
+          : [];
+        const fromRegistered = (regData?.items || [])
+          .map((item: any) => String(item.channel_id || '').trim())
+          .filter(Boolean);
+        setArticleChannels(Array.from(new Set([...fromRegistered, ...fromArticle])) as string[]);
       })
       .catch(() => {});
 

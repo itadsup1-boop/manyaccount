@@ -41,6 +41,66 @@ ALL_TARGET_CHANNELS: list[str] = [
     "taichinh24444h",
     "tintucthammy24h",
 ]
+ROUTING_RULES_PATH = os.path.join(PROJECT_ROOT, "config", "channel_routing_rules.json")
+
+
+def load_custom_routing_rules() -> dict[str, dict[str, Any]]:
+    """Load dynamically registered channel routing rules from JSON config."""
+    if not os.path.exists(ROUTING_RULES_PATH):
+        return {}
+    try:
+        with open(ROUTING_RULES_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return {}
+        cleaned: dict[str, dict[str, Any]] = {}
+        for ch_id, rule in data.items():
+            key = str(ch_id or "").strip()
+            if not key or not isinstance(rule, dict):
+                continue
+            cleaned[key] = {
+                "label": str(rule.get("label") or key).strip(),
+                "categories": tuple(
+                    str(x).strip().lower() for x in (rule.get("categories") or []) if str(x).strip()
+                ),
+                "strong_keywords": tuple(
+                    str(x).strip().lower() for x in (rule.get("strong_keywords") or []) if str(x).strip()
+                ),
+                "medium_keywords": tuple(
+                    str(x).strip().lower() for x in (rule.get("medium_keywords") or []) if str(x).strip()
+                ),
+            }
+        return cleaned
+    except Exception:
+        return {}
+
+
+def get_all_target_channels() -> list[str]:
+    """Return built-in channels plus any dynamically registered channels."""
+    ordered: list[str] = list(ALL_TARGET_CHANNELS)
+    seen = set(ordered)
+
+    for ch_id in load_custom_routing_rules().keys():
+        if ch_id not in seen:
+            ordered.append(ch_id)
+            seen.add(ch_id)
+
+    channels_root = os.path.join(PROJECT_ROOT, "assets", "channels")
+    if os.path.isdir(channels_root):
+        try:
+            for entry in sorted(os.listdir(channels_root)):
+                full_dir = os.path.join(channels_root, entry)
+                if (
+                    os.path.isdir(full_dir)
+                    and entry not in seen
+                    and not entry.startswith(".")
+                    and os.path.isfile(os.path.join(full_dir, "config.json"))
+                ):
+                    ordered.append(entry)
+                    seen.add(entry)
+        except Exception:
+            pass
+    return ordered
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled_sources": [s["id"] for s in ALL_NEWS_SOURCES],
@@ -89,8 +149,9 @@ def load_vnego_config() -> dict[str, Any]:
     valid_slugs = {c["slug"] for c in ALL_VNEGO_CATEGORIES}
     cats = [c for c in (cfg.get("enabled_categories") or []) if c in valid_slugs]
     cfg["enabled_categories"] = cats or [c["slug"] for c in ALL_VNEGO_CATEGORIES]
-    chs = [c for c in (cfg.get("enabled_channels") or []) if c in ALL_TARGET_CHANNELS]
-    cfg["enabled_channels"] = chs or list(ALL_TARGET_CHANNELS)
+    all_channels = get_all_target_channels()
+    chs = [c for c in (cfg.get("enabled_channels") or []) if c in all_channels]
+    cfg["enabled_channels"] = chs or list(all_channels)
     cfg["min_duration_sec"] = max(5, min(120, int(cfg.get("min_duration_sec", 12) or 12)))
     cfg["max_duration_sec"] = max(30, min(900, int(cfg.get("max_duration_sec", 240) or 240)))
     cfg["max_scrolls_per_feed"] = max(2, min(40, int(cfg.get("max_scrolls_per_feed", 8) or 8)))
