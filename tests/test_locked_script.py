@@ -16,7 +16,7 @@ from shared.core.locked_script import (
     profile_target_duration,
     validate_locked_script,
 )
-from adsup_central_hub.backend import production_jobs
+from adsup_central_hub.backend.services import production_jobs
 
 
 def _beat(number: int, duration: float = 6.5, **overrides) -> dict:

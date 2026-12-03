@@ -57,6 +57,17 @@ for _router in ALL_ROUTERS:
 @app.on_event("startup")
 def _start_daily_self_learning_scheduler():
     learning.start_daily_self_learning_scheduler()
+    try:
+        import threading
+        from shared.database.maintenance import run_storage_maintenance
+
+        threading.Thread(
+            target=run_storage_maintenance,
+            daemon=True,
+            name="adsup-storage-maintenance",
+        ).start()
+    except Exception:
+        pass
 
 
 # Mount frontend/dist as static files for production (must be registered AFTER all API routes)

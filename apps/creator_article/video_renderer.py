@@ -20,7 +20,7 @@ import os
 import subprocess
 from typing import Any, Mapping
 
-from adsup_central_hub.backend.production_jobs import (
+from adsup_central_hub.backend.services.production_jobs import (
     JOBS_DIR,
     load_job_artifact,
 )

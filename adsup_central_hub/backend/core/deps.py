@@ -22,8 +22,8 @@ from shared.core.prompt_builder import (  # noqa: E402
 )
 from shared.core.quality_log import DEFAULT_QUALITY_LOG_PATH  # noqa: E402
 from shared.services.performance_store import DEFAULT_PERFORMANCE_DB  # noqa: E402
-from adsup_central_hub.backend.facebook_auth import FacebookAuthManager  # noqa: E402
-from adsup_central_hub.backend.facebook_group_review import (  # noqa: E402
+from adsup_central_hub.backend.services.facebook_auth import FacebookAuthManager  # noqa: E402
+from adsup_central_hub.backend.services.facebook_group_review import (  # noqa: E402
     FacebookGroupReviewService,
 )
 

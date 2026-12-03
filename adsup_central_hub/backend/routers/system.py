@@ -79,3 +79,17 @@ async def update_system_prompt(prompt_type: str, request: Request):
         return {"status": "success"}
     except Exception as e:
         return {"error": str(e)}
+
+
+@router.get("/api/system/storage/health")
+def get_system_storage_health():
+    from shared.database.maintenance import get_storage_health
+
+    return get_storage_health()
+
+
+@router.post("/api/system/storage/maintain")
+def run_system_storage_maintenance(force_rotate: bool = False):
+    from shared.database.maintenance import run_storage_maintenance
+
+    return {"status": "success", **run_storage_maintenance(force_rotate=force_rotate)}

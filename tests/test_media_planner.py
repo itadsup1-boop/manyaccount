@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from adsup_central_hub.backend import production_jobs
+from adsup_central_hub.backend.services import production_jobs
 from apps.creator_article.media_planner import (
     classify_visual_query,
     plan_media_for_job,

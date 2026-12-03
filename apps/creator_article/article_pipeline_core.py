@@ -324,7 +324,7 @@ def _save_production_job_snapshot(
     Trả về ``(job_id, report)`` hoặc ``(None, None)`` nếu có lỗi lưu job.
     """
     try:
-        from adsup_central_hub.backend.production_jobs import save_job
+        from adsup_central_hub.backend.services.production_jobs import save_job
         from shared.core.locked_script import build_storyboard, validate_locked_script
 
         channel = str(id_tiktok or "").replace("@", "").strip()
@@ -1041,7 +1041,7 @@ class ArticlePipelineCore:
                 print(
                     f"   [KÊNH {id_tiktok}] 🎬 Sử dụng luồng dựng video mới (media_planner -> video_renderer -> final_video) cho job {prod_job_id}..."
                 )
-                from adsup_central_hub.backend.production_jobs import set_job_status
+                from adsup_central_hub.backend.services.production_jobs import set_job_status
                 from apps.creator_article.final_video import render_final_video
                 from apps.creator_article.media_planner import plan_media_for_job
 

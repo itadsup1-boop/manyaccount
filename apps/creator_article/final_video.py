@@ -22,7 +22,7 @@ import os
 import subprocess
 from typing import Any, Callable, Mapping
 
-from adsup_central_hub.backend.production_jobs import (
+from adsup_central_hub.backend.services.production_jobs import (
     JOBS_DIR,
     load_job_artifact,
 )
@@ -363,7 +363,7 @@ def render_final_video(
 ) -> dict[str, Any]:
     """Dựng video hoàn chỉnh cho job. Ném ValueError/ValueError-like để API map."""
 
-    from adsup_central_hub.backend.production_jobs import load_job
+    from adsup_central_hub.backend.services.production_jobs import load_job
 
     directory = os.path.join(jobs_dir or JOBS_DIR, str(job_id or ""))
     storyboard = load_job_artifact(job_id, "storyboard", jobs_dir=jobs_dir)

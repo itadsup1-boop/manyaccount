@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from adsup_central_hub.backend import production_jobs
+from adsup_central_hub.backend.services import production_jobs
 from apps.creator_article.video_renderer import (
     build_data_graphic_card,
     build_fact_card,
@@ -296,7 +296,7 @@ class TestJobFilePath(unittest.TestCase):
 
     def test_existing_file(self):
         job_id, _ = production_jobs.save_job({"x": 1}, channel_id="t", jobs_dir=self.tmp)
-        from adsup_central_hub.backend.production_jobs import _atomic_write_json
+        from adsup_central_hub.backend.services.production_jobs import _atomic_write_json
         _atomic_write_json(os.path.join(self.tmp, job_id, "preview.mp4.txt"), {"a": 1})
         path = production_jobs.job_file_path(job_id, "preview.mp4.txt", jobs_dir=self.tmp)
         self.assertTrue(path and os.path.isfile(path))
@@ -333,7 +333,7 @@ class TestRenderReal(unittest.TestCase):
             )
             job_dir = os.path.join(jobs, job_id)
             os.makedirs(os.path.join(job_dir, "assets"))
-            from adsup_central_hub.backend.production_jobs import _atomic_write_json
+            from adsup_central_hub.backend.services.production_jobs import _atomic_write_json
             _atomic_write_json(os.path.join(job_dir, "media_plan.json"), media_plan)
             _atomic_write_json(os.path.join(job_dir, "assets_manifest.json"), manifest)
             subprocess.run(

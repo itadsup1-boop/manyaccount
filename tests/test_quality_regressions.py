@@ -217,7 +217,10 @@ class EvidenceRegressionTests(unittest.TestCase):
         article_pipeline = (root / "apps/creator_article/article_pipeline_core.py").read_text(encoding="utf-8")
         facebook_pipeline = (root / "apps/creator_facebook/fb_pipeline.py").read_text(encoding="utf-8")
         worker = (root / "shared/core/worker.py").read_text(encoding="utf-8")
-        hub_backend = (root / "adsup_central_hub/backend/main.py").read_text(encoding="utf-8")
+        hub_backend_files = [root / "adsup_central_hub/backend/main.py"] + sorted(
+            (root / "adsup_central_hub/backend/routers").glob("*.py")
+        )
+        hub_backend = "\n".join(p.read_text(encoding="utf-8") for p in hub_backend_files)
         workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("guard_visual_grounding", article_pipeline)
         self.assertIn("guard_image_assets", article_pipeline)

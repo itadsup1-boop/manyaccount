@@ -1,0 +1,327 @@
+import { useEffect, useRef, useState } from 'react';
+import { articleApi } from '../../api/articleApi';
+import {
+  DEFAULT_ARTICLE_CONFIG,
+  normalizeContentProfile,
+  type ArticleConfig,
+  type ArticleLibrary,
+  type ArticleTabId,
+} from './types';
+
+export function useArticleController() {
+  const [activeTab, setActiveTab] = useState<ArticleTabId>('pipeline');
+  const [isRunning, setIsRunning] = useState(false);
+  const [logs, setLogs] = useState<string[]>(['[Hệ thống] Sẵn sàng khởi động Tool Tin Tức...']);
+  const terminalRef = useRef<HTMLDivElement>(null);
+
+  const [promptContent, setPromptContent] = useState('');
+  const [processedLinks, setProcessedLinks] = useState<any[]>([]);
+  const [processedCount, setProcessedCount] = useState(0);
+  const [processedSearch, setProcessedSearch] = useState('');
+  const [processedLoading, setProcessedLoading] = useState(false);
+  const [processedDuplicates, setProcessedDuplicates] = useState<any[]>([]);
+
+  const [sources, setSources] = useState<any[]>([]);
+  const [uniqueChannels, setUniqueChannels] = useState<string[]>([]);
+  const [newSource, setNewSource] = useState({ id_tiktok: '-- Chọn kênh --', category_url: '' });
+
+  const [selectedChannel, setSelectedChannel] = useState('-- Chọn kênh --');
+  const [config, setConfig] = useState<ArticleConfig>(DEFAULT_ARTICLE_CONFIG);
+  const [library, setLibrary] = useState<ArticleLibrary>({ frames: [], logos: [] });
+  const [aiProvider, setAiProvider] = useState<string>('chatgpt');
+
+  useEffect(() => {
+    articleApi
+      .getAiProvider()
+      .then((data) => {
+        if (data.provider) setAiProvider(data.provider);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSetAiProvider = (provider: string) => {
+    setAiProvider(provider);
+    articleApi.setAiProvider(provider).catch(() => {});
+  };
+
+  const handleOpenGeminiChrome = () => {
+    articleApi.openGeminiChrome().catch(() => {});
+  };
+
+  const fetchSources = () => {
+    articleApi
+      .getSources()
+      .then((data) => {
+        if (!data.error) {
+          setSources(data);
+          // Article Chrome có thể được login trước khi kênh có nguồn danh mục
+          // trong bảng article_sources. Luôn cho phép chọn profile Adsupnews.
+          const channels = Array.from(
+            new Set([
+              'Adsupnews',
+              ...data.map((item: any) => item.id_tiktok).filter(Boolean),
+            ]),
+          );
+          setUniqueChannels(channels as string[]);
+        }
+      })
+      .catch(console.error);
+
+    articleApi
+      .getLibrary()
+      .then((data) => {
+        if (!data.error) setLibrary({ frames: data.frames || [], logos: data.logos || [] });
+      })
+      .catch(console.error);
+  };
+
+  useEffect(() => {
+    fetchSources();
+  }, []);
+
+  const handleChannelChange = (channel: string) => {
+    setSelectedChannel(channel);
+    if (channel !== '-- Chọn kênh --') {
+      articleApi
+        .getConfig(channel)
+        .then((data) => {
+          setConfig((prev) => ({
+            ...prev,
+            ...data,
+            content_profile: normalizeContentProfile(data.content_profile),
+          }));
+        })
+        .catch(console.error);
+    }
+  };
+
+  const handleConfigUpdate = (updates: Record<string, any>) => {
+    setConfig((prev) => ({ ...prev, ...updates }));
+  };
+
+  const handleProfileUpdate = (key: string, value: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      content_profile: {
+        ...normalizeContentProfile(prev.content_profile),
+        [key]: value,
+      },
+    }));
+  };
+
+  const handleSaveConfig = async () => {
+    if (selectedChannel === '-- Chọn kênh --') return;
+    try {
+      const { ok, status, data: result } = await articleApi.saveConfig(selectedChannel, config);
+      if (!ok || result.status !== 'success') {
+        throw new Error(result.detail || result.error || `HTTP ${status}`);
+      }
+      alert(`✅ Đã lưu cấu hình kênh ${selectedChannel} thành công!`);
+    } catch (err: any) {
+      alert(`❌ Lưu cấu hình thất bại: ${err?.message || 'Lỗi kết nối server'}`);
+    }
+  };
+
+  const handleOpenChrome = (channel: string) => {
+    if (!channel || channel === '-- Chọn kênh để đăng nhập ChatGPT --') return;
+    articleApi
+      .openChrome(channel)
+      .then(({ ok, status, data }) => {
+        if (!ok || data.status === 'error') {
+          throw new Error(data.error || `Không mở được Chrome (HTTP ${status})`);
+        }
+        alert(`✅ Đã gửi lệnh mở Chrome Article cho kênh ${channel}.`);
+      })
+      .catch((error: any) => {
+        alert(`❌ ${error.message}`);
+      });
+  };
+
+  const handleImportArticleCookies = (channel: string, rawCookies: string) => {
+    if (!channel || channel === '-- Chọn kênh để đăng nhập ChatGPT --') {
+      alert('⚠️ Vui lòng chọn kênh ở ô phía trên trước khi nạp Cookie!');
+      return;
+    }
+    const clean = rawCookies.trim();
+    if (!clean) {
+      alert('⚠️ Vui lòng dán nội dung Cookie (JSON từ Cookie-Editor / J2Team hoặc chuỗi cookie) vào ô!');
+      return;
+    }
+    articleApi
+      .importCookies(channel, clean)
+      .then(({ ok, status, data }) => {
+        if (!ok || data.status === 'error') {
+          throw new Error(data.error || `Không nạp được Cookie (HTTP ${status})`);
+        }
+        alert(`✅ Đã nạp thành công ${data.added}/${data.total} cookie vào profile ChatGPT của kênh ${channel}!`);
+      })
+      .catch((error: any) => {
+        alert(`❌ ${error.message}`);
+      });
+  };
+
+  const fetchArticleLogs = () => {
+    articleApi
+      .getLogs()
+      .then((data) => {
+        if (data.logs) setLogs(data.logs);
+        if (data.is_running !== undefined) setIsRunning(data.is_running);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    fetchArticleLogs();
+  }, []);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const interval = setInterval(fetchArticleLogs, 1000);
+    return () => clearInterval(interval);
+  }, [isRunning]);
+
+  useEffect(() => {
+    if (terminalRef.current) {
+      terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
+    }
+  }, [logs]);
+
+  const handleStart = () => {
+    setIsRunning(true);
+    articleApi.start().catch(() => {});
+  };
+
+  const handleStop = () => {
+    setIsRunning(false);
+    articleApi.stop().catch(() => {});
+  };
+
+  const handleStartOnce = () => {
+    setIsRunning(true);
+    articleApi.startOnce().catch(() => {});
+  };
+
+  const handleAddSource = () => {
+    if (newSource.id_tiktok === '-- Chọn kênh --' || !newSource.category_url) return;
+    articleApi
+      .addSource({
+        id_tiktok: newSource.id_tiktok,
+        category_url: newSource.category_url,
+        video_limit: 3,
+        video_style: 'Chữ chạy Full màn hình',
+        is_active: true,
+      })
+      .then(() => {
+        setNewSource({ id_tiktok: '-- Chọn kênh --', category_url: '' });
+        fetchSources();
+      })
+      .catch(console.error);
+  };
+
+  const handleDeleteSource = (id: number) => {
+    articleApi.deleteSource(id).then(() => fetchSources()).catch(console.error);
+  };
+
+  const handleToggleSourceActive = (id: number, currentStatus: boolean) => {
+    articleApi
+      .updateSource(id, { is_active: !currentStatus })
+      .then(() => fetchSources())
+      .catch(console.error);
+  };
+
+  const handleToggleSourceHideChrome = (id: number, currentStatus: boolean) => {
+    articleApi
+      .updateSource(id, { hide_chrome: !currentStatus })
+      .then(() => fetchSources())
+      .catch(console.error);
+  };
+
+  const fetchProcessedLinks = (query = processedSearch) => {
+    setProcessedLoading(true);
+    articleApi
+      .getProcessedLinks(query, 300)
+      .then((data) => {
+        if (data.error) {
+          console.error(data.error);
+          setProcessedLinks([]);
+          setProcessedCount(0);
+          setProcessedDuplicates([]);
+          return;
+        }
+        setProcessedLinks(data.items || []);
+        setProcessedCount(data.count || 0);
+        setProcessedDuplicates(data.duplicates || []);
+      })
+      .catch(console.error)
+      .finally(() => setProcessedLoading(false));
+  };
+
+  useEffect(() => {
+    if (activeTab === 'history') {
+      fetchProcessedLinks();
+    }
+    if (activeTab === 'prompt') {
+      articleApi
+        .getPrompt()
+        .then((data) => {
+          if (data.content !== undefined) setPromptContent(data.content);
+        })
+        .catch(console.error);
+    }
+  }, [activeTab]);
+
+  const handleSavePrompt = () => {
+    articleApi
+      .savePrompt(promptContent)
+      .then((data) => {
+        if (data.status === 'success') alert('✅ Đã lưu Prompt thành công!');
+        else alert('Lỗi: ' + data.error);
+      })
+      .catch((err) => alert('Lỗi: ' + err));
+  };
+
+  const contentProfile = normalizeContentProfile(config.content_profile);
+
+  return {
+    activeTab,
+    setActiveTab,
+    isRunning,
+    logs,
+    terminalRef,
+    promptContent,
+    setPromptContent,
+    processedLinks,
+    processedCount,
+    processedSearch,
+    setProcessedSearch,
+    processedLoading,
+    processedDuplicates,
+    sources,
+    uniqueChannels,
+    newSource,
+    setNewSource,
+    selectedChannel,
+    config,
+    contentProfile,
+    library,
+    aiProvider,
+    handleSetAiProvider,
+    handleOpenGeminiChrome,
+    fetchSources,
+    handleChannelChange,
+    handleConfigUpdate,
+    handleProfileUpdate,
+    handleSaveConfig,
+    handleOpenChrome,
+    handleImportArticleCookies,
+    handleStart,
+    handleStop,
+    handleStartOnce,
+    handleAddSource,
+    handleDeleteSource,
+    handleToggleSourceActive,
+    handleToggleSourceHideChrome,
+    fetchProcessedLinks,
+    handleSavePrompt,
+  };
+}

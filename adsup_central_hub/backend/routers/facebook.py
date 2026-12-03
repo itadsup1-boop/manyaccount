@@ -23,11 +23,11 @@ from adsup_central_hub.backend.core.deps import (
     supabase_client,
 )
 from adsup_central_hub.backend.core.process_manager import register_process
-from adsup_central_hub.backend.facebook_group_sources import (
+from adsup_central_hub.backend.services.facebook_group_sources import (
     normalize_group_api_source,
     prepare_group_api_source_payload,
 )
-from adsup_central_hub.backend.facebook_sources import (
+from adsup_central_hub.backend.services.facebook_sources import (
     normalize_api_source,
     prepare_api_source_payload,
 )

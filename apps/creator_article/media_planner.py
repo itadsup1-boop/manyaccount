@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from adsup_central_hub.backend.production_jobs import (
+from adsup_central_hub.backend.services.production_jobs import (
     JOB_ID_RE,
     JOBS_DIR,
     _atomic_write_json,

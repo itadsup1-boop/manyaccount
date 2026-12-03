@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from adsup_central_hub.backend import production_jobs
+from adsup_central_hub.backend.services import production_jobs
 from adsup_central_hub.backend.core.deps import (
     ARTICLE_PROCESSED_LINKS_CONFIG_KEY,
     DEFAULT_CONTENT_PROFILE,
