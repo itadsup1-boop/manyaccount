@@ -214,9 +214,18 @@ class EvidenceRegressionTests(unittest.TestCase):
 
     def test_pipeline_wiring_and_ci_contract_remain_present(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        article_pipeline = (root / "apps/creator_article/article_pipeline_core.py").read_text(encoding="utf-8")
-        facebook_pipeline = (root / "apps/creator_facebook/fb_pipeline.py").read_text(encoding="utf-8")
-        worker = (root / "shared/core/worker.py").read_text(encoding="utf-8")
+        article_files = [root / "apps/creator_article/article_pipeline_core.py"] + sorted(
+            (root / "apps/creator_article/pipeline").glob("*.py")
+        )
+        article_pipeline = "\n".join(p.read_text(encoding="utf-8") for p in article_files)
+        facebook_files = [root / "apps/creator_facebook/fb_pipeline.py"] + sorted(
+            (root / "apps/creator_facebook/facebook_pipeline").glob("*.py")
+        )
+        facebook_pipeline = "\n".join(p.read_text(encoding="utf-8") for p in facebook_files)
+        worker_files = [root / "shared/core/worker.py"] + sorted(
+            (root / "shared/core/tiktok_pipeline").glob("*.py")
+        )
+        worker = "\n".join(p.read_text(encoding="utf-8") for p in worker_files)
         hub_backend_files = [root / "adsup_central_hub/backend/main.py"] + sorted(
             (root / "adsup_central_hub/backend/routers").glob("*.py")
         )
@@ -232,9 +241,9 @@ class EvidenceRegressionTests(unittest.TestCase):
             "FACEBOOK_KARAOKE_SUBTITLES_ENABLED = False",
             facebook_pipeline,
         )
-        self.assertIn(
-            "FACEBOOK_KARAOKE_SUBTITLES_ENABLED\n            and script_voice_path",
+        self.assertRegex(
             facebook_pipeline,
+            r"FACEBOOK_KARAOKE_SUBTITLES_ENABLED\s+and\s+script_voice_path",
         )
         self.assertIn("script_text=", worker)
         self.assertIn("python_exe = sys.executable", hub_backend)

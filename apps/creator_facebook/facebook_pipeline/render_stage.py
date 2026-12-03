@@ -1,0 +1,385 @@
+"""Stage 3-4 (Voice + Render + QA): TTS synthesis, mode dispatch, and VideoQA gate."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from apps.creator_facebook.facebook_pipeline.config import (
+    FRAME_PATH,
+    PROJECT_ROOT,
+    append_fb_quality_log,
+    download_asset_safe,
+    get_media_duration,
+    resolve_text_settings,
+    resolve_tone_voice_id,
+)
+from apps.creator_facebook.facebook_pipeline.hook_mode import filter_qa_blocking_errors
+from shared.core.channel_editorial import TARGET_VOICE_SPEED, get_channel_voice_speed
+from shared.core.pipeline_state import PipelineStageError
+from shared.core.video_qa import run_video_qa
+from shared.modules.subtitle_renderer import generate_text_ass
+from shared.modules.video_remix import conform_video_passthrough, create_video_title_script_mode
+from shared.services.tts_api import create_voice_full_pipeline, probe_audio_duration
+
+
+def synthesize_fb_voices(
+    *,
+    lifecycle,
+    ai_result: dict,
+    hook: str,
+    script_voice: str,
+    target_tiktok_id: str,
+    work_dir: str,
+    job_id: str,
+    pass_through: bool,
+    have_frame: bool,
+    title_script: bool,
+    intro_frame_clean_ai: bool,
+    hook_then_original: bool,
+    title_only: bool,
+) -> tuple[str | None, str | None, str]:
+    """Synthesize Hook & Script voices and advance lifecycle to ``voiced``."""
+    tone = ai_result.get("tone", "Trung tính").strip()
+    music_mood = ai_result.get("music_mood")
+    music_energy = ai_result.get("music_energy", 2)
+    is_sensitive = ai_result.get("is_sensitive", False)
+    print(
+        f"      📋 have_frame={have_frame} | tone={tone} | "
+        f"music_mood={music_mood or 'auto'} | energy={music_energy}"
+    )
+
+    _ = get_channel_voice_speed(
+        target_tiktok_id,
+        story_type=ai_result.get("story_type", ""),
+        tone=ai_result.get("tone", ""),
+        is_sensitive=bool(is_sensitive),
+    )
+    channel_voice_speed = TARGET_VOICE_SPEED
+    selected_voice_id = resolve_tone_voice_id(target_tiktok_id, tone)
+    print(f"      🎵 Chọn Voice ID: {selected_voice_id} | Speed: {channel_voice_speed}")
+    print(
+        f"      📝 Hook voice: {len(hook.split())} từ, {len(hook)} ký tự | "
+        f"Script voice: {len(script_voice.split())} từ, {len(script_voice)} ký tự | "
+        f"Nội dung hook: {hook[:180]}"
+    )
+
+    print(f'      🗣️ [3/6] Tạo voice hook: "{hook[:50]}..."')
+    hook_voice_path = None
+    script_voice_path = None
+
+    if hook and not pass_through:
+        try:
+            hook_voice_path = create_voice_full_pipeline(
+                text=hook,
+                save_dir=work_dir,
+                filename=f"hook_{job_id}.wav",
+                profile_id=selected_voice_id,
+                speed=channel_voice_speed,
+            )
+            if hook_voice_path and os.path.exists(hook_voice_path):
+                print(
+                    f"      ✅ Hook voice OK: {os.path.getsize(hook_voice_path) / 1024:.0f}KB, "
+                    f"{probe_audio_duration(hook_voice_path):.2f}s"
+                )
+            else:
+                hook_voice_path = None
+        except Exception as exc:
+            print(f"      ⚠️ Hook voice lỗi: {exc}")
+
+    if not pass_through and (have_frame or title_script or intro_frame_clean_ai) and script_voice:
+        print(f'      🗣️ Tạo voice script (cột C): "{script_voice[:50]}..."')
+        try:
+            script_voice_path = create_voice_full_pipeline(
+                text=script_voice,
+                save_dir=work_dir,
+                filename=f"script_{job_id}.wav",
+                profile_id=selected_voice_id,
+                speed=channel_voice_speed,
+            )
+            if script_voice_path and os.path.exists(script_voice_path):
+                print(
+                    f"      ✅ Script voice OK: {os.path.getsize(script_voice_path) / 1024:.0f}KB, "
+                    f"{probe_audio_duration(script_voice_path):.2f}s"
+                )
+            else:
+                script_voice_path = None
+        except Exception as exc:
+            print(f"      ⚠️ Script voice lỗi: {exc}")
+
+    if hook and not hook_voice_path and not pass_through:
+        raise PipelineStageError(
+            "voiced", "TTS_FAILED", "Không tạo được hook voice; dừng trước khi dựng intro bị mất tiếng."
+        )
+    if (have_frame or title_script or intro_frame_clean_ai) and script_voice and not script_voice_path:
+        raise PipelineStageError("voiced", "TTS_FAILED", "Không tạo được script voice cho video.")
+    if (have_frame or title_script or intro_frame_clean_ai) and not hook_voice_path and not script_voice_path:
+        raise PipelineStageError("voiced", "TTS_FAILED", "Chế độ voice AI nhưng không tạo được voice.")
+    if (hook_then_original or title_only) and not hook_voice_path:
+        raise PipelineStageError(
+            "voiced", "TTS_FAILED", "Chế độ intro voice tiêu đề bắt buộc phải tạo được voice hook."
+        )
+    lifecycle.advance("voiced")
+    return hook_voice_path, script_voice_path, tone
+
+
+def dispatch_fb_render_and_qa(
+    *,
+    lifecycle,
+    dl: dict,
+    video: dict,
+    source: dict,
+    ai_result: dict,
+    hook: str,
+    script_voice: str,
+    title: str,
+    tone: str,
+    hook_voice_path: str | None,
+    script_voice_path: str | None,
+    work_dir: str,
+    job_id: str,
+    target_tiktok_id: str,
+    quality_score: int,
+    pass_through: bool,
+    title_script: bool,
+    intro_frame_clean_ai: bool,
+    have_frame: bool,
+    channel_force_frame: bool,
+    detected_competitor_frame: bool,
+    cv_frame_detected: bool,
+    hook_then_original: bool,
+    title_only: bool,
+    edit_with_frame_fn,
+    edit_no_frame_fn,
+) -> dict[str, Any]:
+    """Dispatch the matching video render mode and enforce VideoQA."""
+    music_mood = ai_result.get("music_mood")
+    music_energy = ai_result.get("music_energy", 2)
+    is_sensitive = ai_result.get("is_sensitive", False)
+
+    if pass_through:
+        print("      🧷 [4/6] Mode GIỮ NGUYÊN: chuẩn hóa video gốc về spec upload...")
+        conform_output = os.path.join(work_dir, f"passthrough_{job_id}.mp4")
+        render_result = conform_video_passthrough(dl["path"], conform_output, work_dir=work_dir)
+    elif title_script:
+        print("      🎬 [4/6] Dựng video (mode: TIÊU ĐỀ + KỊCH BẢN)...")
+        if script_voice_path:
+            body_voice_file = script_voice_path
+            body_narration = script_voice.strip()
+            intro_voice_for_render = hook_voice_path or ""
+        elif hook_voice_path:
+            body_voice_file = hook_voice_path
+            body_narration = hook.strip() or title.strip()
+            intro_voice_for_render = ""
+            print("      ⚠️ AI không sinh kịch bản — dùng voice tiêu đề cho toàn video, bỏ intro.")
+        else:
+            body_voice_file = ""
+            body_narration = ""
+            intro_voice_for_render = ""
+
+        body_voice_duration = probe_audio_duration(body_voice_file) or 0.0 if body_voice_file else 0.0
+        subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
+        if body_narration:
+            generate_text_ass(body_narration, subtitle_ass_path, max(body_voice_duration, 1.0))
+        else:
+            subtitle_ass_path = ""
+
+        is_tele_src = source.get("is_telegram_bot", False)
+        raw_title_frame = source.get("title_frame_path")
+        intro_frame_path = (
+            download_asset_safe("frame", raw_title_frame) if is_tele_src else (raw_title_frame or FRAME_PATH)
+        )
+        intro_font_path = (
+            download_asset_safe("font", source.get("font_path")) if is_tele_src else source.get("font_path")
+        )
+        if not intro_font_path or not os.path.exists(intro_font_path):
+            intro_font_path = os.path.join(PROJECT_ROOT, "assets", "font", "RobotoCondensed-Bold.ttf")
+
+        text_cfg = resolve_text_settings(source, target_tiktok_id)
+        try:
+            intro_y1 = float(text_cfg.get("text_y1", 0) or 0)
+        except (TypeError, ValueError):
+            intro_y1 = 0.0
+        intro_text_config = {
+            "text": title,
+            "font_path": intro_font_path,
+            "font_size": text_cfg.get("text_size", 65),
+            "x": text_cfg.get("text_x", 65),
+            "y": int(1920 * intro_y1) if intro_y1 > 0 else 1230,
+            "color": str(text_cfg.get("text_color") or "white").strip() or "white",
+            "manual_position": str(text_cfg.get("text_position_mode", "manual")).lower() == "manual",
+        }
+        title_script_output = os.path.join(work_dir, f"final_{job_id}.mp4")
+        render_result = create_video_title_script_mode(
+            source_video=dl["path"],
+            voice_paths=[body_voice_file] if body_voice_file else [],
+            output_path=title_script_output,
+            subtitle_ass_path=subtitle_ass_path,
+            work_dir=work_dir,
+            intro_voice_path=intro_voice_for_render,
+            intro_frame_path=intro_frame_path or "",
+            intro_text_config=intro_text_config,
+            body_frame_path=intro_frame_path or "",
+        )
+    elif intro_frame_clean_ai and script_voice_path and os.path.exists(script_voice_path):
+        print("      🎬 [4/6] Dựng video (mode: INTRO CÓ FRAME + BODY VIDEO SẠCH VOICE SCRIPT AI)...")
+        render_result = edit_no_frame_fn(
+            source_video=dl["path"],
+            hook_voice_path=hook_voice_path,
+            hook_text=hook or title,
+            title_text=title,
+            work_dir=work_dir,
+            job_id=job_id,
+            source=source,
+            tone=tone,
+            music_mood=music_mood,
+            music_energy=music_energy,
+            is_sensitive=is_sensitive,
+            channel_id=target_tiktok_id,
+            beats=ai_result.get("beats"),
+            preserve_full_source_audio=False,
+            title_on_body=False,
+            body_start_sec=0.0,
+            body_frame_path="",
+            body_voice_path=script_voice_path,
+        )
+    else:
+        mode_name = "CÓ FRAME" if have_frame else "KHÔNG FRAME"
+        print(f"      🎬 [4/6] Dựng video (mode: {mode_name})...")
+        if have_frame:
+            render_result = edit_with_frame_fn(
+                source_video=dl["path"],
+                hook_voice_path=hook_voice_path,
+                script_voice_path=script_voice_path,
+                title=title,
+                hook_text=hook,
+                work_dir=work_dir,
+                job_id=job_id,
+                source=source,
+                tone=tone,
+                music_mood=music_mood,
+                music_energy=music_energy,
+                is_sensitive=is_sensitive,
+                channel_id=target_tiktok_id,
+                beats=ai_result.get("beats"),
+                script_text=script_voice,
+                subtitle_style=ai_result.get("subtitle_style", "keyword_highlight"),
+                frame_end_sec=(
+                    None if channel_force_frame else ai_result.get("detected_competitor_frame_end_sec")
+                ),
+            )
+        else:
+            no_frame_body_start_sec = 0.0
+            no_frame_disable_music = False
+            no_frame_body_frame_path = (
+                download_asset_safe("frame", source.get("content_frame_path"))
+                if channel_force_frame and title_only
+                else ""
+            )
+            if detected_competitor_frame and (hook_then_original or title_only):
+                raw_end = ai_result.get("detected_competitor_frame_end_sec")
+                parsed_end = None
+                if raw_end not in (None, ""):
+                    try:
+                        parsed_end = float(raw_end)
+                    except (TypeError, ValueError):
+                        parsed_end = None
+                source_dur = get_media_duration(dl["path"])
+                if parsed_end is not None and parsed_end >= 0 and source_dur > 0:
+                    margin_sec = 0.35 if cv_frame_detected else 1.0
+                    cut_time = min(source_dur, parsed_end + margin_sec)
+                    if cut_time < source_dur * (2 / 3):
+                        no_frame_body_start_sec = cut_time
+                        no_frame_disable_music = True
+                        print(
+                            f"      ✂️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Mất frame tại {parsed_end:.2f}s "
+                            f"→ Intro che Frame kênh, Body cắt từ {cut_time:.2f}s/{source_dur:.2f}s giữ tiếng gốc"
+                        )
+                    else:
+                        no_frame_body_frame_path = (
+                            download_asset_safe("frame", source.get("content_frame_path"))
+                            or download_asset_safe("frame", source.get("title_frame_path"))
+                            or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
+                        ) or ""
+                        print(
+                            f"      🖼️ [Hook + Video gốc | FRAME ĐỐI THỦ SUỐT VIDEO] Mốc cắt {cut_time:.2f}s >= 2/3 video "
+                            "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                        )
+                else:
+                    no_frame_body_frame_path = (
+                        download_asset_safe("frame", source.get("content_frame_path"))
+                        or download_asset_safe("frame", source.get("title_frame_path"))
+                        or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
+                    ) or ""
+                    print(
+                        "      🖼️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Không rõ mốc mất frame "
+                        "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                    )
+
+            render_result = edit_no_frame_fn(
+                source_video=dl["path"],
+                hook_voice_path=hook_voice_path,
+                hook_text=hook or title,
+                title_text=title,
+                work_dir=work_dir,
+                job_id=job_id,
+                source=source,
+                tone=tone,
+                music_mood=music_mood,
+                music_energy=music_energy,
+                is_sensitive=is_sensitive,
+                channel_id=target_tiktok_id,
+                beats=ai_result.get("beats"),
+                preserve_full_source_audio=(hook_then_original or title_only),
+                title_on_body=bool(no_frame_body_frame_path),
+                body_start_sec=no_frame_body_start_sec,
+                disable_music=no_frame_disable_music,
+                body_frame_path=no_frame_body_frame_path,
+            )
+
+    final_path = (
+        render_result.get("final_path") if isinstance(render_result, dict) else render_result
+    )
+    watermark_still_detected = (
+        bool(render_result.get("watermark_detected")) if isinstance(render_result, dict) else False
+    )
+    if not final_path or not os.path.exists(final_path):
+        render_error = render_result.get("error", "") if isinstance(render_result, dict) else ""
+        raise PipelineStageError(
+            "rendered",
+            "RENDER_FAILED",
+            "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
+        )
+    lifecycle.advance("rendered")
+
+    subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
+    qa_result = run_video_qa(
+        final_path,
+        subtitle_ass_path=subtitle_ass_path if os.path.exists(subtitle_ass_path) else "",
+        watermark_detected=watermark_still_detected,
+    )
+    real_blocking, downgraded_qa = filter_qa_blocking_errors(
+        qa_result.blocking_errors,
+        preserve_original_audio=(hook_then_original or title_only or pass_through),
+    )
+    if real_blocking:
+        raise PipelineStageError(
+            "qa_passed", real_blocking[0], "VideoQA chặn upload: " + ", ".join(real_blocking)
+        )
+    if downgraded_qa:
+        print(
+            "         ⚠️ Cảnh báo VideoQA (cho phép tiếp tục do đã blur watermark "
+            f"hoặc giữ video/âm thanh gốc): {', '.join(downgraded_qa)}"
+        )
+    lifecycle.advance("qa_passed")
+    append_fb_quality_log(
+        "facebook",
+        source.get("source_name", ""),
+        quality_score,
+        "qa_passed",
+        stage="qa_passed",
+        item_id=video.get("url", ""),
+        qa=qa_result.to_dict(),
+    )
+
+    return {"final_path": final_path, "qa_result": qa_result}
