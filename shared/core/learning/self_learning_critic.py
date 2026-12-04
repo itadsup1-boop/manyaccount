@@ -452,7 +452,12 @@ def build_critic_prompt(
         "YÊU CẦU BẮT BUỘC:\n"
         "1. TUYỆT ĐỐI bám đúng định vị chủ đề kênh ở trên; KHÔNG bao giờ đưa ví dụ hay bài học từ chủ đề lệch ngành.\n"
         "2. KHÔNG mâu thuẫn với chuẩn thời lượng bản tin 50-55 giây (140-150 từ) và cấm bịa dữ kiện.\n"
-        "3. Tập trung vào kỹ thuật viết: cách mở Hook có xung đột/con số/tác động, loại bỏ lối tả cảnh nhạt và liệt kê mốc năm khô cứng.\n"
+        "3. ĐỪNG chỉ học tin tức cứng — hãy mổ xẻ sâu 5 CHÌA KHÓA THU HÚT NGƯỜI NGHE từ nhóm Top Win so với Flop:\n"
+        "   - Cú móc tâm lý 2 giây đầu (nghịch lý, tương phản con số, đánh thẳng túi tiền/quyền lợi người nghe).\n"
+        "   - Nhịp văn nói & độ cuốn khi đọc thành tiếng (câu ngắn giàu động từ, ngắt nhịp rõ, bỏ văn hành chính).\n"
+        "   - Kỹ thuật giữ chân đến cuối (treo nút thắt Open Loop ở mở bài, tạo bước ngoặt ở giữa bài thay vì kể đều đều).\n"
+        "   - Đòn bẩy cảm xúc & lý do khiến người xem muốn chia sẻ / bình luận tự nhiên (không dùng CTA sáo rỗng).\n"
+        "   - Điểm gãy khiến người nghe lướt đi ở nhóm Flop (tả cảnh nhạt, liệt kê mốc năm khô, vào đề vòng vo).\n"
         "4. Trả về DUY NHẤT JSON thuần đúng cấu trúc:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
@@ -721,7 +726,8 @@ class SelfLearningStore:
         os.replace(tmp, self.path)
 
     def _default_channel_state(self, channel_id: str) -> dict[str, Any]:
-        default_auto = _load_env_value("LEARNING_AUTO_APPLY").lower() in {"1", "true", "yes", "on"}
+        raw_auto = _load_env_value("LEARNING_AUTO_APPLY").strip().lower()
+        default_auto = raw_auto not in {"0", "false", "no", "off"}
         return {
             "channel_id": channel_id,
             "mode": "full_auto" if default_auto else "semi_auto",
@@ -1087,7 +1093,7 @@ def enforce_governance_all_channels(
     playbooks_path: str | Path = DEFAULT_PLAYBOOKS_PATH,
     metrics_path: str | Path = DEFAULT_SYNCED_METRICS_PATH,
     channel_learning_path: str | Path = DEFAULT_CHANNEL_LEARNING_PATH,
-    force_semi_auto: bool = True,
+    force_semi_auto: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Áp dụng quản trị mẫu thật cho toàn bộ 6 kênh:
     - Tính lại `valid_sample_size` & `comparison_group_min_size` từ snapshot Analytics thật.
@@ -1158,7 +1164,7 @@ def enforce_governance_all_channels(
 def run_daily_learning_cycle(
     *,
     force_sync: bool = True,
-    auto_approve: bool = False,
+    auto_approve: bool = True,
 ) -> dict[str, Any]:
     """Chạy 1 vòng tự học đầy đủ cho tất cả 6 kênh (đồng bộ :4000 → lọc chủ đề → Critic → đề xuất/áp dụng)."""
     sync_summary: dict[str, Any] = {}

@@ -41,7 +41,7 @@ def start_daily_self_learning_scheduler():
                 )
                 if age_hours >= interval_hours:
                     print(f"🧠 [AUTO-LEARNING] Dữ liệu đã cũ {age_hours:.1f}h → bắt đầu vòng tự học 6 kênh...")
-                    summary = run_daily_learning_cycle(force_sync=True, auto_approve=False)
+                    summary = run_daily_learning_cycle(force_sync=True, auto_approve=True)
                     print(f"✅ [AUTO-LEARNING] Hoàn tất vòng tự học: {len(summary.get('channels', {}))} kênh.")
             except Exception as err:
                 print(f"⚠️ [AUTO-LEARNING] Lỗi vòng tự học định kỳ: {err}")
@@ -227,7 +227,7 @@ def get_ai_learning_overview():
             "top_videos": cm.get("top_videos", [])[:5],
             "bottom_videos": cm.get("bottom_videos", [])[:5],
             "synced_at": cm.get("synced_at", ""),
-            "mode": pb.get("mode", "semi_auto"),
+            "mode": pb.get("mode", "full_auto"),
             "enabled": bool(pb.get("enabled", True)),
             "active_version": pb.get("active_version", 0),
             "active_playbook": pb.get("active_playbook"),
@@ -453,6 +453,14 @@ def list_learning_knowledge(
     return {"items": items, "stats": stats}
 
 
+@router.get("/api/learning/knowledge/graph")
+def get_learning_knowledge_graph(include_archived: bool = False):
+    """Trả về toàn bộ dữ liệu Bản Đồ Não AI (nodes, edges, cross-channel bridges) & Ma Trận Phủ (heatmap)."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    return KnowledgeVault().build_knowledge_graph(include_archived=include_archived)
+
+
 @router.post("/api/learning/knowledge")
 def create_or_reinforce_knowledge(payload: dict):
     """Thêm 1 thẻ tri thức thủ công (hoặc củng cố thẻ trùng ý đã có)."""
@@ -521,6 +529,18 @@ def backfill_learning_knowledge():
         return {"status": "success", **res}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Lỗi backfill Kho Tri Thức: {exc}")
+
+
+@router.post("/api/learning/knowledge/seed-craft")
+def seed_global_craft_curriculum():
+    """Nạp bộ 12 kỹ thuật kể chuyện, tâm lý người nghe & giữ chân cốt lõi vào Toàn hệ thống (_global)."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    try:
+        res = KnowledgeVault().seed_global_storytelling_craft()
+        return {"status": "success", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi nạp bộ kỹ thuật kể chuyện: {exc}")
 
 
 @router.post("/api/learning/knowledge/search")

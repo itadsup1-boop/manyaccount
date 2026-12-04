@@ -133,7 +133,11 @@ class AISelfLearningTests(unittest.TestCase):
                 "gemini-3-flash-preview",
             )
 
-            # 1. Mặc định Bán tự động -> chỉ lưu pending_playbook, chưa bơm vào Prompt
+            # 0. Kênh mới mặc định chạy Tự động hoàn toàn (full_auto)
+            self.assertEqual(store.get_channel("Adsupnews")["mode"], "full_auto")
+
+            # 1. Chuyển thử sang Bán tự động -> chỉ lưu pending_playbook, chưa bơm vào Prompt
+            store.set_mode("Adsupnews", "semi_auto")
             out = run_critic_for_channel(
                 "Adsupnews",
                 store=store,
@@ -308,36 +312,34 @@ class AISelfLearningTests(unittest.TestCase):
                 "gemini-2.5-flash",
             )
 
-            # 1. Kênh 5 video -> KHÔNG ép phồng 30, vẫn bật được mode full_auto (chờ tự kích hoạt),
-            # nhưng phải giữ observe_only và KHÔNG bơm vào prompt cho đến khi đủ 30 mẫu
-            run_critic_for_channel(
+            # 1. Kênh 5 video -> mặc định full_auto tự kích hoạt luôn không cần duyệt,
+            # KHÔNG ép phồng 30, giữ observe_only và KHÔNG bơm vào prompt cho đến khi đủ 30 mẫu
+            sport_out = run_critic_for_channel(
                 "adsup_sport",
                 store=store,
                 metrics_path=metrics_path,
                 gemini_fn=lambda _p: five_lessons_resp,
                 auto_sync_if_missing=False,
             )
-            sport_state = store.approve_pending("adsup_sport")
+            sport_state = sport_out["state"]
+            self.assertEqual(sport_state["mode"], "full_auto")
             self.assertEqual(sport_state["active_playbook"]["learning_status"], "observe_only")
             self.assertFalse(sport_state["enabled"])
             cl_sport = ChannelLearningStore(str(cl_path)).get("adsup_sport")
             self.assertEqual(cl_sport["usable_sample_size"], 5)
             self.assertEqual(cl_sport["status"], "observe_only")
             self.assertEqual(load_prompt_learning("adsup_sport", path=str(cl_path), enabled=True), [])
-            sport_auto = store.set_mode("adsup_sport", "full_auto")
-            self.assertEqual(sport_auto["mode"], "full_auto")
-            self.assertFalse(sport_auto["enabled"])
-            self.assertEqual(load_prompt_learning("adsup_sport", path=str(cl_path), enabled=True), [])
 
-            # 2. Kênh 42 video -> đủ mẫu, nhưng giới hạn cứng tối đa 3 quy tắc có hạn sử dụng
-            run_critic_for_channel(
+            # 2. Kênh 42 video -> mặc định full_auto tự áp dụng ngay, giới hạn cứng tối đa 3 quy tắc có hạn sử dụng
+            adsup_out = run_critic_for_channel(
                 "Adsupnews",
                 store=store,
                 metrics_path=metrics_path,
                 gemini_fn=lambda _p: five_lessons_resp,
                 auto_sync_if_missing=False,
             )
-            store.approve_pending("Adsupnews")
+            self.assertEqual(adsup_out["state"]["mode"], "full_auto")
+            self.assertIsNone(adsup_out["state"]["pending_playbook"])
             lessons = load_prompt_learning("Adsupnews", path=str(cl_path), enabled=True)
             self.assertEqual(len(lessons), 3)
 

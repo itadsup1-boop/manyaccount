@@ -1,6 +1,7 @@
-import { BookOpen, BrainCircuit, FileJson, Lock, RefreshCw, Sparkles } from 'lucide-react';
+import { BookOpen, BrainCircuit, FileJson, Lock, Network, RefreshCw, Sparkles } from 'lucide-react';
 import { ChatGPTAuditPanel, PromptOptimizerPanel } from '../components/ChatGPTAuditAndOptimizer';
 import { ChannelSelectorGrid } from '../features/learning/components/ChannelSelectorGrid';
+import { KnowledgeBrainMapPanel } from '../features/learning/components/KnowledgeBrainMapPanel';
 import { KnowledgeVaultPanel } from '../features/learning/components/KnowledgeVaultPanel';
 import { PlaybookAndPerformancePanel } from '../features/learning/components/PlaybookAndPerformancePanel';
 import { useAILearningController } from '../features/learning/useAILearningController';
@@ -162,6 +163,25 @@ export default function ToolAILearning() {
             </button>
             <button
               type="button"
+              onClick={() => ctrl.setActiveSubTab('brain_map')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '8px 14px',
+                borderRadius: 8,
+                border: 'none',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: ctrl.activeSubTab === 'brain_map' ? '#0f172a' : 'transparent',
+                color: ctrl.activeSubTab === 'brain_map' ? '#fff' : '#475569',
+              }}
+            >
+              <Network size={15} /> Bản Đồ Não AI (Brain Map)
+            </button>
+            <button
+              type="button"
               onClick={() => ctrl.setActiveSubTab('audit')}
               style={{
                 display: 'inline-flex',
@@ -205,6 +225,9 @@ export default function ToolAILearning() {
               channelId={ctrl.current.channel_id}
               channelDisplayName={ctrl.current.display_name}
             />
+          )}
+          {ctrl.activeSubTab === 'brain_map' && (
+            <KnowledgeBrainMapPanel defaultChannelId={ctrl.current.channel_id} />
           )}
           {ctrl.activeSubTab === 'audit' && <ChatGPTAuditPanel channelId={ctrl.current.channel_id} />}
           {ctrl.activeSubTab === 'optimizer' && <PromptOptimizerPanel channelId={ctrl.current.channel_id} />}

@@ -58,6 +58,105 @@ VALID_KINDS = (
 VALID_STATUSES = ("active", "testing", "archived")
 VALID_HYPOTHESIS_STATUSES = ("active", "validated", "rejected")
 
+GLOBAL_STORYTELLING_CRAFT_CURRICULUM: tuple[dict[str, Any], ...] = (
+    {
+        "kind": "hook_pattern",
+        "title": "Hook Nghịch Lý / Phản Trực Giác 2 giây đầu",
+        "content": "Mở bài bằng cú bẻ ngược kỳ vọng quen thuộc ('Tưởng X nhưng thực tế lại là Y') để kích hoạt tò mò tức thì và buộc người nghe dừng tay lướt.",
+        "example_text": "Tưởng mua xe điện rẻ hơn xe xăng, nhưng khoản chi phí sau 5 năm này mới là thứ khiến nhiều chủ xe giật mình.",
+        "tags": ["hook tâm lý", "nghịch lý", "giữ chân"],
+        "confidence": 0.88,
+    },
+    {
+        "kind": "hook_pattern",
+        "title": "Hook Tác Động Trực Diện Túi Tiền & Quyền Lợi",
+        "content": "Đưa thẳng con số thiệt hại, mức phạt, hoặc quyền lợi sát sườn người nghe ngay trong 8-12 từ đầu thay vì dẫn dắt vòng vo về cơ quan hay văn bản.",
+        "example_text": "Chỉ một thao tác sai quen thuộc khi chuyển khoản cũng có thể khiến bạn mất trắng tiền mà ngân hàng khó hỗ trợ.",
+        "tags": ["hook lợi ích", "tác động trực diện", "con số"],
+        "confidence": 0.88,
+    },
+    {
+        "kind": "hook_pattern",
+        "title": "Mở Đầu Giữa Cao Trào (In Medias Res)",
+        "content": "Nhảy thẳng vào khoảnh khắc căng thẳng nhất hoặc kết cục bất ngờ nhất ở giây đầu tiên, rồi mới tua nhanh về nguyên nhân phía sau.",
+        "example_text": "Cả khán phòng chết lặng ở phút bù giờ thứ 94 khi quyết định bất ngờ của trọng tài lật ngược toàn bộ cục diện trận đấu.",
+        "tags": ["hook cao trào", "kể chuyện", "giữ chân"],
+        "confidence": 0.85,
+    },
+    {
+        "kind": "editorial_rule",
+        "title": "Treo Nút Thắt (Open Loop) Giữ Người Nghe Đến Cuối",
+        "content": "Trong 10 giây đầu, luôn gieo 1 câu hỏi ngầm hoặc chi tiết 'chưa giải đáp ngay' (lý do thật sự / bước ngoặt ở cuối) và chỉ mở khóa đáp án ở 15 giây cuối để kéo trọn retention 50-55 giây.",
+        "example_text": "Giá niêm yết giảm mạnh là bề nổi, nhưng lý do thật sự phía sau động thái này mới đáng lo cho người mua.",
+        "tags": ["open loop", "giữ chân", "cấu trúc kể chuyện"],
+        "confidence": 0.89,
+    },
+    {
+        "kind": "editorial_rule",
+        "title": "Nhịp Văn Nói Cho Tai Nghe (Ngắn – Dài – Ngắn)",
+        "content": "Viết để ĐỌC THÀNH TIẾNG, không viết kiểu báo giấy: mỗi câu gói 1 ý trong 10-18 từ, xen kẽ câu đinh 5-7 từ tạo điểm nhấn, ưu tiên động từ chủ động mạnh thay vì mệnh đề bị động dài lê thê.",
+        "example_text": "Con số nghe qua tưởng nhỏ. Nhưng nhân lên cho cả năm, người dùng đang âm thầm trả thêm hàng chục triệu đồng.",
+        "tags": ["nhịp giọng đọc", "văn nói", "cuốn người nghe"],
+        "confidence": 0.88,
+    },
+    {
+        "kind": "editorial_rule",
+        "title": "Tạo Bước Ngoặt Giữa Bài (Pattern Interrupt giây 15-22)",
+        "content": "Tránh kể đều đều 1 tông từ đầu tới cuối: đến khoảng 1/3 kịch bản, tạo 1 cú bẻ nhịp bằng 'Nhưng bất ngờ nằm ở chỗ...', 'Trái ngược hoàn toàn...', hoặc đối chiếu 2 luồng ý kiến trái chiều để kéo lại sự tập trung.",
+        "example_text": "Tưởng câu chuyện đã ngã ngũ, nhưng đến khi kiểm tra lại hồ sơ, chi tiết gây tranh cãi nhất mới lộ ra.",
+        "tags": ["pattern interrupt", "bước ngoặt", "giữ chân"],
+        "confidence": 0.87,
+    },
+    {
+        "kind": "editorial_rule",
+        "title": "Chốt Bài Có Dư Âm & Tự Nhiên Kéo Bình Luận",
+        "content": "Thay vì kết bằng câu hỏi sáo rỗng ('Theo bạn thì sao?'), hãy chốt bằng 1 nhận định tương phản, bài học thực chiến hoặc hệ quả dài hạn khiến người nghe tự muốn nêu quan điểm ở phần bình luận.",
+        "example_text": "Rẻ hơn vài triệu trước mắt, nhưng cái giá phải trả cho sự chủ quan đôi khi lại là sức khỏe cả đời.",
+        "tags": ["câu chốt", "kéo bình luận", "dư âm"],
+        "confidence": 0.86,
+    },
+    {
+        "kind": "domain_knowledge",
+        "title": "Quy Tắc Dịch Dữ Kiện Khô Sang Trải Nghiệm Đời Thường",
+        "content": "Mỗi khi gặp số liệu vĩ mô, thuật ngữ chuyên ngành hoặc điều luật khô cứng, bắt buộc quy đổi sang 1 hình ảnh hoặc phép so sánh gần gũi với cuộc sống hằng ngày để người nghe hiểu ngay trong 1 lần nghe.",
+        "example_text": "Thay vì chỉ nói 'biên độ chênh lệch 3%', hãy diễn đạt rõ: vừa mua xong quay đầu bán lại ngay đã lỗ gần 3 triệu mỗi lượng.",
+        "tags": ["dễ hiểu", "tâm lý khán giả", "so sánh trực quan"],
+        "confidence": 0.86,
+    },
+    {
+        "kind": "competitor_insight",
+        "title": "Công Thức 1 Câu Chuyện — 1 Trục Xung Đột Duy Nhất",
+        "content": "Các video triệu view ngắn hiếm khi ôm đồm 4-5 ý rải rác; họ chỉ chọn ĐÚNG 1 góc xung đột sắc nhất của tin tức và đào sâu mạch nguyên nhân → hệ quả → bài học để người nghe không bị loãng.",
+        "example_text": "Bỏ qua 5 chi tiết phụ trong bài báo, chỉ xoáy thẳng vào mâu thuẫn giữa mức giá quảng cáo và chi phí thực tế.",
+        "tags": ["góc khai thác", "tập trung xung đột", "viral"],
+        "confidence": 0.85,
+    },
+    {
+        "kind": "anti_pattern",
+        "title": "Cấm Mở Đầu Vòng Vo & Văn Báo Hành Chính",
+        "content": "Tuyệt đối tránh mở đầu bằng 'Mới đây trên mạng xã hội...', 'Vừa qua...', 'Như chúng ta đã biết...', 'Theo thông tin từ...' hoặc câu dài 25+ từ — đây là nguyên nhân hàng đầu khiến người nghe lướt bỏ trong 2 giây đầu.",
+        "example_text": "Tránh: 'Mới đây trên mạng xã hội đang xôn xao trước vụ việc...' → Thay bằng sự việc gây sốc ngay từ chữ đầu.",
+        "tags": ["chống flop", "cấm mở đầu chậm", "giữ chân"],
+        "confidence": 0.90,
+    },
+    {
+        "kind": "anti_pattern",
+        "title": "Cấm Văn Thông Cáo PR & Kể Lể Niên Biểu Khô",
+        "content": "Không biến bản tin thành bài khen PR doanh nghiệp hay liệt kê mốc năm kiểu Wikipedia (năm 2010... năm 2015... năm 2020...) — người nghe TikTok muốn biết điều này có gì đáng chú ý và ảnh hưởng gì tới họ ngay lúc này.",
+        "example_text": "Lọc bỏ hoàn toàn tin tự khen giải thưởng/thành tích nội bộ không có xung đột hay lợi ích cho người xem.",
+        "tags": ["chống nhàm chán", "cấm văn pr", "chống flop"],
+        "confidence": 0.89,
+    },
+    {
+        "kind": "anti_pattern",
+        "title": "Cấm Tường Thuật Camera & Tả Cảnh Bề Mặt Thừa",
+        "content": "Không viết kiểu 'Đoạn video cho thấy người đàn ông mặc áo xanh đang đứng...' vì mắt người xem đã thấy rồi — lời đọc phải cung cấp BỐI CẢNH ẨN, NGUYÊN NHÂN hoặc HỆ QUẢ mà khung hình chưa nói ra.",
+        "example_text": "Hình ảnh chỉ làm nền minh họa; giọng đọc phải hé lộ điều khán giả KHÔNG tự thấy được trên màn hình.",
+        "tags": ["cấm tả cảnh", "kể chuyện sâu", "chống flop"],
+        "confidence": 0.88,
+    },
+)
+
 _VI_STOPWORDS = {
     "và", "của", "cho", "với", "trong", "khi", "để", "này", "đó", "các", "những",
     "một", "là", "có", "không", "được", "bị", "về", "từ", "tại", "trên", "dưới",
@@ -724,8 +823,9 @@ class KnowledgeVault:
         source_type: str = "document",
         source_label: str = "",
         gemini_fn: Callable[[str], tuple[dict[str, Any], str]] | None = None,
+        allow_heuristic_fallback: bool = True,
     ) -> dict[str, Any]:
-        """Distill a long document, editorial guide, or viral competitor script into structured cards."""
+        """Distill documents, articles, or viral scripts into reusable storytelling & engagement craft cards."""
         text = str(raw_text or "").strip()
         if len(text) < 20:
             raise ValueError("Nội dung cần nạp quá ngắn (tối thiểu 20 ký tự).")
@@ -733,21 +833,30 @@ class KnowledgeVault:
         cid = _clean_channel_id(channel_id)
         is_competitor = str(source_type or "").strip().lower() in {"competitor", "competitor_study", "viral_video"}
         prompt = (
-            "Bạn là Chuyên gia Chưng Cất Tri Thức Biên Tập Video Ngắn (TikTok/Reels/Shorts).\n"
+            "Bạn là Đạo diễn Nội dung & Huấn luyện viên Kể Chuyện Video Ngắn (TikTok/Reels/Shorts) chuyên giúp kịch bản "
+            "HẤP DẪN, CUỐN NGƯỜI NGHE và GIỮ CHÂN ĐẾN GIÂY CUỐI.\n"
             f"Kênh áp dụng: {cid} ({'Toàn hệ thống' if cid == GLOBAL_CHANNEL_ID else 'Kênh chuyên biệt'}).\n"
-            f"Loại nguồn đầu vào: {'Kịch bản / phân tích đối thủ viral' if is_competitor else 'Tài liệu chuyên ngành / ghi chú biên tập'}.\n"
+            f"Loại nguồn đầu vào: {'Kịch bản / phân tích đối thủ viral' if is_competitor else 'Bài viết / tài liệu / xu hướng cần rút kỹ thuật làm nội dung hay hơn'}.\n"
             f"Nhãn nguồn: {source_label or 'Nạp thủ công'}.\n\n"
-            "Hãy đọc kỹ văn bản dưới đây và rút ra 3 đến 6 thẻ tri thức HÀNH ĐỘNG ĐƯỢC NGAY, ngắn gọn, súc tích bằng tiếng Việt có dấu:\n"
-            "- Không sao chép dài dòng; mỗi thẻ chỉ 1 ý sắc bén có thể tái sử dụng cho nhiều video tương lai.\n"
-            "- Phân loại `kind` đúng 1 trong 5 loại: `hook_pattern`, `editorial_rule`, `domain_knowledge`, `competitor_insight`, `anti_pattern`.\n"
+            "NHIỆM VỤ CỐT LÕI (RẤT QUAN TRỌNG):\n"
+            "- KHÔNG CHÉP LẠI SỰ KIỆN CỨNG hay tóm tắt 1 tin sự vụ đơn lẻ (TUYỆT ĐỐI CẤM tạo thẻ kiểu 'Ông A 50 tuổi bị...', 'Ngân hàng X nhận giải thưởng...', 'Cách luộc trứng 10 phút...').\n"
+            "- Thay vào đó, hãy MỔ XẺ để rút ra **KỸ THUẬT LÀM NỘI DUNG HAY HƠN & THU HÚT NGƯỜI NGHE HƠN** có thể áp dụng cho NHIỀU video tương lai:\n"
+            "  1. `hook_pattern`: Công thức mở đầu 2-3 giây đầu đánh trúng tò mò / nghịch lý / lợi ích sát sườn người nghe.\n"
+            "  2. `editorial_rule`: Kỹ thuật kể chuyện, nhịp văn nói dễ nghe, cách đặt nút thắt (Open Loop), cách chuyển dữ kiện khô thành tác động trực tiếp tới người xem, cách chốt câu gây thảo luận tự nhiên.\n"
+            "  3. `competitor_insight`: Thủ pháp giữ chân người nghe / chuyển cảnh / tâm lý đám đông học từ nội dung viral.\n"
+            "  4. `domain_knowledge`: CHỈ giữ nguyên lý chuyên môn bền vững hoặc góc nhìn tâm lý khán giả giúp giải thích vấn đề sâu sắc & dễ hiểu hơn (không lưu tin tức 1 ngày).\n"
+            "  5. `anti_pattern`: Lỗi diễn đạt khô cứng, mở đầu chậm, văn PR/báo chí làm người nghe lướt đi.\n"
+            "- Nếu văn bản đầu vào chỉ là tin PR nhạt hoặc sự vụ đơn lẻ không rút được bài học kỹ thuật làm nội dung hay hơn → trả về `{\"entries\": []}`.\n"
+            "- Rút tối đa 2 đến 5 thẻ thật sự sắc bén bằng tiếng Việt có dấu chuẩn, kèm `example_text` minh họa cách viết hay.\n"
             "- Trả về DUY NHẤT JSON thuần theo mẫu:\n"
-            '{"entries": [{"kind": "editorial_rule", "title": "...", "content": "...", "example_text": "...", "tags": ["tag1", "tag2"]}]}\n\n'
+            '{"entries": [{"kind": "editorial_rule", "title": "...", "content": "...", "example_text": "...", "tags": ["kể chuyện", "giữ chân"]}]}\n\n'
             f"NỘI DUNG ĐẦU VÀO:\n{text[:8000]}"
         )
 
         extracted: list[dict[str, Any]] = []
         model_used = "heuristic_distiller"
         warning = ""
+        gemini_succeeded = False
 
         try:
             caller = gemini_fn
@@ -756,15 +865,20 @@ class KnowledgeVault:
 
                 caller = call_gemini_text_json
             raw_json, model_used = caller(prompt)
+            gemini_succeeded = True
             items = raw_json.get("entries") if isinstance(raw_json, dict) else []
             if isinstance(items, list):
-                for item in items[:8]:
+                for item in items[:6]:
                     if isinstance(item, dict) and str(item.get("content") or "").strip():
                         extracted.append(item)
         except Exception as exc:
+            if not allow_heuristic_fallback:
+                raise RuntimeError(
+                    f"Gemini API tạm thời chưa phản hồi ({exc}) — bỏ qua để tránh nạp văn bản thô vào Kho Tri Thức."
+                ) from exc
             warning = f"Gemini chưa khả dụng ({exc}) → đã tách tri thức bằng bộ phân tích cấu trúc local."
 
-        if not extracted:
+        if not extracted and not gemini_succeeded and allow_heuristic_fallback:
             model_used = "heuristic_distiller"
             extracted = _heuristic_distill_lines(text, is_competitor=is_competitor)
 
@@ -772,17 +886,17 @@ class KnowledgeVault:
         created_cnt = 0
         reinforced_cnt = 0
         src_tag = "competitor_study" if is_competitor else "operator_note"
-        for item in extracted[:8]:
+        for item in extracted[:6]:
             try:
                 entry, is_new = self.upsert_entry(
                     channel_id=cid,
-                    kind=str(item.get("kind") or ("competitor_insight" if is_competitor else "domain_knowledge")),
+                    kind=str(item.get("kind") or ("competitor_insight" if is_competitor else "editorial_rule")),
                     title=str(item.get("title") or ""),
                     content=str(item.get("content") or ""),
                     example_text=str(item.get("example_text") or ""),
                     tags=item.get("tags") if isinstance(item.get("tags"), list) else [],
                     source=src_tag,
-                    confidence=0.82 if not is_competitor else 0.76,
+                    confidence=0.82 if not is_competitor else 0.78,
                 )
                 saved_entries.append(entry)
                 if is_new:
@@ -808,6 +922,27 @@ class KnowledgeVault:
             "entries": saved_entries,
             "warning": warning,
         }
+
+    def seed_global_storytelling_craft(self) -> dict[str, int]:
+        """Seed curated high-craft storytelling & listener-engagement principles into `_global`."""
+        created = 0
+        reinforced = 0
+        for card in GLOBAL_STORYTELLING_CRAFT_CURRICULUM:
+            _, is_new = self.upsert_entry(
+                channel_id=GLOBAL_CHANNEL_ID,
+                kind=card["kind"],
+                title=card["title"],
+                content=card["content"],
+                example_text=card.get("example_text", ""),
+                tags=list(card.get("tags") or []),
+                source="craft_curriculum",
+                confidence=float(card.get("confidence", 0.86)),
+            )
+            if is_new:
+                created += 1
+            else:
+                reinforced += 1
+        return {"created": created, "reinforced": reinforced, "total": len(GLOBAL_STORYTELLING_CRAFT_CURRICULUM)}
 
     # ------------------------------------------------------------------
     # Sync & Backfill from Self-Learning Playbooks
@@ -1133,6 +1268,352 @@ class KnowledgeVault:
             "validated": validated,
             "rejected": rejected,
             "pending": pending,
+        }
+
+    # ------------------------------------------------------------------
+    # Knowledge Brain Map Graph & Coverage Heatmap
+    # ------------------------------------------------------------------
+    def build_knowledge_graph(
+        self,
+        *,
+        include_archived: bool = False,
+        channel_labels: Mapping[str, str] | None = None,
+        max_cross_bridges: int = 36,
+    ) -> dict[str, Any]:
+        """Build full node-edge graph + coverage heatmap matrix for the Brain Map visualization."""
+        status_clause = "" if include_archived else "WHERE status != 'archived'"
+        with _DB_LOCK, self._connect() as conn:
+            entry_rows = conn.execute(
+                f"SELECT * FROM knowledge_entries {status_clause} ORDER BY confidence DESC, usage_count DESC, id DESC"
+            ).fetchall()
+            hyp_rows = conn.execute(
+                "SELECT channel_id, status, COUNT(*) AS cnt FROM learning_hypotheses GROUP BY channel_id, status"
+            ).fetchall()
+            source_counts: dict[str, int] = {}
+            try:
+                src_rows = conn.execute(
+                    "SELECT channel_id, COUNT(*) AS cnt FROM knowledge_sources WHERE enabled = 1 GROUP BY channel_id"
+                ).fetchall()
+                source_counts = {str(r["channel_id"]): int(r["cnt"]) for r in src_rows}
+            except Exception:
+                source_counts = {}
+
+        entries = [self._row_to_entry(r) for r in entry_rows]
+
+        # Build canonical channel order: _global + configured channels + any extra channels in DB
+        labels_map: dict[str, str] = {GLOBAL_CHANNEL_ID: "Toàn hệ thống"}
+        if channel_labels:
+            for cid, label in channel_labels.items():
+                clean = _clean_channel_id(cid)
+                if clean:
+                    labels_map[clean] = str(label or clean)
+        else:
+            try:
+                from shared.core.metrics_collector import HUB_TO_ANALYTICS_CHANNELS
+
+                for cid, meta in HUB_TO_ANALYTICS_CHANNELS.items():
+                    labels_map[cid] = str(meta.get("display_name") or cid)
+            except Exception:
+                pass
+
+        for e in entries:
+            cid = e["channel_id"]
+            if cid not in labels_map:
+                labels_map[cid] = cid
+
+        hyp_by_ch: dict[str, dict[str, int]] = {}
+        for r in hyp_rows:
+            cid = str(r["channel_id"])
+            bucket = hyp_by_ch.setdefault(cid, {"active": 0, "validated": 0, "rejected": 0})
+            st = str(r["status"])
+            if st in bucket:
+                bucket[st] = int(r["cnt"])
+
+        # Group entries by channel
+        entries_by_ch: dict[str, list[dict[str, Any]]] = {cid: [] for cid in labels_map}
+        for e in entries:
+            entries_by_ch.setdefault(e["channel_id"], []).append(e)
+
+        # Coverage Heatmap rows
+        heatmap: list[dict[str, Any]] = []
+        for cid, display_name in labels_map.items():
+            ch_entries = entries_by_ch.get(cid) or []
+            kind_counts = {k: 0 for k in VALID_KINDS}
+            conf_sum = 0.0
+            usage_sum = 0
+            for e in ch_entries:
+                k = e["kind"]
+                if k in kind_counts:
+                    kind_counts[k] += 1
+                conf_sum += float(e["confidence"])
+                usage_sum += int(e["usage_count"])
+            avg_conf = round(conf_sum / len(ch_entries), 3) if ch_entries else 0.0
+            heatmap.append(
+                {
+                    "channel_id": cid,
+                    "display_name": display_name,
+                    "total": len(ch_entries),
+                    "avg_confidence": avg_conf,
+                    "total_usage": usage_sum,
+                    "sources_count": source_counts.get(cid, 0),
+                    "counts": kind_counts,
+                    "hypotheses": hyp_by_ch.get(cid, {"active": 0, "validated": 0, "rejected": 0}),
+                }
+            )
+
+        # Graph Nodes & Edges
+        generic_tags = {
+            "playbook",
+            "rule",
+            "do",
+            "avoid",
+            "winning_hook",
+            "flop_example",
+            "editorial_rule",
+            "hook_pattern",
+            "anti_pattern",
+            "domain_knowledge",
+            "competitor_insight",
+            "năm",
+            "ngày",
+            "tháng",
+            "người",
+            "việc",
+            "nhiều",
+            "chiếc",
+            "cách",
+            "điều",
+            "hội",
+            "ban",
+            "dân",
+            "nhà",
+            "nước",
+            "mới",
+            "cũ",
+            "lớn",
+            "nhỏ",
+            "thiếu",
+            "tướng",
+            "nguyễn",
+            "trần",
+            "phạm",
+            "hoàng",
+            "với",
+            "trong",
+            "được",
+            "không",
+            "theo",
+            "những",
+            "trước",
+            "thành",
+            "phần",
+        }
+        generic_tags.update(cid.lower() for cid in labels_map)
+
+        def _is_meaningful_tag(raw_tag: Any) -> str:
+            t = re.sub(r"\s+", " ", str(raw_tag or "")).strip().lower()
+            if not t or t in generic_tags:
+                return ""
+            if re.fullmatch(r"[\d.,%+-]+", t):
+                return ""
+            if " " not in t and len(t) < 4:
+                return ""
+            return t
+
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
+
+        global_entries = entries_by_ch.get(GLOBAL_CHANNEL_ID) or []
+        nodes.append(
+            {
+                "id": f"hub:{GLOBAL_CHANNEL_ID}",
+                "type": "core",
+                "channel_id": GLOBAL_CHANNEL_ID,
+                "label": "Não AI Toàn Hệ Thống",
+                "count": len(global_entries),
+                "avg_confidence": round(
+                    sum(e["confidence"] for e in global_entries) / len(global_entries), 3
+                )
+                if global_entries
+                else 0.0,
+            }
+        )
+
+        # Channel nodes + Topic cluster nodes + Entry nodes
+        channel_ids_non_global = [cid for cid in labels_map if cid != GLOBAL_CHANNEL_ID]
+        for cid in channel_ids_non_global:
+            ch_entries = entries_by_ch.get(cid) or []
+            ch_node_id = f"ch:{cid}"
+            avg_conf = (
+                round(sum(e["confidence"] for e in ch_entries) / len(ch_entries), 3)
+                if ch_entries
+                else 0.0
+            )
+            nodes.append(
+                {
+                    "id": ch_node_id,
+                    "type": "channel",
+                    "channel_id": cid,
+                    "label": labels_map[cid],
+                    "count": len(ch_entries),
+                    "avg_confidence": avg_conf,
+                    "sources_count": source_counts.get(cid, 0),
+                }
+            )
+            edges.append(
+                {
+                    "source": f"hub:{GLOBAL_CHANNEL_ID}",
+                    "target": ch_node_id,
+                    "kind": "core_channel",
+                    "weight": 1.0,
+                }
+            )
+
+        # Create up to 6 meaningful topic clusters per channel (tags appearing >= 2 times)
+        entry_primary_topic: dict[int, str] = {}
+        for cid in labels_map:
+            ch_entries = entries_by_ch.get(cid) or []
+            parent_id = f"hub:{GLOBAL_CHANNEL_ID}" if cid == GLOBAL_CHANNEL_ID else f"ch:{cid}"
+            tag_freq: dict[str, int] = {}
+            for e in ch_entries:
+                for raw_tag in e.get("tags") or []:
+                    t = _is_meaningful_tag(raw_tag)
+                    if t:
+                        tag_freq[t] = tag_freq.get(t, 0) + 1
+            top_tags = [
+                (t, cnt)
+                for t, cnt in sorted(tag_freq.items(), key=lambda kv: (-kv[1], kv[0]))
+                if cnt >= 2
+            ][:6]
+            top_tag_set = {t for t, _ in top_tags}
+            for tag, cnt in top_tags:
+                tag_node_id = f"tag:{cid}:{tag}"
+                nodes.append(
+                    {
+                        "id": tag_node_id,
+                        "type": "topic",
+                        "channel_id": cid,
+                        "label": f"#{tag}",
+                        "tag": tag,
+                        "count": cnt,
+                    }
+                )
+                edges.append(
+                    {
+                        "source": parent_id,
+                        "target": tag_node_id,
+                        "kind": "channel_topic",
+                        "weight": min(1.0, 0.35 + cnt * 0.08),
+                    }
+                )
+
+            for e in ch_entries:
+                e_node_id = f"entry:{e['id']}"
+                matched_tag = next(
+                    (
+                        _is_meaningful_tag(t)
+                        for t in (e.get("tags") or [])
+                        if _is_meaningful_tag(t) in top_tag_set
+                    ),
+                    "",
+                )
+                if matched_tag:
+                    entry_primary_topic[e["id"]] = f"tag:{cid}:{matched_tag}"
+                nodes.append(
+                    {
+                        "id": e_node_id,
+                        "type": "entry",
+                        "entry_id": e["id"],
+                        "channel_id": cid,
+                        "kind": e["kind"],
+                        "label": e["title"][:44],
+                        "title": e["title"],
+                        "content": e["content"],
+                        "example_text": e["example_text"],
+                        "tags": e["tags"],
+                        "source": e["source"],
+                        "confidence": e["confidence"],
+                        "wins_count": e["wins_count"],
+                        "losses_count": e["losses_count"],
+                        "usage_count": e["usage_count"],
+                        "status": e["status"],
+                        "updated_at": e["updated_at"],
+                    }
+                )
+                edges.append(
+                    {
+                        "source": entry_primary_topic.get(e["id"], parent_id),
+                        "target": e_node_id,
+                        "kind": "belongs_to",
+                        "weight": round(0.4 + 0.6 * float(e["confidence"]), 3),
+                    }
+                )
+
+        # Cross-channel semantic/tag bridges between high-confidence entries across different channels
+        bridge_candidates: list[tuple[float, str, str, str]] = []
+        top_pool = [e for e in entries if float(e["confidence"]) >= 0.65][:120]
+        meaningful_tag_sets: dict[int, set[str]] = {
+            e["id"]: {
+                str(t).strip().lower()
+                for t in (e.get("tags") or [])
+                if len(str(t).strip()) >= 3 and str(t).strip().lower() not in generic_tags
+            }
+            for e in top_pool
+        }
+        for i in range(len(top_pool)):
+            a = top_pool[i]
+            tags_a = meaningful_tag_sets[a["id"]]
+            for j in range(i + 1, len(top_pool)):
+                b = top_pool[j]
+                if a["channel_id"] == b["channel_id"]:
+                    continue
+                shared_tags = tags_a & meaningful_tag_sets[b["id"]]
+                if shared_tags:
+                    score = 0.55 + min(0.35, len(shared_tags) * 0.15)
+                    bridge_candidates.append(
+                        (score, f"entry:{a['id']}", f"entry:{b['id']}", next(iter(shared_tags)))
+                    )
+                else:
+                    sim = _lexical_similarity(a["content"], b["content"])
+                    if sim >= 0.36:
+                        bridge_candidates.append((sim, f"entry:{a['id']}", f"entry:{b['id']}", "ngữ nghĩa"))
+
+        bridge_candidates.sort(key=lambda item: item[0], reverse=True)
+        used_degree: dict[str, int] = {}
+        cross_bridges = 0
+        for score, src_id, dst_id, reason in bridge_candidates:
+            if cross_bridges >= max_cross_bridges:
+                break
+            if used_degree.get(src_id, 0) >= 2 or used_degree.get(dst_id, 0) >= 2:
+                continue
+            edges.append(
+                {
+                    "source": src_id,
+                    "target": dst_id,
+                    "kind": "cross_bridge",
+                    "weight": round(score, 3),
+                    "label": reason,
+                }
+            )
+            used_degree[src_id] = used_degree.get(src_id, 0) + 1
+            used_degree[dst_id] = used_degree.get(dst_id, 0) + 1
+            cross_bridges += 1
+
+        avg_all_conf = (
+            round(sum(e["confidence"] for e in entries) / len(entries), 3) if entries else 0.0
+        )
+        return {
+            "summary": {
+                "total_nodes": len(nodes),
+                "total_edges": len(edges),
+                "total_entries": len(entries),
+                "total_channels": len(channel_ids_non_global),
+                "avg_confidence": avg_all_conf,
+                "cross_bridges": cross_bridges,
+            },
+            "heatmap": heatmap,
+            "nodes": nodes,
+            "edges": edges,
         }
 
 

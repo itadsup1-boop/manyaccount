@@ -899,6 +899,7 @@ class KnowledgeHarvester:
             source_type=kind_hint,
             source_label=f"{'YouTube' if is_yt else 'URL'}: {label}",
             gemini_fn=self._gemini_fn,
+            allow_heuristic_fallback=False,
         )
         self._record_harvested(
             channel_id=cid,
@@ -999,6 +1000,7 @@ class KnowledgeHarvester:
                         source_type="document",
                         source_label=f"Google Trends VN ({today_key})",
                         gemini_fn=self._gemini_fn,
+                        allow_heuristic_fallback=False,
                     )
                     total_created += int(distilled.get("created") or 0)
                     total_reinforced += int(distilled.get("reinforced") or 0)

@@ -445,6 +445,15 @@ class KnowledgeVaultTests(unittest.TestCase):
             self.assertEqual(r_eval.status_code, 200)
             self.assertEqual(len(r_eval.json()["validated"]), 1)
 
+            # Brain Map Graph endpoint
+            r_graph = client.get("/api/learning/knowledge/graph")
+            self.assertEqual(r_graph.status_code, 200)
+            g_data = r_graph.json()
+            self.assertIn("heatmap", g_data)
+            self.assertIn("nodes", g_data)
+            self.assertIn("edges", g_data)
+            self.assertGreaterEqual(g_data["summary"]["total_entries"], 1)
+
             # Delete entry
             r_del = client.delete(f"/api/learning/knowledge/{entry_id}")
             self.assertEqual(r_del.status_code, 200)

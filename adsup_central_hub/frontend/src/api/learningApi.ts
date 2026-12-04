@@ -40,6 +40,8 @@ export const learningApi = {
     if (params.limit) qs.set('limit', String(params.limit));
     return apiGet<T>(`/api/learning/knowledge?${qs.toString()}`);
   },
+  getKnowledgeGraph: <T = any>(includeArchived = false) =>
+    apiGet<T>(`/api/learning/knowledge/graph?include_archived=${includeArchived ? 'true' : 'false'}`),
   createKnowledge: <T = any>(payload: {
     channel_id: string;
     kind: string;
@@ -57,6 +59,7 @@ export const learningApi = {
     source_label?: string;
   }) => apiPost<T>('/api/learning/knowledge/distill', payload),
   backfillKnowledge: <T = any>() => apiPost<T>('/api/learning/knowledge/backfill', {}),
+  seedGlobalCraft: <T = any>() => apiPost<T>('/api/learning/knowledge/seed-craft', {}),
   searchKnowledgeRag: <T = any>(payload: {
     channel_id: string;
     query_text: string;

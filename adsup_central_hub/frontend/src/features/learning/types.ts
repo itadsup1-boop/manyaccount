@@ -77,7 +77,7 @@ export interface LearningNotice {
   text: string;
 }
 
-export type LearningSubTab = 'playbook' | 'knowledge' | 'audit' | 'optimizer';
+export type LearningSubTab = 'playbook' | 'knowledge' | 'brain_map' | 'audit' | 'optimizer';
 
 export type KnowledgeKind =
   | 'hook_pattern'
@@ -187,6 +187,67 @@ export const KNOWLEDGE_SOURCE_TYPE_LABELS: Record<KnowledgeSourceType, string> =
   url: 'Trang Web / Tài Liệu',
   youtube: 'YouTube (Phụ Đề)',
 };
+
+export interface KnowledgeHeatmapRow {
+  channel_id: string;
+  display_name: string;
+  total: number;
+  avg_confidence: number;
+  total_usage: number;
+  sources_count: number;
+  counts: Record<KnowledgeKind, number>;
+  hypotheses: {
+    active: number;
+    validated: number;
+    rejected: number;
+  };
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  type: 'core' | 'channel' | 'topic' | 'entry';
+  channel_id: string;
+  label: string;
+  count?: number;
+  avg_confidence?: number;
+  sources_count?: number;
+  tag?: string;
+  entry_id?: number;
+  kind?: KnowledgeKind;
+  title?: string;
+  content?: string;
+  example_text?: string;
+  tags?: string[];
+  source?: string;
+  confidence?: number;
+  wins_count?: number;
+  losses_count?: number;
+  usage_count?: number;
+  status?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+  kind: 'core_channel' | 'channel_topic' | 'belongs_to' | 'cross_bridge';
+  weight: number;
+  label?: string;
+}
+
+export interface KnowledgeGraphData {
+  summary: {
+    total_nodes: number;
+    total_edges: number;
+    total_entries: number;
+    total_channels: number;
+    avg_confidence: number;
+    cross_bridges: number;
+  };
+  heatmap: KnowledgeHeatmapRow[];
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
 
 export const SOURCE_LABELS: Record<string, string> = {
   article: 'Bài Báo',
