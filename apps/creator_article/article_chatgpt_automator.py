@@ -1516,11 +1516,11 @@ def analyze_article_with_chatgpt(
                         )
                     except Exception:
                         previous_json_text = ""
+                    prompt_value = ""
                     try:
                         prompt_box = page.locator(
                             "#prompt-textarea, [contenteditable='true']"
                         ).first
-                        prompt_value = ""
                         try:
                             prompt_value = prompt_box.input_value(timeout=1000) or ""
                         except Exception:
@@ -1536,8 +1536,9 @@ def analyze_article_with_chatgpt(
                         initial_user_msgs = page.locator('[data-message-author-role="user"]').count()
                     except Exception:
                         initial_user_msgs = 0
+                    had_prompt_text = len(prompt_value.strip()) >= 10 or int(inserted_chars or 0) >= 10
 
-                    def _article_prompt_submitted() -> bool:
+                    def _article_prompt_submitted(clicked_sel: str = "") -> bool:
                         try:
                             cur_url = str(getattr(page, "url", "") or "")
                             if "/c/" in cur_url and cur_url != initial_send_url:
@@ -1547,9 +1548,10 @@ def analyze_article_with_chatgpt(
                         try:
                             stop_loc = page.locator(
                                 '[data-testid="stop-button"], button[aria-label="Stop"], '
-                                'button[aria-label="Stop streaming"], button[aria-label="Dừng tạo"]'
+                                'button[aria-label="Stop streaming"], button[aria-label="Stop generating"], '
+                                'button[aria-label="Stop response"], button[aria-label="Dừng tạo"]'
                             ).first
-                            if stop_loc.count() > 0 and stop_loc.is_visible(timeout=300):
+                            if stop_loc.count() > 0 and stop_loc.is_visible(timeout=250):
                                 return True
                         except Exception:
                             pass
@@ -1559,70 +1561,102 @@ def analyze_article_with_chatgpt(
                         except Exception:
                             pass
                         try:
+                            if _assistant_message_count(page) > previous_assistant_count:
+                                return True
+                        except Exception:
+                            pass
+                        cur_box_len = -1
+                        try:
                             box = page.locator("#prompt-textarea, [contenteditable='true']").first
                             txt = ""
                             try:
                                 txt = box.input_value(timeout=500) or ""
                             except Exception:
                                 txt = box.inner_text(timeout=500) or ""
-                            if len(txt.strip()) <= 5 and len(prompt_value.strip()) >= 20:
+                            cur_box_len = len(txt.strip())
+                            if had_prompt_text and cur_box_len <= 5:
                                 return True
                         except Exception:
                             pass
+                        if clicked_sel and cur_box_len <= 5:
+                            try:
+                                btn_check = page.locator(clicked_sel).first
+                                if btn_check.count() == 0 or not btn_check.is_visible(timeout=250):
+                                    return True
+                            except Exception:
+                                return True
                         return False
+
+                    def _wait_article_submitted(clicked_sel: str = "", wait_sec: float = 3.0) -> bool:
+                        dl = time.time() + max(0.4, wait_sec)
+                        while time.time() < dl:
+                            if _article_prompt_submitted(clicked_sel):
+                                return True
+                            time.sleep(0.25)
+                        return _article_prompt_submitted(clicked_sel)
 
                     sent = False
                     for selector in send_selectors:
                         try:
                             button = page.locator(selector).first
-                            if not button.is_visible(timeout=1500):
+                            if button.count() == 0 or not button.is_visible(timeout=600):
                                 continue
-                            if not button.is_enabled(timeout=1000):
+                            if not button.is_enabled(timeout=600):
                                 continue
                             if str(button.get_attribute("aria-disabled") or "").strip().lower() == "true":
                                 continue
+                            box_coords = None
+                            try:
+                                box_coords = button.bounding_box()
+                            except Exception:
+                                box_coords = None
                             button.click(timeout=5000)
-                            time.sleep(1.5)
-                            if not _article_prompt_submitted():
-                                try:
-                                    box = button.bounding_box()
-                                    if box and box.get("width", 0) > 0:
-                                        page.mouse.click(
-                                            box["x"] + box["width"] / 2.0,
-                                            box["y"] + box["height"] / 2.0,
-                                        )
-                                        time.sleep(1.5)
-                                except Exception:
-                                    pass
-                            if not _article_prompt_submitted():
-                                try:
-                                    page.evaluate(
-                                        """(sel) => {
-                                            const btn = document.querySelector(sel);
-                                            if (!btn) return;
-                                            const form = btn.closest('form');
-                                            if (form && typeof form.requestSubmit === 'function') {
-                                                try { form.requestSubmit(btn); return; } catch (e) {}
-                                            }
-                                            btn.click();
-                                        }""",
-                                        selector,
-                                    )
-                                    time.sleep(1.5)
-                                except Exception:
-                                    pass
-                            if _article_prompt_submitted():
+                            if _wait_article_submitted(selector, 3.0):
                                 sent = True
                                 print(f"      ✅ Đã nhấn nút Send ({selector})")
                                 break
+                            if box_coords and box_coords.get("width", 0) > 0:
+                                try:
+                                    page.mouse.click(
+                                        box_coords["x"] + box_coords["width"] / 2.0,
+                                        box_coords["y"] + box_coords["height"] / 2.0,
+                                    )
+                                    if _wait_article_submitted(selector, 2.5):
+                                        sent = True
+                                        print(f"      ✅ Đã gửi bằng mouse click ({selector})")
+                                        break
+                                except Exception:
+                                    pass
+                            try:
+                                page.evaluate(
+                                    """(sel) => {
+                                        const btn = document.querySelector(sel);
+                                        if (!btn) return;
+                                        const form = btn.closest('form');
+                                        if (form && typeof form.requestSubmit === 'function') {
+                                            try { form.requestSubmit(btn); return; } catch (e) {}
+                                        }
+                                        btn.click();
+                                    }""",
+                                    selector,
+                                )
+                                if _wait_article_submitted(selector, 2.5):
+                                    sent = True
+                                    print(f"      ✅ Đã gửi bằng requestSubmit ({selector})")
+                                    break
+                            except Exception:
+                                pass
                         except Exception:
+                            if _article_prompt_submitted(selector):
+                                sent = True
+                                print(f"      ✅ Đã xác nhận gửi sau click ({selector})")
+                                break
                             continue
                     if not sent:
                         print("      ⚠️ Nút Send chưa xác nhận gửi, dùng Enter để gửi...")
                         _focus_prompt_box(page, timeout=8000)
                         page.keyboard.press("Enter")
-                        time.sleep(1.5)
-                        if not _article_prompt_submitted():
+                        if not _wait_article_submitted("", 3.0):
                             raise RuntimeError("Không xác nhận được ChatGPT đã gửi prompt bài báo")
                     chat_url = remember_active_chat_url(
                         page, chat_url, timeout_seconds=15
@@ -1687,6 +1721,35 @@ def analyze_article_with_chatgpt(
                     "      ❌ Không lấy được phản hồi hoàn chỉnh sau "
                     f"{MAX_RESPONSE_RECOVERY_RETRIES} lần thử."
                 )
+                try:
+                    debug_dir = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
+                    os.makedirs(debug_dir, exist_ok=True)
+                    cur_url = str(getattr(page, "url", "") or "")
+                    body_tail = ""
+                    try:
+                        body_tail = (page.locator("body").inner_text(timeout=2000) or "")[-4000:]
+                    except Exception:
+                        pass
+                    dbg_file = os.path.join(
+                        debug_dir,
+                        f"article_reader_debug_{int(time.time())}_{clean_id or 'general'}.json",
+                    )
+                    with open(dbg_file, "w", encoding="utf-8") as df:
+                        json.dump(
+                            {
+                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                "profile_id": clean_id,
+                                "url": cur_url,
+                                "assistant_count": _assistant_message_count(page),
+                                "body_tail": body_tail,
+                            },
+                            df,
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    print(f"         🧪 Article reader debug: {dbg_file}")
+                except Exception:
+                    pass
                 context.close()
                 return None
 

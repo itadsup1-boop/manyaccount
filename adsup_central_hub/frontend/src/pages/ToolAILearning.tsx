@@ -1,6 +1,7 @@
-import { BrainCircuit, FileJson, Lock, RefreshCw, Sparkles } from 'lucide-react';
+import { BookOpen, BrainCircuit, FileJson, Lock, RefreshCw, Sparkles } from 'lucide-react';
 import { ChatGPTAuditPanel, PromptOptimizerPanel } from '../components/ChatGPTAuditAndOptimizer';
 import { ChannelSelectorGrid } from '../features/learning/components/ChannelSelectorGrid';
+import { KnowledgeVaultPanel } from '../features/learning/components/KnowledgeVaultPanel';
 import { PlaybookAndPerformancePanel } from '../features/learning/components/PlaybookAndPerformancePanel';
 import { useAILearningController } from '../features/learning/useAILearningController';
 
@@ -142,6 +143,25 @@ export default function ToolAILearning() {
             </button>
             <button
               type="button"
+              onClick={() => ctrl.setActiveSubTab('knowledge')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '8px 14px',
+                borderRadius: 8,
+                border: 'none',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: ctrl.activeSubTab === 'knowledge' ? '#0284c7' : 'transparent',
+                color: ctrl.activeSubTab === 'knowledge' ? '#fff' : '#475569',
+              }}
+            >
+              <BookOpen size={15} /> Kho Tri Thức & Giả Thuyết (RAG)
+            </button>
+            <button
+              type="button"
               onClick={() => ctrl.setActiveSubTab('audit')}
               style={{
                 display: 'inline-flex',
@@ -180,6 +200,12 @@ export default function ToolAILearning() {
             </button>
           </div>
 
+          {ctrl.activeSubTab === 'knowledge' && (
+            <KnowledgeVaultPanel
+              channelId={ctrl.current.channel_id}
+              channelDisplayName={ctrl.current.display_name}
+            />
+          )}
           {ctrl.activeSubTab === 'audit' && <ChatGPTAuditPanel channelId={ctrl.current.channel_id} />}
           {ctrl.activeSubTab === 'optimizer' && <PromptOptimizerPanel channelId={ctrl.current.channel_id} />}
 

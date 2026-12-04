@@ -8,6 +8,15 @@ from shared.core.channel_learning import (
     load_prompt_learning,
     load_prompt_learning_bundle,
 )
+from shared.core.knowledge_harvester import (
+    KnowledgeHarvester,
+    run_daily_knowledge_harvest,
+)
+from shared.core.knowledge_vault import (
+    DEFAULT_KNOWLEDGE_DB_PATH,
+    KnowledgeVault,
+    format_rag_knowledge_block,
+)
 from shared.core.production_ledger import (
     DEFAULT_LEDGER_PATH,
     extract_content_tags,
@@ -26,12 +35,17 @@ from shared.services.performance_store import (
 
 __all__ = [
     "DEFAULT_CHANNEL_LEARNING_PATH",
+    "DEFAULT_KNOWLEDGE_DB_PATH",
     "DEFAULT_LEDGER_PATH",
     "DEFAULT_PLAYBOOKS_PATH",
     "DEFAULT_PERFORMANCE_DB",
     "ChannelLearningStore",
+    "KnowledgeHarvester",
+    "KnowledgeVault",
     "SelfLearningStore",
     "PerformanceStore",
+    "format_rag_knowledge_block",
+    "run_daily_knowledge_harvest",
     "load_prompt_learning",
     "load_prompt_learning_bundle",
     "extract_content_tags",

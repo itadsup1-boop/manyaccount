@@ -147,6 +147,28 @@ def build_editorial_polish_prompt(
         else ""
     )
 
+    rag_block = ""
+    if str(os.environ.get("KNOWLEDGE_VAULT_ENABLED", "on")).strip().lower() not in {"0", "false", "off", "no"}:
+        try:
+            from shared.core.knowledge_vault import format_rag_knowledge_block
+
+            rag_query = " ".join(
+                part
+                for part in (
+                    _compact(draft_result.get("title_tiktok")),
+                    _compact(draft_result.get("selected_hook") or draft_result.get("hook")),
+                    _compact(caption)[:240],
+                    _compact(article_content)[:300],
+                    draft_script[:300],
+                )
+                if part
+            )
+            rag_text = format_rag_knowledge_block(channel_id, query_text=rag_query, top_k=5)
+            if rag_text:
+                rag_block = f"\nKHO TRI THỨC NGỮ CẢNH TÍCH LŨY (RAG):\n{rag_text}\n"
+        except Exception:
+            rag_block = ""
+
     fact_parts: list[str] = []
     if _compact(caption):
         fact_parts.append(f"- Caption / Tiêu đề gốc: {_compact(caption)[:600]}")
@@ -214,6 +236,7 @@ def build_editorial_polish_prompt(
         + "\n".join(channel_block_lines)
         + "\n"
         + learning_block
+        + rag_block
         + "\nQUY TẮC BẮT BUỘC:\n"
         + task_rules
         + "- **100% tiếng Việt có dấu chuẩn**, không viết tắt (`không` thay vì `ko`, `thành phố Hồ Chí Minh` thay vì `TPHCM`), không emoji.\n"

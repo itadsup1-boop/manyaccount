@@ -590,6 +590,30 @@ def build_prompt(
             + "\n(Chỉ áp dụng cho góc kể chuyện & văn phong; không được bịa dữ kiện nguồn.)"
         )
 
+    rag_enabled = str(os.environ.get("KNOWLEDGE_VAULT_ENABLED", "on")).strip().lower() not in {
+        "0",
+        "false",
+        "off",
+        "no",
+    }
+    if rag_enabled and performance_lessons is None:
+        try:
+            from shared.core.knowledge_vault import format_rag_knowledge_block
+
+            rag_block = format_rag_knowledge_block(
+                channel_id,
+                query_text=task_input,
+                top_k=5,
+            )
+        except Exception:
+            rag_block = ""
+        if rag_block:
+            sections.append(
+                "KHO TRI THỨC NGỮ CẢNH & KINH NGHIỆM TÍCH LŨY (RAG)\n"
+                + rag_block
+                + "\n(Tri thức được truy hồi đúng ngữ cảnh bài hiện tại — ưu tiên áp dụng cho góc mở, cấu trúc kể chuyện và né lỗi flop; không bịa dữ kiện nguồn.)"
+            )
+
     try:
         from shared.core.prompt_audit_optimizer import load_active_prompt_directive
 

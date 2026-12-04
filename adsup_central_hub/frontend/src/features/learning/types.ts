@@ -77,7 +77,116 @@ export interface LearningNotice {
   text: string;
 }
 
-export type LearningSubTab = 'playbook' | 'audit' | 'optimizer';
+export type LearningSubTab = 'playbook' | 'knowledge' | 'audit' | 'optimizer';
+
+export type KnowledgeKind =
+  | 'hook_pattern'
+  | 'editorial_rule'
+  | 'domain_knowledge'
+  | 'competitor_insight'
+  | 'anti_pattern';
+
+export interface KnowledgeEntry {
+  id: number;
+  channel_id: string;
+  kind: KnowledgeKind;
+  title: string;
+  content: string;
+  example_text: string;
+  tags: string[];
+  source: string;
+  confidence: number;
+  wins_count: number;
+  losses_count: number;
+  usage_count: number;
+  status: 'active' | 'testing' | 'archived';
+  created_at: string;
+  updated_at: string;
+  last_verified_at: string;
+  relevance_score?: number;
+  final_score?: number;
+  scope?: 'channel' | 'global' | 'cross_channel';
+}
+
+export interface KnowledgeStats {
+  total_active: number;
+  channel_active: number;
+  global_active: number;
+  avg_confidence: number;
+  by_kind: Record<string, number>;
+  hypotheses: {
+    active: number;
+    validated: number;
+    rejected: number;
+  };
+}
+
+export interface KnowledgeRagResult {
+  channel_id: string;
+  cold_start_transfer: boolean;
+  items: KnowledgeEntry[];
+  rules_and_knowledge: KnowledgeEntry[];
+  winning_patterns: KnowledgeEntry[];
+  anti_patterns: KnowledgeEntry[];
+}
+
+export interface LearningHypothesis {
+  id: number;
+  channel_id: string;
+  hypothesis: string;
+  target_metric: 'median_views' | 'median_score' | 'shares_per_1k';
+  baseline_value: number;
+  observed_value: number | null;
+  delta_pct: number | null;
+  status: 'active' | 'validated' | 'rejected';
+  linked_entry_id: number | null;
+  min_wait_hours: number;
+  evidence_note: string;
+  created_at: string;
+  evaluated_at: string;
+}
+
+export const KNOWLEDGE_KIND_LABELS: Record<KnowledgeKind, string> = {
+  hook_pattern: 'Mẫu Hook Thắng',
+  editorial_rule: 'Quy Tắc Biên Tập',
+  domain_knowledge: 'Kiến Thức Chuyên Ngành',
+  competitor_insight: 'Chiến Lược Đối Thủ',
+  anti_pattern: 'Lỗi Flop Cần Né',
+};
+
+export type KnowledgeSourceType = 'rss' | 'google_trends' | 'url' | 'youtube';
+
+export interface KnowledgeSourceItem {
+  id: number;
+  channel_id: string;
+  source_type: KnowledgeSourceType;
+  label: string;
+  url: string;
+  enabled: boolean;
+  max_items_per_run: number;
+  last_harvested_at: string;
+  last_status: string;
+  last_error: string;
+  total_entries_created: number;
+  created_at: string;
+}
+
+export interface HarvestHistoryItem {
+  url_hash: string;
+  channel_id: string;
+  url: string;
+  title: string;
+  source_id: number | null;
+  entries_created: number;
+  harvested_at: string;
+}
+
+export const KNOWLEDGE_SOURCE_TYPE_LABELS: Record<KnowledgeSourceType, string> = {
+  rss: 'RSS Báo Chuyên Ngành',
+  google_trends: 'Google Trends VN',
+  url: 'Trang Web / Tài Liệu',
+  youtube: 'YouTube (Phụ Đề)',
+};
 
 export const SOURCE_LABELS: Record<string, string> = {
   article: 'Bài Báo',

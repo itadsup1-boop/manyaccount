@@ -583,15 +583,80 @@ def _normalize_critic_output(
     }
 
 
+def _find_last_real_playbook(state: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """Tìm Playbook Gemini gần nhất (không phải statistical_fallback) để bảo toàn tri thức khi API lỗi."""
+    if not isinstance(state, Mapping):
+        return None
+    candidates: list[Mapping[str, Any]] = []
+    active = state.get("active_playbook")
+    if isinstance(active, Mapping):
+        candidates.append(active)
+    versions = state.get("versions")
+    if isinstance(versions, list):
+        candidates.extend(v for v in reversed(versions) if isinstance(v, Mapping))
+    for pb in candidates:
+        model_used = str(pb.get("model_used") or "").strip()
+        if model_used and model_used != "statistical_fallback":
+            has_lessons = bool(pb.get("prompt_lessons") or pb.get("do_rules") or pb.get("winning_hooks"))
+            if has_lessons:
+                return pb
+    return None
+
+
 def _build_heuristic_playbook(
     channel_metrics: Mapping[str, Any],
     *,
     channel_id: str = "",
+    previous_playbook: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Playbook dự phòng thuần thống kê khi chưa có/lỗi Gemini API key."""
+    """Playbook dự phòng khi Gemini API lỗi.
+
+    Nếu kênh đã từng có Playbook học từ Gemini trước đó (`previous_playbook`),
+    ưu tiên BẢO TOÀN nguyên vẹn các bài học thật (`do_rules`, `avoid_rules`,
+    `winning_hooks`, `losing_examples`, `prompt_lessons`) và chỉ cập nhật số liệu
+    mới — tuyệt đối không ghi đè xóa mất tri thức đã học bằng văn mẫu chung chung.
+    """
     top_videos = (channel_metrics.get("top_videos") or [])[:5]
     best_hours = [int(h["hour"]) for h in (channel_metrics.get("best_posting_hours") or [])[:3] if "hour" in h]
     sources = channel_metrics.get("source_breakdown") or []
+    source_advice = ""
+    attributed = [s for s in sources if s.get("source_type") != "unattributed" and s.get("count", 0) >= 2]
+    if attributed:
+        best_src = attributed[0]
+        source_advice = (
+            f"Nguồn '{best_src['source_type']}' đang dẫn đầu với median {best_src['median_views']} views "
+            f"và điểm {best_src['median_score']}/100."
+        )
+
+    prev = previous_playbook if isinstance(previous_playbook, Mapping) else None
+    prev_is_real = bool(
+        prev
+        and str(prev.get("model_used") or "").strip() not in {"", "statistical_fallback"}
+        and (prev.get("prompt_lessons") or prev.get("do_rules"))
+    )
+    if prev_is_real and prev is not None:
+        preserved = _normalize_critic_output(
+            {
+                "summary": (
+                    f"Cập nhật số liệu mới ({channel_metrics.get('total_videos', 0)} video, "
+                    f"median {channel_metrics.get('median_views', 0)} views) và BẢO TOÀN bài học Gemini "
+                    f"từ bản v{prev.get('version', '?')} do API tạm thời gián đoạn."
+                ),
+                "do_rules": list(prev.get("do_rules") or []),
+                "avoid_rules": list(prev.get("avoid_rules") or []),
+                "winning_hooks": list(prev.get("winning_hooks") or []),
+                "losing_examples": list(prev.get("losing_examples") or []),
+                "source_advice": source_advice or str(prev.get("source_advice") or ""),
+                "prompt_lessons": list(prev.get("prompt_lessons") or []),
+            },
+            channel_metrics=channel_metrics,
+            model_used="statistical_fallback",
+            channel_id=channel_id,
+        )
+        preserved["preserved_from_version"] = prev.get("version")
+        preserved["preserved_from_model"] = prev.get("model_used")
+        return preserved
+
     winning_hooks = [
         str(v.get("hook") or v.get("title") or "").strip()[:120]
         for v in top_videos[:3]
@@ -611,14 +676,6 @@ def _build_heuristic_playbook(
         "Tránh câu mở đầu chung chung, vòng vo không nêu sự việc cụ thể trong 2 giây đầu.",
         "Tránh lặp lại chủ đề đã bão hòa trong 48 giờ gần nhất.",
     ]
-    source_advice = ""
-    attributed = [s for s in sources if s.get("source_type") != "unattributed" and s.get("count", 0) >= 2]
-    if attributed:
-        best_src = attributed[0]
-        source_advice = (
-            f"Nguồn '{best_src['source_type']}' đang dẫn đầu với median {best_src['median_views']} views "
-            f"và điểm {best_src['median_score']}/100."
-        )
     return _normalize_critic_output(
         {
             "summary": (
@@ -938,6 +995,7 @@ def run_critic_for_channel(
     metrics_path: str | Path = DEFAULT_SYNCED_METRICS_PATH,
     gemini_fn: Callable[[str], tuple[dict[str, Any], str]] | None = None,
     auto_sync_if_missing: bool = True,
+    knowledge_db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Chạy 1 phiên tự học (Critic Agent) cho 1 kênh cụ thể."""
     store = store or SelfLearningStore()
@@ -957,10 +1015,11 @@ def run_critic_for_channel(
     store.check_auto_rollback(channel_id, float(ch_metrics.get("median_score", 0.0) or 0.0))
 
     prev_state = store.get_channel(channel_id)
+    last_real_playbook = _find_last_real_playbook(prev_state)
     prompt = build_critic_prompt(
         channel_id,
         ch_metrics,
-        previous_playbook=prev_state.get("active_playbook"),
+        previous_playbook=last_real_playbook or prev_state.get("active_playbook"),
     )
 
     caller = gemini_fn or call_gemini_text_json
@@ -974,14 +1033,52 @@ def run_critic_for_channel(
             channel_id=channel_id,
         )
     except Exception as exc:
-        warning = f"Gemini API chưa phản hồi ({exc}) → dùng bản tổng hợp thống kê dự phòng."
-        playbook = _build_heuristic_playbook(ch_metrics, channel_id=channel_id)
+        warning = (
+            f"Gemini API chưa phản hồi ({exc}) → đã bảo toàn bài học Gemini gần nhất và cập nhật số liệu mới."
+            if last_real_playbook
+            else f"Gemini API chưa phản hồi ({exc}) → dùng bản tổng hợp thống kê dự phòng."
+        )
+        playbook = _build_heuristic_playbook(
+            ch_metrics,
+            channel_id=channel_id,
+            previous_playbook=last_real_playbook,
+        )
 
     updated_state = store.propose_playbook(channel_id, playbook)
+
+    # Đồng bộ tri thức dài hạn vào KnowledgeVault + kiểm chứng giả thuyết tự động
+    vault_sync: dict[str, Any] = {"created": 0, "reinforced": 0}
+    hypotheses_eval: dict[str, Any] = {"validated": [], "rejected": [], "pending": []}
+    try:
+        from shared.core.knowledge_vault import DEFAULT_KNOWLEDGE_DB_PATH, KnowledgeVault
+
+        vault = KnowledgeVault(db_path=knowledge_db_path or DEFAULT_KNOWLEDGE_DB_PATH)
+        hypotheses_eval = vault.evaluate_hypotheses({channel_id: ch_metrics})
+        vault_sync = vault.sync_playbook(channel_id, playbook, source="critic_auto")
+        if (
+            str(playbook.get("model_used") or "").strip() != "statistical_fallback"
+            and playbook.get("prompt_lessons")
+        ):
+            top_lesson = str(playbook["prompt_lessons"][0]).strip()
+            linked_ids = vault_sync.get("entry_ids") or []
+            if len(top_lesson) >= 8:
+                vault.create_hypothesis(
+                    channel_id=channel_id,
+                    hypothesis=f"Áp dụng quy tắc mới: {top_lesson}",
+                    target_metric="median_views",
+                    baseline_value=float(ch_metrics.get("median_views", 0.0) or 0.0),
+                    linked_entry_id=int(linked_ids[0]) if linked_ids else None,
+                    min_wait_hours=48,
+                )
+    except Exception:
+        pass
+
     return {
         "channel_id": channel_id,
         "state": updated_state,
         "warning": warning,
+        "vault_sync": vault_sync,
+        "hypotheses_eval": hypotheses_eval,
     }
 
 

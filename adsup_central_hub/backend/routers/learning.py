@@ -49,6 +49,36 @@ def start_daily_self_learning_scheduler():
 
     threading.Thread(target=_loop, daemon=True, name="adsup-daily-self-learning").start()
 
+    if str(os.environ.get("AUTO_DAILY_KNOWLEDGE_HARVEST", "on")).strip().lower() not in {"0", "false", "off", "no"}:
+        harvest_interval_hours = max(6.0, float(os.environ.get("KNOWLEDGE_HARVEST_HOURS", "24") or "24"))
+
+        def _harvest_loop():
+            time.sleep(150)
+            from shared.core.knowledge_harvester import KnowledgeHarvester
+
+            stamp_path = Path(PROJECT_ROOT) / "data" / "knowledge_harvest_last_run.txt"
+            while True:
+                try:
+                    age_hours = (
+                        (time.time() - stamp_path.stat().st_mtime) / 3600.0
+                        if stamp_path.is_file()
+                        else 999.0
+                    )
+                    if age_hours >= harvest_interval_hours:
+                        print(f"📚 [AUTO-HARVEST] Bắt đầu thu hoạch tri thức RSS & Google Trends VN (sau {age_hours:.1f}h)...")
+                        res = KnowledgeHarvester().harvest_channel(channel_id=None)
+                        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+                        stamp_path.write_text(str(res.get("ran_at") or ""), encoding="utf-8")
+                        print(
+                            f"✅ [AUTO-HARVEST] Hoàn tất: {res.get('sources_ran', 0)} nguồn, "
+                            f"+{res.get('created', 0)} thẻ mới, củng cố {res.get('reinforced', 0)} thẻ."
+                        )
+                except Exception as err:
+                    print(f"⚠️ [AUTO-HARVEST] Lỗi thu hoạch tri thức định kỳ: {err}")
+                time.sleep(3600)
+
+        threading.Thread(target=_harvest_loop, daemon=True, name="adsup-daily-knowledge-harvest").start()
+
 
 @router.post("/api/chatgpt/chrome")
 def open_shared_chatgpt_chrome():
@@ -391,3 +421,333 @@ def rollback_channel_prompt_optimization(channel_id: str):
 
     state = PromptDirectiveStore().rollback(channel_id)
     return {"status": "success", "state": state}
+
+
+# ==============================================================================
+# Long-Term Knowledge Vault (RAG), Active Distillation & Hypothesis Verification
+# ==============================================================================
+
+
+@router.get("/api/learning/knowledge")
+def list_learning_knowledge(
+    channel_id: str = "",
+    kind: str = "",
+    status: str = "",
+    q: str = "",
+    include_global: bool = True,
+    limit: int = 120,
+):
+    """Danh sách thẻ tri thức dài hạn + thống kê tổng quan Kho Tri Thức."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    vault = KnowledgeVault()
+    items = vault.list_entries(
+        channel_id=channel_id or None,
+        kind=kind or None,
+        status=status or None,
+        query=q,
+        include_global=include_global,
+        limit=limit,
+    )
+    stats = vault.get_stats(channel_id=channel_id or None)
+    return {"items": items, "stats": stats}
+
+
+@router.post("/api/learning/knowledge")
+def create_or_reinforce_knowledge(payload: dict):
+    """Thêm 1 thẻ tri thức thủ công (hoặc củng cố thẻ trùng ý đã có)."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    kind = str(payload.get("kind") or "editorial_rule").strip()
+    content = str(payload.get("content") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    example_text = str(payload.get("example_text") or "").strip()
+    raw_tags = payload.get("tags")
+    if isinstance(raw_tags, str):
+        tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+    elif isinstance(raw_tags, list):
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+    else:
+        tags = []
+    source = str(payload.get("source") or "operator_note").strip()
+    confidence = payload.get("confidence")
+    try:
+        entry, created = KnowledgeVault().upsert_entry(
+            channel_id=channel_id,
+            kind=kind,
+            content=content,
+            title=title,
+            example_text=example_text,
+            tags=tags,
+            source=source,
+            confidence=float(confidence) if confidence is not None else None,
+        )
+        return {"status": "success", "created": created, "entry": entry}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/learning/knowledge/distill")
+def distill_learning_knowledge(payload: dict):
+    """Nạp tài liệu dài hoặc kịch bản đối thủ viral để AI tự bóc tách thành các thẻ tri thức."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    raw_text = str(payload.get("raw_text") or "").strip()
+    source_type = str(payload.get("source_type") or "document").strip()
+    source_label = str(payload.get("source_label") or "").strip()
+    try:
+        res = KnowledgeVault().distill_raw_knowledge(
+            channel_id=channel_id,
+            raw_text=raw_text,
+            source_type=source_type,
+            source_label=source_label,
+        )
+        return {"status": "success", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi bóc tách tri thức: {exc}")
+
+
+@router.post("/api/learning/knowledge/backfill")
+def backfill_learning_knowledge():
+    """Khôi phục và nạp toàn bộ bài học Gemini thật từ lịch sử ai_learning_playbooks.json."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    try:
+        res = KnowledgeVault().backfill_from_playbooks()
+        return {"status": "success", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi backfill Kho Tri Thức: {exc}")
+
+
+@router.post("/api/learning/knowledge/search")
+def search_learning_knowledge_rag(payload: dict):
+    """Kiểm thử truy hồi RAG ngữ cảnh cho 1 tiêu đề / nội dung tin sắp làm."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    query_text = str(payload.get("query_text") or "").strip()
+    top_k = max(1, min(12, int(payload.get("top_k") or 6)))
+    result = KnowledgeVault().retrieve_relevant(
+        channel_id,
+        query_text=query_text,
+        top_k=top_k,
+        record_usage=False,
+    )
+    return {"status": "success", **result}
+
+
+@router.post("/api/learning/knowledge/{entry_id}/feedback")
+def feedback_learning_knowledge(entry_id: int, payload: dict):
+    """Tăng/giảm độ tin cậy hoặc lưu trữ/khôi phục 1 thẻ tri thức."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    action = str(payload.get("action") or "").strip().lower()
+    try:
+        entry = KnowledgeVault().apply_feedback(entry_id, action)
+        return {"status": "success", "entry": entry}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/api/learning/knowledge/{entry_id}")
+def delete_learning_knowledge(entry_id: int):
+    """Xóa vĩnh viễn 1 thẻ tri thức khỏi Kho Tri Thức."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    deleted = KnowledgeVault().delete_entry(entry_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tri thức #{entry_id}.")
+    return {"status": "success", "deleted_id": entry_id}
+
+
+@router.get("/api/learning/hypotheses")
+def list_learning_hypotheses(channel_id: str = "", status: str = "", limit: int = 60):
+    """Danh sách giả thuyết biên tập đang theo dõi và kết quả kiểm chứng."""
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    items = KnowledgeVault().list_hypotheses(
+        channel_id=channel_id or None,
+        status=status or None,
+        limit=limit,
+    )
+    return {"items": items}
+
+
+@router.post("/api/learning/hypotheses")
+def create_learning_hypothesis(payload: dict):
+    """Tạo mới 1 giả thuyết biên tập gắn với mốc baseline hiệu suất hiện tại của kênh."""
+    from shared.core.knowledge_vault import KnowledgeVault
+    from shared.core.metrics_collector import load_synced_metrics
+
+    channel_id = str(payload.get("channel_id") or "").strip()
+    if not channel_id:
+        raise HTTPException(status_code=400, detail="Cần chọn channel_id cho giả thuyết.")
+    hypothesis = str(payload.get("hypothesis") or "").strip()
+    target_metric = str(payload.get("target_metric") or "median_views").strip()
+    min_wait_hours = int(payload.get("min_wait_hours") or 48)
+    linked_entry_id = payload.get("linked_entry_id")
+
+    baseline_value = payload.get("baseline_value")
+    if baseline_value is None:
+        synced = load_synced_metrics()
+        ch_metrics = (synced.get("channels") or {}).get(channel_id) or {}
+        baseline_value = float(ch_metrics.get(target_metric, 0.0) or 0.0)
+    try:
+        item = KnowledgeVault().create_hypothesis(
+            channel_id=channel_id,
+            hypothesis=hypothesis,
+            target_metric=target_metric,
+            baseline_value=float(baseline_value or 0.0),
+            linked_entry_id=int(linked_entry_id) if linked_entry_id is not None else None,
+            min_wait_hours=min_wait_hours,
+        )
+        return {"status": "success", "hypothesis": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/learning/hypotheses/evaluate")
+def evaluate_learning_hypotheses(payload: dict | None = None):
+    """Đối chiếu giả thuyết đang chạy với số liệu Analytics mới nhất để xác nhận hoặc bác bỏ."""
+    from shared.core.knowledge_vault import KnowledgeVault
+    from shared.core.metrics_collector import load_synced_metrics
+
+    force = bool((payload or {}).get("force", False))
+    synced = load_synced_metrics()
+    channels_metrics = synced.get("channels") or {}
+    res = KnowledgeVault().evaluate_hypotheses(channels_metrics, force_evaluate=force)
+    return {"status": "success", **res}
+
+
+# ==============================================================================
+# Auto-Knowledge Harvester (URL / RSS / YouTube Subtitles / Google Trends VN)
+# ==============================================================================
+
+
+@router.get("/api/learning/knowledge/sources")
+def list_knowledge_sources(channel_id: str = "", include_global: bool = True, history_limit: int = 20):
+    """Danh sách nguồn tự học (RSS / Google Trends / URL / YouTube) và lịch sử URL đã học."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    harvester = KnowledgeHarvester()
+    harvester.ensure_default_sources()
+    items = harvester.list_sources(
+        channel_id=channel_id or None,
+        include_global=include_global,
+    )
+    history = harvester.list_harvest_history(
+        channel_id=channel_id or None,
+        limit=history_limit,
+    )
+    return {"items": items, "history": history}
+
+
+@router.post("/api/learning/knowledge/sources")
+def add_knowledge_source(payload: dict):
+    """Đăng ký thêm 1 nguồn RSS / Google Trends / URL / YouTube tự động thu hoạch."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    url = str(payload.get("url") or "").strip()
+    source_type = str(payload.get("source_type") or "").strip()
+    label = str(payload.get("label") or "").strip()
+    max_items = int(payload.get("max_items_per_run") or 2)
+    try:
+        src, created = KnowledgeHarvester().add_source(
+            channel_id=channel_id,
+            url=url,
+            source_type=source_type,
+            label=label,
+            max_items_per_run=max_items,
+        )
+        return {"status": "success", "created": created, "source": src}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/learning/knowledge/sources/seed-defaults")
+def seed_default_knowledge_sources():
+    """Khôi phục bộ nguồn RSS chuyên ngành & Google Trends VN mặc định cho 6 kênh."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    res = KnowledgeHarvester().seed_default_sources()
+    return {"status": "success", **res}
+
+
+@router.post("/api/learning/knowledge/sources/{source_id}/toggle")
+def toggle_knowledge_source(source_id: int, payload: dict):
+    """Bật/tắt 1 nguồn tự học."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    enabled = bool(payload.get("enabled", True))
+    try:
+        src = KnowledgeHarvester().toggle_source(source_id, enabled)
+        return {"status": "success", "source": src}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/api/learning/knowledge/sources/{source_id}")
+def delete_knowledge_source(source_id: int):
+    """Xóa 1 nguồn tự học."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    deleted = KnowledgeHarvester().delete_source(source_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy nguồn học #{source_id}.")
+    return {"status": "success", "deleted_id": source_id}
+
+
+@router.post("/api/learning/knowledge/sources/{source_id}/run")
+def run_single_knowledge_source(source_id: int):
+    """Chạy thu hoạch ngay lập tức cho 1 nguồn RSS / Google Trends / URL / YouTube."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    try:
+        res = KnowledgeHarvester().harvest_source(source_id)
+        return {"status": "success", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi thu hoạch nguồn: {exc}")
+
+
+@router.post("/api/learning/knowledge/harvest-url")
+def harvest_single_knowledge_url(payload: dict):
+    """Học tức thì từ 1 đường link bài báo / tài liệu web hoặc video YouTube (lấy phụ đề)."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    url = str(payload.get("url") or "").strip()
+    source_label = str(payload.get("source_label") or "").strip()
+    force = bool(payload.get("force", False))
+    try:
+        res = KnowledgeHarvester().harvest_single_url(
+            channel_id=channel_id,
+            url=url,
+            source_label=source_label,
+            force=force,
+            check_topic=False,
+        )
+        return {"status": "success", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi cào & học từ link: {exc}")
+
+
+@router.post("/api/learning/knowledge/harvest-run")
+def run_channel_knowledge_harvest(payload: dict | None = None):
+    """Chạy thu hoạch toàn bộ nguồn đang bật cho 1 kênh (hoặc toàn hệ thống nếu để trống channel_id)."""
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    channel_id = str((payload or {}).get("channel_id") or "").strip() or None
+    try:
+        res = KnowledgeHarvester().harvest_channel(channel_id=channel_id)
+        return {"status": "success", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi thu hoạch tự động: {exc}")
