@@ -23,7 +23,7 @@ import tempfile
 import threading
 from typing import Any
 
-from apps.creator_vnego.channel_router import get_effective_channel_rules
+from shared.core.channels.router import get_effective_channel_rules
 from apps.creator_vnego.config import (
     ALL_NEWS_SOURCES,
     ALL_VNEGO_CATEGORIES,

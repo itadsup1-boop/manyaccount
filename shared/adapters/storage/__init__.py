@@ -1,0 +1,43 @@
+"""Storage adapters (filesystem production jobs, JSON/JSONL, SQLite)."""
+
+from shared.adapters.storage.production_job_repo import (
+    ARTIFACTS,
+    DEFAULT_JOBS_DIR,
+    JOB_ID_RE,
+    JOBS_DIR,
+    FileSystemProductionJobRepository,
+    _atomic_write_json,
+    _safe_job_dir,
+    approve_job,
+    compute_job_id,
+    get_default_job_service,
+    job_exists,
+    job_file_path,
+    list_jobs,
+    load_job,
+    load_job_artifact,
+    save_job,
+    set_job_status,
+    transition_job_status,
+)
+
+__all__ = [
+    "ARTIFACTS",
+    "DEFAULT_JOBS_DIR",
+    "JOB_ID_RE",
+    "JOBS_DIR",
+    "FileSystemProductionJobRepository",
+    "_atomic_write_json",
+    "_safe_job_dir",
+    "approve_job",
+    "compute_job_id",
+    "get_default_job_service",
+    "job_exists",
+    "job_file_path",
+    "list_jobs",
+    "load_job",
+    "load_job_artifact",
+    "save_job",
+    "set_job_status",
+    "transition_job_status",
+]

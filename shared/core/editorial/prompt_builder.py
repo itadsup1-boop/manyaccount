@@ -433,7 +433,7 @@ def build_output_schema(
             {
                 "beat_number": 1,
                 "role": "hook",
-                "duration_hint": 2.0,
+                "duration_hint": 4.0,
                 "voice_over": "",
                 "visual_query": "",
                 "visual_search_brief": {
@@ -469,10 +469,11 @@ def build_output_schema(
         schema["have_frame"] = False
         schema["detected_competitor_frame_end_sec"] = None
     if source_type == "article":
+        schema["source_text"] = ""
         schema["image_prompts"] = [
-            "mô tả cảnh ảnh 1 (5-9 từ, ảnh báo chí chụp thực tế nhân vật/vật thể/sự kiện từ bài báo)",
-            "mô tả cảnh ảnh 2 (5-9 từ, cận cảnh vật thể hoặc hiện trường thực tế có thể nhìn thấy)",
-            "mô tả cảnh ảnh 3 (5-9 từ, bối cảnh hành động cụ thể không dùng từ trừu tượng)",
+            "từ khóa ảnh báo chí 1 (5-9 từ, nhân vật/vật thể/sự kiện thật từ bài)",
+            "từ khóa ảnh báo chí 2 (5-9 từ, cận cảnh vật thể/hiện trường thật)",
+            "từ khóa ảnh báo chí 3 (5-9 từ, hành động/địa danh cụ thể)",
         ]
         schema["fact_sheet"] = {
             "who": [],

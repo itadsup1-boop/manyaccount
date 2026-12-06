@@ -294,9 +294,54 @@ class ArticleCrawler:
                 article_container = self._article_container(soup)
                 whole_page_fallback = article_container is soup
 
-                # Bắt cả src, data-src và data-original (vì nhiều trang báo dùng lazy load, đặc biệt 24h dùng data-original)
+                def _best_url_from_srcset(srcset_val: str) -> str:
+                    best_u = ""
+                    best_rank = -1.0
+                    for part in str(srcset_val or "").split(","):
+                        tokens = part.strip().split()
+                        if not tokens:
+                            continue
+                        u = tokens[0].strip()
+                        if not u.startswith("http"):
+                            continue
+                        rank = 1.0
+                        if len(tokens) > 1:
+                            desc = tokens[1].strip().lower()
+                            try:
+                                if desc.endswith("x"):
+                                    rank = float(desc[:-1]) * 1000.0
+                                elif desc.endswith("w"):
+                                    rank = float(desc[:-1])
+                            except ValueError:
+                                rank = 1.0
+                        if rank >= best_rank:
+                            best_rank = rank
+                            best_u = u
+                    return best_u
+
+                def _candidate_img_url(img_tag) -> str:
+                    for attr in ("data-original", "data-src", "data-lazy-src", "src"):
+                        val = str(img_tag.get(attr) or "").strip()
+                        if val.startswith("http"):
+                            return val
+                    for attr in ("data-srcset", "srcset"):
+                        u = _best_url_from_srcset(img_tag.get(attr) or "")
+                        if u:
+                            return u
+                    # VnExpress và nhiều báo hiện đại đặt URL ảnh thật trong <picture><source data-srcset="...">
+                    parent = getattr(img_tag, "parent", None)
+                    if parent is not None and getattr(parent, "name", "") == "picture":
+                        for source_tag in parent.find_all("source"):
+                            for attr in ("data-srcset", "srcset", "data-src", "src"):
+                                val = str(source_tag.get(attr) or "").strip()
+                                u = _best_url_from_srcset(val) if "srcset" in attr else (val if val.startswith("http") else "")
+                                if u:
+                                    return u
+                    return ""
+
+                # Bắt cả src, data-src, data-original, data-srcset và <picture><source> (VnExpress, Dân Trí, 24h...)
                 for img in article_container.find_all("img"):
-                    src = img.get("data-original") or img.get("data-src") or img.get("src")
+                    src = _candidate_img_url(img)
                     if not src or not src.startswith("http"):
                         continue
                     lower_src = src.lower()
@@ -315,6 +360,18 @@ class ArticleCrawler:
                         # xuất hiện y nguyên ở mọi trang của site.
                         continue
                     img_urls.append(src)
+
+                # Nếu vẫn còn < 2 ảnh (vd bài video/ngắn trên VnExpress), bổ sung ảnh đại diện og:image của chính bài báo
+                if len(img_urls) < 2:
+                    og_img = _meta_content("og:image", "twitter:image")
+                    if (
+                        og_img
+                        and og_img.startswith("http")
+                        and not any(x in og_img.lower() for x in self._JUNK_IMAGE_URL_PATTERNS)
+                        and not self._is_tiny_thumbnail_url(og_img.lower())
+                        and og_img not in img_urls
+                    ):
+                        img_urls.append(og_img)
             
             # Xóa trùng lặp và chỉ lấy tối đa 5-7 ảnh đầu tiên của bài báo
             img_urls = list(dict.fromkeys(img_urls))[:7]

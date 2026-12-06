@@ -63,6 +63,16 @@ def _declined_report(content: Mapping[str, Any]) -> ContentValidationReport:
     )
 
 
+_DERIVED_BEAT_FIELDS = {
+    "visual_search_brief",
+    "asset_search_queries",
+    "visual_plan",
+    "asset_status",
+    "text_only_allowed",
+    "real_photo_filter",
+}
+
+
 def build_repair_instruction(
     content: Mapping[str, Any],
     report: ContentValidationReport,
@@ -82,10 +92,22 @@ def build_repair_instruction(
             "content_validation",
             "content_validation_repaired",
             "content_repair_attempts",
+            "visual_plan_schema_version",
+            "originality_report",
+            "rights_report",
         }
     }
     if repair_payload.get("beats"):
         repair_payload.pop("scenes", None)
+        compact_beats = []
+        for beat in repair_payload.get("beats") or []:
+            if isinstance(beat, Mapping):
+                compact_beats.append(
+                    {k: v for k, v in beat.items() if k not in _DERIVED_BEAT_FIELDS}
+                )
+            else:
+                compact_beats.append(beat)
+        repair_payload["beats"] = compact_beats
 
     return (
         "\n\n[YÊU CẦU SỬA KỊCH BẢN — CHỈ ĐƯỢC SỬA MỘT LẦN]\n"
@@ -93,9 +115,9 @@ def build_repair_instruction(
         "không bịa thêm dữ kiện, không đổi bản chất nguồn và không hạ "
         "topic_fit/should_make_video chỉ để né lỗi. Trả về lại TOÀN BỘ JSON "
         "đúng schema, không giải thích ngoài JSON.\n"
-        f"LỖI CẦN SỬA:\n{json.dumps(issues, ensure_ascii=False, indent=2)}\n"
+        f"LỖI CẦN SỬA:\n{json.dumps(issues, ensure_ascii=False, separators=(',', ':'))}\n"
         "JSON TRƯỚC:\n"
-        f"{json.dumps(repair_payload, ensure_ascii=False, indent=2)}\n"
+        f"{json.dumps(repair_payload, ensure_ascii=False, separators=(',', ':'))}\n"
     )
 
 

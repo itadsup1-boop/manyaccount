@@ -181,7 +181,7 @@ def _filter_on_topic_videos(
         return raw_list, 0
 
     try:
-        from apps.creator_vnego.channel_router import route_vnego_video
+        from shared.core.channels.router import route_vnego_video
     except Exception:
         return raw_list, 0
 
@@ -479,7 +479,7 @@ def compute_valid_sample_stats(
         if dropped == 0 and len(all_videos) >= 2:
             # Kiểm tra lại không cho fallback làm phồng số mẫu hợp lệ
             try:
-                from apps.creator_vnego.channel_router import route_vnego_video
+                from shared.core.channels.router import route_vnego_video
 
                 clean_ch = _clean_channel_id(channel_id).lower()
                 strict_valid = 0

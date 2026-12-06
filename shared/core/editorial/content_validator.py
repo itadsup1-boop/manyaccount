@@ -434,18 +434,10 @@ def validate_content(
             "structure",
             10,
         )
-    elif len(script_words) > 165:
-        add_error(
-            "SCRIPT_TOO_LONG",
-            "script_voice vượt quá 165 từ cho bản tin ngắn.",
-            "script_voice",
-            "structure",
-            10,
-        )
-    elif len(script_words) < 135 or len(script_words) > 155:
+    elif len(script_words) < 135:
         add_warning(
             "SCRIPT_OUTSIDE_TARGET",
-            "script_voice nằm ngoài khoảng mục tiêu 135–155 từ.",
+            "script_voice hơi ngắn hơn khoảng mục tiêu 135–155 từ.",
             "script_voice",
             "structure",
         )

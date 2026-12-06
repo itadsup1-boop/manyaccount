@@ -54,7 +54,18 @@ class CategoryCrawler:
                         # Loại trừ các link danh mục của 24h, hoặc event/video của Dân trí
                         if re.search(r'-c\d+\.html?$', filename):
                             is_article = False
-                        if "/event/" in full_url or "/video/" in full_url or "/tac-gia/" in full_url:
+                        if any(
+                            seg in full_url
+                            for seg in (
+                                "/event/",
+                                "/video/",
+                                "/tac-gia/",
+                                "/dt360/",
+                                "/vne-go/",
+                                "/photo-story/",
+                                "/infographic/",
+                            )
+                        ):
                             is_article = False
                     
                     # BaoMoi format: bài báo kết thúc bằng -c + số + .epi

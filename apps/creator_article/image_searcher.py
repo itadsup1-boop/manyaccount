@@ -12,8 +12,12 @@ CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
+import warnings
 import requests
-from duckduckgo_search import DDGS
+try:
+    from ddgs import DDGS
+except ImportError:
+    from duckduckgo_search import DDGS
 
 try:
     from apps.creator_article.stock_provider import (
@@ -281,7 +285,10 @@ class ImageSearcher:
         os.makedirs(save_dir, exist_ok=True)
         downloaded_paths = []
         self.last_download_metadata = []
-        ddgs = DDGS()
+        with warnings.catch_warnings(record=True):
+            ddgs = DDGS()
+        ddg_consecutive_errors = 0
+        ddg_disabled = False
 
         history_file = Path(history_path) if history_path else DEFAULT_HISTORY_PATH
         history = _read_history(history_file)
@@ -436,74 +443,82 @@ class ImageSearcher:
             max_retries = 2
             success = False
 
-            for attempt in range(max_retries):
-                try:
-                    time.sleep(random.uniform(1.0, 2.5))
-                    results = list(ddgs.images(
-                        keywords=prompt,
-                        region="vn-vi",
-                        safesearch="moderate",
-                        size="Large",
-                        max_results=15
-                    ))
-                    results = [res for res in results if _metadata_ok(res)]
+            if not ddg_disabled:
+                for attempt in range(max_retries):
+                    try:
+                        time.sleep(random.uniform(1.0, 2.5))
+                        with warnings.catch_warnings(record=True):
+                            results = list(ddgs.images(
+                                keywords=prompt,
+                                region="vn-vi",
+                                safesearch="moderate",
+                                size="Large",
+                                max_results=15
+                            ))
+                        ddg_consecutive_errors = 0
+                        results = [res for res in results if _metadata_ok(res)]
 
-                    for res in results:
-                        img_url = res.get("image")
-                        if not img_url or _is_junk_image_url(img_url):
-                            continue
-                        try:
-                            r = requests.get(img_url, headers=self.headers, timeout=10)
-                            if r.status_code != 200 or len(r.content) < 25000:
+                        for res in results:
+                            img_url = res.get("image")
+                            if not img_url or _is_junk_image_url(img_url):
+                                continue
+                            try:
+                                r = requests.get(img_url, headers=self.headers, timeout=10)
+                                if r.status_code != 200 or len(r.content) < 25000:
+                                    continue
+
+                                ext = img_url.split(".")[-1][:4]
+                                if ext.lower() not in ["jpg", "jpeg", "png", "webp"]:
+                                    ext = "jpg"
+                                file_path = os.path.join(save_dir, f"search_img_{idx + 1}.{ext}")
+                                with open(file_path, "wb") as f:
+                                    f.write(r.content)
+
+                                verified = self._verify_image(file_path, recent_hashes)
+                                if verified is None:
+                                    try:
+                                        os.remove(file_path)
+                                    except OSError:
+                                        pass
+                                    continue
+
+                                downloaded_paths.append(file_path)
+                                image_hash = verified.get("phash")
+                                if image_hash:
+                                    recent_hashes.append(int(image_hash, 16))
+                                    history.setdefault(history_key, [])
+                                    history[history_key] = (
+                                        history[history_key] + [image_hash]
+                                    )[-HISTORY_RECENT_LIMIT:]
+                                self.last_download_metadata.append({
+                                    "path": file_path,
+                                    "asset_url": img_url,
+                                    "source_url": res.get("url") or "",
+                                    "source_name": "DuckDuckGo Images",
+                                    "search_query": prompt,
+                                    "grounding_text": prompt,
+                                    "rights_status": "unknown",
+                                    "width": verified.get("width"),
+                                    "height": verified.get("height"),
+                                })
+                                print(f"     ✅ [DuckDuckGo] Bắt được 1 ảnh lớn đạt chuẩn: {verified.get('width')}x{verified.get('height')}!")
+                                success = True
+                                break
+                            except Exception:
                                 continue
 
-                            ext = img_url.split(".")[-1][:4]
-                            if ext.lower() not in ["jpg", "jpeg", "png", "webp"]:
-                                ext = "jpg"
-                            file_path = os.path.join(save_dir, f"search_img_{idx + 1}.{ext}")
-                            with open(file_path, "wb") as f:
-                                f.write(r.content)
+                        if not success:
+                            print("     ❌ Thất bại: Không có ảnh nào đạt chuẩn chất lượng (đủ nét, không logo).")
 
-                            verified = self._verify_image(file_path, recent_hashes)
-                            if verified is None:
-                                try:
-                                    os.remove(file_path)
-                                except OSError:
-                                    pass
-                                continue
-
-                            downloaded_paths.append(file_path)
-                            image_hash = verified.get("phash")
-                            if image_hash:
-                                recent_hashes.append(int(image_hash, 16))
-                                history.setdefault(history_key, [])
-                                history[history_key] = (
-                                    history[history_key] + [image_hash]
-                                )[-HISTORY_RECENT_LIMIT:]
-                            self.last_download_metadata.append({
-                                "path": file_path,
-                                "asset_url": img_url,
-                                "source_url": res.get("url") or "",
-                                "source_name": "DuckDuckGo Images",
-                                "search_query": prompt,
-                                "grounding_text": prompt,
-                                "rights_status": "unknown",
-                                "width": verified.get("width"),
-                                "height": verified.get("height"),
-                            })
-                            print(f"     ✅ [DuckDuckGo] Bắt được 1 ảnh lớn đạt chuẩn: {verified.get('width')}x{verified.get('height')}!")
-                            success = True
+                        break
+                    except Exception as e:
+                        ddg_consecutive_errors += 1
+                        print(f"   ⚠️ DuckDuckGo lỗi ({e})...")
+                        if ddg_consecutive_errors >= 2:
+                            ddg_disabled = True
+                            print("   ℹ️ [DuckDuckGo] Timeout liên tiếp — bỏ qua DuckDuckGo cho phần còn lại của bài này.")
                             break
-                        except Exception:
-                            continue
-
-                    if not success:
-                        print(f"     ❌ Thất bại: Không có ảnh nào đạt chuẩn chất lượng (đủ nét, không logo).")
-
-                    break
-                except Exception as e:
-                    print(f"   ⚠️ DuckDuckGo lỗi ({e})...")
-                    time.sleep(3)
+                        time.sleep(2)
 
             if not success and not downloaded_this:
                 print(f"   ❌ Đã từ bỏ ảnh '{prompt}' sau khi quét tất cả các nguồn.")

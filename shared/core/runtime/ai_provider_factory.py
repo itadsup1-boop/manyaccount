@@ -1,28 +1,67 @@
 #!/usr/bin/env python3
-"""
-═══════════════════════════════════════════════════════
-  ai_provider_factory.py — Bộ điều phối chọn AI Provider (ChatGPT / Gemini)
+"""Port-driven AI Provider dispatcher (ChatGPT / Gemini / custom injected adapters).
 
-  Quản lý tập trung việc chọn AI Engine dựa theo cấu hình
-  giao diện (UI Checkbox/Radio) hoặc biến môi trường AI_PROVIDER.
-═══════════════════════════════════════════════════════
+Decouples ``shared.core`` completely from Playwright browser automators under
+``apps/``. Composition roots or tests may register custom ``VideoScriptGeneratorPort``
+and ``ArticleScriptGeneratorPort`` implementations via ``register_video_provider``
+and ``register_article_provider``; if unregistered at first call, default adapters
+are bootstrapped dynamically via ``importlib``.
 """
 
 from __future__ import annotations
 
+import importlib
+import json
 import os
-import sys
 from typing import Any
 
-import json
+from shared.infra.paths import AI_PROVIDER_CONFIG_JSON, PROJECT_ROOT as _PROJECT_ROOT
+from shared.ports.ai_provider import ArticleScriptGeneratorPort, VideoScriptGeneratorPort
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-sys.path.insert(0, PROJECT_ROOT)
+PROJECT_ROOT = str(_PROJECT_ROOT)
+CONFIG_FILE = str(AI_PROVIDER_CONFIG_JSON)
 
-CONFIG_FILE = os.path.join(PROJECT_ROOT, "config", "ai_provider.json")
+_VIDEO_PROVIDERS: dict[str, VideoScriptGeneratorPort] = {}
+_ARTICLE_PROVIDERS: dict[str, ArticleScriptGeneratorPort] = {}
+_DEFAULT_ADAPTER_MODULE = "shared.adapters.ai"
 
-from apps.creator_facebook.chatgpt_automator import analyze_video_with_chatgpt
-from apps.creator_facebook.gemini_automator import analyze_video_with_gemini
+
+def register_video_provider(
+    name: str,
+    provider: VideoScriptGeneratorPort,
+    *,
+    overwrite: bool = True,
+) -> None:
+    key = str(name or "").strip().lower()
+    if not key:
+        return
+    if overwrite or key not in _VIDEO_PROVIDERS:
+        _VIDEO_PROVIDERS[key] = provider
+
+
+def register_article_provider(
+    name: str,
+    provider: ArticleScriptGeneratorPort,
+    *,
+    overwrite: bool = True,
+) -> None:
+    key = str(name or "").strip().lower()
+    if not key:
+        return
+    if overwrite or key not in _ARTICLE_PROVIDERS:
+        _ARTICLE_PROVIDERS[key] = provider
+
+
+def _ensure_providers_bootstrapped() -> None:
+    if _VIDEO_PROVIDERS and _ARTICLE_PROVIDERS:
+        return
+    try:
+        mod = importlib.import_module(_DEFAULT_ADAPTER_MODULE)
+        bootstrap = getattr(mod, "ensure_default_providers_registered", None)
+        if callable(bootstrap):
+            bootstrap()
+    except Exception as err:
+        print(f"⚠️ AI Factory: không thể nạp adapter mặc định ({err})")
 
 
 def get_configured_ai_provider() -> str:
@@ -46,7 +85,11 @@ def get_configured_ai_provider() -> str:
 
 def save_configured_ai_provider(provider: str) -> str:
     """Lưu AI Provider vào file cấu hình trên đĩa và cập nhật biến môi trường."""
-    clean_provider = "gemini" if str(provider).strip().lower() in {"gemini", "google_gemini", "gemini_web"} else "chatgpt"
+    clean_provider = (
+        "gemini"
+        if str(provider).strip().lower() in {"gemini", "google_gemini", "gemini_web"}
+        else "chatgpt"
+    )
     os.environ["AI_PROVIDER"] = clean_provider
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     try:
@@ -85,33 +128,15 @@ def analyze_video_content(
     hide_chrome: bool = False,
     enable_auto_fallback: bool = True,
 ) -> dict[str, Any] | None:
-    """
-    Hàm giao diện chung sinh kịch bản video qua AI Provider được lựa chọn.
-    Tự động chọn ChatGPT hoặc Gemini dựa trên tham số 'provider' hoặc cấu hình hệ thống.
-    """
+    """Sinh kịch bản video qua AI Provider port được cấu hình hoặc đăng ký."""
+    _ensure_providers_bootstrapped()
     selected_provider = (provider or get_configured_ai_provider()).lower()
     print(f"   🤖 AI Factory: Đã kích hoạt nhà cung cấp '[{selected_provider.upper()}]'")
 
-    result = None
-
-    if selected_provider == "gemini":
-        result = analyze_video_with_gemini(
-            video_path=video_path,
-            caption=caption,
-            extra_content=extra_content,
-            profile_id=profile_id,
-            repair_instruction=repair_instruction,
-            source_type=source_type,
-            experiment_content_key=experiment_content_key,
-            edit_mode=edit_mode,
-            whisper_transcript=whisper_transcript,
-            hide_chrome=hide_chrome,
-        )
-        if not result:
-            print("   ⚠️ Gemini không trả về kịch bản hợp lệ. Giữ nguyên lựa chọn Gemini (không mở ChatGPT)...")
-    else:
-        # Default: ChatGPT
-        result = analyze_video_with_chatgpt(
+    result: dict[str, Any] | None = None
+    primary = _VIDEO_PROVIDERS.get(selected_provider) or _VIDEO_PROVIDERS.get("chatgpt")
+    if primary is not None:
+        result = primary.analyze_video(
             video_path=video_path,
             caption=caption,
             is_tele_bot=is_tele_bot,
@@ -124,28 +149,42 @@ def analyze_video_content(
             whisper_transcript=whisper_transcript,
             hide_chrome=hide_chrome,
         )
-        if not result and enable_auto_fallback and _should_allow_gemini_fallback():
-            print("   ⚠️ ChatGPT gặp lỗi hoặc bận, tự động chuyển sang Gemini (Web/API) dự phòng...")
-            result = analyze_video_with_gemini(
-                video_path=video_path,
-                caption=caption,
-                extra_content=extra_content,
-                profile_id=profile_id,
-                repair_instruction=repair_instruction,
-                source_type=source_type,
-                experiment_content_key=experiment_content_key,
-                edit_mode=edit_mode,
-                whisper_transcript=whisper_transcript,
-                hide_chrome=hide_chrome,
-            )
 
-    # Bước 2 (Two-Stage Editorial Writer): Biên tập viên chuyên biệt qua Gemini Text API
-    # Chỉ chạy khi Bước 1 thành công và không phải lượt repair cục bộ.
+    if selected_provider == "gemini":
+        if not result:
+            print(
+                "   ⚠️ Gemini không trả về kịch bản hợp lệ. "
+                "Giữ nguyên lựa chọn Gemini (không mở ChatGPT)..."
+            )
+    else:
+        if not result and enable_auto_fallback and _should_allow_gemini_fallback():
+            gemini = _VIDEO_PROVIDERS.get("gemini")
+            if gemini is not None:
+                print(
+                    "   ⚠️ ChatGPT gặp lỗi hoặc bận, tự động chuyển sang Gemini "
+                    "(Web/API) dự phòng..."
+                )
+                result = gemini.analyze_video(
+                    video_path=video_path,
+                    caption=caption,
+                    extra_content=extra_content,
+                    profile_id=profile_id,
+                    repair_instruction=repair_instruction,
+                    source_type=source_type,
+                    experiment_content_key=experiment_content_key,
+                    edit_mode=edit_mode,
+                    whisper_transcript=whisper_transcript,
+                    hide_chrome=hide_chrome,
+                )
+
     if result and isinstance(result, dict) and not str(repair_instruction or "").strip():
         try:
             from shared.core.editorial_writer import polish_editorial_content
 
-            target_ch = str(channel_id or profile_id or "Adsupnews").replace("@", "").strip() or "Adsupnews"
+            target_ch = (
+                str(channel_id or profile_id or "Adsupnews").replace("@", "").strip()
+                or "Adsupnews"
+            )
             polished, meta = polish_editorial_content(
                 result,
                 channel_id=target_ch,
@@ -180,65 +219,49 @@ def analyze_article_content(
     hide_chrome: bool = False,
     article_data: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """
-    Hàm giao diện chung sinh kịch bản cho bài viết báo chí qua AI Provider được lựa chọn.
-    """
+    """Sinh kịch bản cho bài viết báo chí qua AI Provider port."""
+    _ensure_providers_bootstrapped()
     selected_provider = (provider or get_configured_ai_provider()).lower()
     print(f"   🤖 AI Factory (Article): Đã kích hoạt nhà cung cấp '[{selected_provider.upper()}]'")
 
-    try:
-        from apps.creator_article.article_chatgpt_automator import analyze_article_with_chatgpt
-    except ImportError:
-        analyze_article_with_chatgpt = None
-
-    result = None
-    if selected_provider == "gemini":
-        result = analyze_video_with_gemini(
-            video_path="",
-            caption=f"Tiêu đề: {article_title}\n\nNội dung bài báo:\n{article_content}",
-            extra_content=extra_content,
-            profile_id=id_tiktok,
+    result: dict[str, Any] | None = None
+    primary = _ARTICLE_PROVIDERS.get(selected_provider) or _ARTICLE_PROVIDERS.get("chatgpt")
+    if primary is not None:
+        result = primary.analyze_article(
+            article_title=article_title,
+            article_content=article_content,
+            article_url=article_url,
+            id_tiktok=id_tiktok,
             repair_instruction=repair_instruction,
-            source_type="article",
-            experiment_content_key=article_url,
+            extra_content=extra_content,
             hide_chrome=hide_chrome,
+            article_data=article_data,
         )
-        if not result:
-            print("   ⚠️ Gemini không trả về kịch bản cho bài viết. Giữ nguyên lựa chọn Gemini (không mở ChatGPT)...")
-    else:
-        if analyze_article_with_chatgpt:
-            merged_article_data = dict(article_data) if isinstance(article_data, dict) else {}
-            if article_title and not merged_article_data.get("title"):
-                merged_article_data["title"] = article_title
-            if article_content and not (
-                merged_article_data.get("clean_content") or merged_article_data.get("content")
-            ):
-                merged_article_data["clean_content"] = article_content
-            if article_url and not merged_article_data.get("source_url"):
-                merged_article_data["source_url"] = article_url
-            result = analyze_article_with_chatgpt(
-                article_url=article_url,
-                id_tiktok=id_tiktok,
-                extra_content=extra_content,
-                repair_instruction=repair_instruction,
-                hide_chrome=hide_chrome,
-                article_data=merged_article_data,
-            )
-        else:
-            result = None
 
-        if not result and enable_auto_fallback and _should_allow_gemini_fallback():
-            print("   ⚠️ ChatGPT gặp lỗi, tự động chuyển sang Gemini làm dự phòng cho bài viết...")
-            result = analyze_video_with_gemini(
-                video_path="",
-                caption=f"Tiêu đề: {article_title}\n\nNội dung bài báo:\n{article_content}",
-                extra_content=extra_content,
-                profile_id=id_tiktok,
-                repair_instruction=repair_instruction,
-                source_type="article",
-                experiment_content_key=article_url,
-                hide_chrome=hide_chrome,
+    if selected_provider == "gemini":
+        if not result:
+            print(
+                "   ⚠️ Gemini không trả về kịch bản cho bài viết. "
+                "Giữ nguyên lựa chọn Gemini (không mở ChatGPT)..."
             )
+    else:
+        if not result and enable_auto_fallback and _should_allow_gemini_fallback():
+            gemini = _ARTICLE_PROVIDERS.get("gemini")
+            if gemini is not None:
+                print(
+                    "   ⚠️ ChatGPT gặp lỗi, tự động chuyển sang Gemini làm dự phòng "
+                    "cho bài viết..."
+                )
+                result = gemini.analyze_article(
+                    article_title=article_title,
+                    article_content=article_content,
+                    article_url=article_url,
+                    id_tiktok=id_tiktok,
+                    repair_instruction=repair_instruction,
+                    extra_content=extra_content,
+                    hide_chrome=hide_chrome,
+                    article_data=article_data,
+                )
 
     if result and isinstance(result, dict) and not str(repair_instruction or "").strip():
         try:

@@ -22,8 +22,9 @@ import os
 import subprocess
 from typing import Any, Callable, Mapping
 
-from adsup_central_hub.backend.services.production_jobs import (
+from shared.adapters.storage.production_job_repo import (
     JOBS_DIR,
+    load_job,
     load_job_artifact,
     set_job_status,
 )
@@ -365,8 +366,6 @@ def render_final_video(
     allow_missing_media: bool = False,
 ) -> dict[str, Any]:
     """Dựng video hoàn chỉnh cho job. Chặn ngay trước TTS/FFmpeg khi thiếu media thật (media_required) hoặc sai visual_plan schema."""
-
-    from adsup_central_hub.backend.services.production_jobs import load_job
 
     directory = os.path.join(jobs_dir or JOBS_DIR, str(job_id or ""))
     storyboard = load_job_artifact(job_id, "storyboard", jobs_dir=jobs_dir)

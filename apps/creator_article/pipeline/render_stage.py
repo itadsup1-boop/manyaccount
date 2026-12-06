@@ -34,22 +34,48 @@ def render_production_job_video(
     quality_score: int,
     source_metadata: dict,
     decision_id: str = "",
+    article_data: dict | None = None,
 ) -> dict[str, Any]:
     """Render via the locked-script pipeline: media_planner -> final_video -> VideoQA."""
     print(
         f"   [KÊNH {id_tiktok}] 🎬 Sử dụng luồng dựng video mới "
         f"(media_planner -> video_renderer -> final_video) cho job {prod_job_id}..."
     )
-    from adsup_central_hub.backend.services.production_jobs import JOBS_DIR, set_job_status
+    from shared.adapters.storage.production_job_repo import JOBS_DIR, set_job_status
     from apps.creator_article.final_video import render_final_video
     from apps.creator_article.media_planner import plan_media_for_job, retry_missing_media_for_job
     from shared.core.video.visual_plan import evaluate_job_media_readiness, validate_visual_plan_schema
+
+    # Gom toàn bộ ảnh thật đã cào trực tiếp từ bài báo gốc làm nguồn ảnh báo chí dự phòng hợp lệ
+    article_image_assets: list[Any] = []
+    if isinstance(article_data, dict):
+        seen_paths: set[str] = set()
+        for item in article_data.get("image_assets") or []:
+            if isinstance(item, dict):
+                p = str(item.get("path") or item.get("local_path") or "").strip()
+                if p and p not in seen_paths:
+                    seen_paths.add(p)
+                    article_image_assets.append(item)
+        for img_path in article_data.get("images") or []:
+            p = str(img_path or "").strip()
+            if p and p not in seen_paths:
+                seen_paths.add(p)
+                article_image_assets.append(
+                    {
+                        "path": p,
+                        "source_url": str(article_data.get("source_url") or article_url or ""),
+                        "source_name": str(article_data.get("source_name") or "article_source"),
+                    }
+                )
 
     trace_pipeline_step(
         id_tiktok, article_url, "media_assets", "started", normalize_url_fn=normalize_article_url
     )
     try:
-        plan_res = plan_media_for_job(prod_job_id)
+        plan_res = plan_media_for_job(
+            prod_job_id,
+            article_image_assets=article_image_assets or None,
+        )
     except Exception as plan_err:
         raise PipelineStageError(
             "rendered",
@@ -69,7 +95,10 @@ def render_production_job_video(
             "đang thử tìm lại ảnh thật (retry_missing_media_for_job)..."
         )
         try:
-            plan_res = retry_missing_media_for_job(prod_job_id)
+            plan_res = retry_missing_media_for_job(
+                prod_job_id,
+                article_image_assets=article_image_assets or None,
+            )
             plan_obj = plan_res.get("plan") or {}
             readiness = evaluate_job_media_readiness(
                 plan_obj, manifest=plan_res.get("manifest") or [], job_dir=prod_job_dir

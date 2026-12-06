@@ -484,3 +484,107 @@ def safe_post_json(
             time.sleep(2)
 
     return {"status": "error", "message": "Exceeded max retries"}
+
+
+DEFAULT_FACEBOOK_SHEET_URL = (
+    "https://script.google.com/macros/s/"
+    "AKfycbyW2cMY-3kh2qUMWwc2Tta8BrqrZY1mZLhDyQ1i8G94J9QX7LCr7LY2Brri54PVWmcC/exec"
+)
+
+
+def save_fb_to_sheet(
+    ai_result: dict,
+    video_url: str,
+    source_name: str = "",
+    id_tiktok: str = "",
+    *,
+    sheet_url: str = DEFAULT_FACEBOOK_SHEET_URL,
+) -> dict | None:
+    """Lưu kết quả phân tích lên Google Sheet tab ``facebook`` (canonical helper)."""
+    from shared.core.publishing.policies import (
+        DEFAULT_FACEBOOK_SHEET,
+        build_facebook_sheet_payload,
+    )
+
+    payload = build_facebook_sheet_payload(
+        ai_result,
+        video_url=video_url,
+        source_name=source_name,
+        id_tiktok=id_tiktok,
+    )
+    print(
+        "      📊 Ghi Sheet 'facebook': link→A, hook→B+E, script_voice→C, "
+        "have_frame→F, title→I, time→K"
+    )
+    result = save_idempotent_to_sheet(
+        sheet_url,
+        payload,
+        source_url=video_url,
+        channel_id=id_tiktok,
+        sheet_name=DEFAULT_FACEBOOK_SHEET,
+    )
+    if result and result.get("status") == "success":
+        print(f"      ✅ Đã ghi Sheet dòng {result.get('row', '?')}")
+    else:
+        print(f"      ⚠️ Sheet response: {result}")
+    return result
+
+
+def update_fb_finished_time(
+    row: int, time_str: str, *, sheet_url: str = DEFAULT_FACEBOOK_SHEET_URL
+) -> bool:
+    payload = {
+        "action": "update_fb_voice",
+        "sheet_name": "facebook",
+        "row": int(row),
+        "voice_link": time_str,
+    }
+    result = safe_post_json(sheet_url, payload)
+    return result.get("status") == "success" if result else False
+
+
+def update_fb_drive_link(
+    row: int, drive_link: str, *, sheet_url: str = DEFAULT_FACEBOOK_SHEET_URL
+) -> bool:
+    payload = {
+        "action": "update_fb_drive",
+        "sheet_name": "facebook",
+        "row": int(row),
+        "drive_link": drive_link,
+        "pipeline_status": "uploaded",
+        "pipeline_stage": "uploaded",
+    }
+    result = safe_post_json(sheet_url, payload)
+    return result.get("status") == "success" if result else False
+
+
+def update_fb_status(
+    row: int, status: str, *, sheet_url: str = DEFAULT_FACEBOOK_SHEET_URL
+) -> bool:
+    payload = {
+        "action": "update_fb_status",
+        "sheet_name": "facebook",
+        "row": int(row),
+        "status": status,
+        "pipeline_status": status,
+        "pipeline_stage": status,
+    }
+    result = safe_post_json(sheet_url, payload)
+    return result.get("status") == "success" if result else False
+
+
+def update_fb_status_m(
+    row: int,
+    status: str,
+    sheet_name: str = "facebook",
+    *,
+    sheet_url: str = DEFAULT_FACEBOOK_SHEET_URL,
+) -> bool:
+    payload = {
+        "action": "update_fb_status_m",
+        "sheet_name": sheet_name,
+        "row": int(row),
+        "status": status,
+    }
+    result = safe_post_json(sheet_url, payload)
+    return result.get("status") == "success" if result else False

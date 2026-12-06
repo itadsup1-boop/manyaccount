@@ -670,20 +670,9 @@ def get_production_job_final_video(job_id: str):
 @router.post("/api/article/production-jobs/{job_id}/approve")
 def approve_production_job(job_id: str):
     """Operator duyệt job đang needs_review (evidence đã tự kiểm tra bằng tay)."""
-    from datetime import datetime, timezone
-
-    meta = production_jobs.load_job(job_id)
+    meta = production_jobs.approve_job(job_id, actor="operator")
     if meta is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy job.")
-    media_plan = production_jobs.load_job_artifact(job_id, "media_plan") or {}
-    plan_status = str(media_plan.get("status") or "")
-    status_map = {"ready": "assets_ready", "partial": "assets_partial", "graphics_only": "graphics_only"}
-    restored = status_map.get(plan_status, "imported")
-    meta = production_jobs.set_job_status(job_id, restored) or meta
-    meta["operator_approved"] = True
-    meta["approved_at"] = datetime.now(timezone.utc).isoformat()
-    directory = production_jobs._safe_job_dir(job_id)
-    production_jobs._atomic_write_json(os.path.join(directory, "job.json"), meta)
     return {"ok": True, "status": meta.get("status"), "operator_approved": True}
 
 

@@ -146,8 +146,66 @@ def _replace_prompt_text(page, text: str):
     import platform
 
     modifier = "Meta" if platform.system() == "Darwin" else "Control"
-    page.keyboard.press(f"{modifier}+A")
-    page.keyboard.press("Backspace")
+
+    def _clear_composer() -> None:
+        try:
+            page.evaluate(
+                """() => {
+                    const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                    if (!el) return;
+                    el.focus();
+                    if (el.isContentEditable) {
+                        const sel = window.getSelection();
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                        document.execCommand('delete', false, null);
+                        if ((el.innerText || '').trim().length > 0) {
+                            el.replaceChildren();
+                        }
+                    } else {
+                        el.value = '';
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                }"""
+            )
+        except Exception:
+            pass
+        page.keyboard.press(f"{modifier}+A")
+        page.keyboard.press("Backspace")
+
+    def _dom_replace_prompt(value_text: str) -> None:
+        _clear_composer()
+        time.sleep(0.2)
+        page.evaluate(
+            """(value) => {
+                const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                if (!el) throw new Error('prompt textarea not found');
+                el.focus();
+                if (el.isContentEditable) {
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    document.execCommand('delete', false, null);
+                    document.execCommand('insertText', false, value);
+                } else {
+                    const setter = Object.getOwnPropertyDescriptor(
+                        HTMLTextAreaElement.prototype, 'value'
+                    )?.set;
+                    if (setter) setter.call(el, value); else el.value = value;
+                    el.dispatchEvent(new InputEvent('input', {
+                        bubbles: true, inputType: 'insertText', data: value
+                    }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }""",
+            value_text,
+        )
+
+    _clear_composer()
     time.sleep(0.3)
     with _PROMPT_INPUT_LOCK:
         try:
@@ -165,7 +223,7 @@ def _replace_prompt_text(page, text: str):
                 page.keyboard.insert_text(text)
             except Exception:
                 pass
-        time.sleep(0.4)
+        time.sleep(0.5 if len(text) < 15000 else 1.2)
 
     def current_length() -> int:
         try:
@@ -178,31 +236,11 @@ def _replace_prompt_text(page, text: str):
 
     time.sleep(0.8)
     expected = len(text)
-    if current_length() < max(20, int(expected * 0.8)):
-        page.evaluate(
-            """(value) => {
-                const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
-                if (!el) throw new Error('prompt textarea not found');
-                el.focus();
-                if (el.isContentEditable) {
-                    document.execCommand('selectAll', false, null);
-                    document.execCommand('insertText', false, value);
-                } else {
-                    const setter = Object.getOwnPropertyDescriptor(
-                        HTMLTextAreaElement.prototype, 'value'
-                    )?.set;
-                    if (setter) setter.call(el, value); else el.value = value;
-                    el.dispatchEvent(new InputEvent('input', {
-                        bubbles: true, inputType: 'insertText', data: value
-                    }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                }
-            }""",
-            text,
-        )
-        time.sleep(0.8)
-
     actual = current_length()
+    if actual < max(20, int(expected * 0.8)) or (expected >= 500 and actual > int(expected * 1.35)):
+        _dom_replace_prompt(text)
+        time.sleep(0.8)
+        actual = current_length()
     min_expected = max(10, int(expected * 0.7)) if expected < 200 else max(20, int(expected * 0.8))
     if actual < min_expected:
         raise RuntimeError(

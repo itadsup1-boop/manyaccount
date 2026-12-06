@@ -128,7 +128,7 @@ def save_production_job_snapshot(
 ):
     """Lưu JSON kịch bản khoá vào job store để luồng dựng video mới dùng."""
     try:
-        from adsup_central_hub.backend.services.production_jobs import save_job
+        from shared.adapters.storage.production_job_repo import save_job
         from shared.core.locked_script import build_storyboard, validate_locked_script
 
         channel = str(id_tiktok or "").replace("@", "").strip()

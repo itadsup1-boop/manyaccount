@@ -721,6 +721,101 @@ class TestPexelsProviderInjection(unittest.TestCase):
         for query, cand in good_cases:
             self.assertGreaterEqual(score_relevance(query, cand), 0.70, msg=f"Should accept '{cand['description']}' for '{query}'")
 
+    def test_entity_lock_ignores_country_words_and_locks_brand_at_start(self):
+        from apps.creator_article.stock_provider import _extract_entity_anchor_tokens
+
+        anchors = _extract_entity_anchor_tokens("Subaru Crosstrek TB Nhật Bản")
+        self.assertIn("subaru", anchors)
+        self.assertIn("crosstrek", anchors)
+        self.assertNotIn("nhat", anchors)
+        self.assertNotIn("ban", anchors)
+
+        junk_cands = [
+            {
+                "provider": "bing_highres",
+                "description": "Chủ đề bánh sinh nhật Mẫu bánh sinh nhật ngộ nghĩnh",
+                "page_url": "https://cdn.tgdd.vn/30-mau-banh-sinh-nhat-con-ga.jpg",
+            },
+            {
+                "provider": "bing_highres",
+                "description": "Giường ngủ kiểu Nhật GN30 - Nội thất Luso",
+                "page_url": "https://luso.vn/giuong-ngu-kieu-nhat-gn30",
+            },
+            {
+                "provider": "bing_highres",
+                "description": "Ẩm Thực Chợ Bến Thành: Giờ Hoạt Động Mới Nhất 2025",
+                "page_url": "https://www.bonboncar.vn/cho-ben-thanh",
+            },
+        ]
+        for cand in junk_cands:
+            self.assertEqual(
+                score_relevance("Subaru Crosstrek TB Nhật Bản", cand),
+                0.0,
+                msg=f"Must reject junk candidate {cand['description']!r}",
+            )
+
+    def test_article_source_photos_recover_missing_beats_cleanly(self):
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            art_photo_path = os.path.join(tmp_dir, "crawled_subaru.jpg")
+            img = Image.new("RGB", (900, 600), (45, 70, 95))
+            draw = ImageDraw.Draw(img)
+            for x in range(60, 840, 35):
+                draw.rectangle((x, 120, x + 18, 480), fill=((x * 7) % 210, 120, 165))
+            img.save(art_photo_path, format="JPEG", quality=92)
+
+            document = _doc()
+            document["beats"] = [
+                _beat(1, "Subaru Crosstrek TB động cơ tăng áp Nhật Bản"),
+                _beat(2, "Subaru Crosstrek TB nội thất thể thao Nhật Bản"),
+            ]
+            job_id, _ = production_jobs.save_job(
+                document,
+                channel_id="gbn.car.24h",
+                validation={"beat_count": 2, "passed": True},
+                storyboard={"beats": document["beats"]},
+                jobs_dir=tmp_dir,
+            )
+
+            result = plan_media_for_job(
+                job_id,
+                jobs_dir=tmp_dir,
+                http_get=_constant_get({"videos": [], "photos": []}),
+                http_download=_fake_download(),
+                watermark_scanner=_clean_scanner,
+                article_image_assets=[
+                    {
+                        "path": art_photo_path,
+                        "asset_url": "https://icdn.dantri.com.vn/subaru-crosstrek-tb.jpg",
+                        "source_url": "https://dantri.com.vn/o-to-xe-may/subaru-crosstrek-tb.htm",
+                        "source_name": "Dân trí",
+                    }
+                ],
+            )
+            plan = result["plan"]
+            self.assertTrue(plan["media_readiness"]["ready_to_render"])
+            self.assertEqual(plan["job_status"], "ready")
+            self.assertEqual(plan["summary"]["broll"], 2)
+            self.assertEqual(plan["summary"]["no_asset_found"], 0)
+            self.assertTrue(all(b["asset_status"] == "ready" for b in plan["beats"]))
+            self.assertTrue(all(m["provider"] == "article_source" for m in result["manifest"]))
+
+            # Also verify video_renderer pre-render gate accepts editorial_photo assets!
+            from apps.creator_article.video_renderer import enforce_pre_render_visual_gates
+            from apps.creator_article.media_planner import _technically_ok
+
+            gate_report = enforce_pre_render_visual_gates(
+                {"beats": document["beats"]},
+                plan,
+                result["manifest"],
+                job_dir=os.path.join(tmp_dir, job_id),
+                allow_missing_media=False,
+            )
+            self.assertTrue(gate_report["passed"], msg=f"Pre-render gate rejected editorial_photo: {gate_report}")
+            self.assertTrue(_technically_ok({"provider": "duckduckgo", "media_type": "photo", "width": 1080, "height": 1080}))
+            self.assertTrue(_technically_ok({"provider": "wikimedia", "media_type": "photo", "width": 1200, "height": 800}))
+
 
 if __name__ == "__main__":
     unittest.main()

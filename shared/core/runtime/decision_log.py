@@ -149,15 +149,26 @@ def extract_visual_assets_from_job(
     production_job_id: str,
     *,
     jobs_dir: str | None = None,
+    job_repository: Any | None = None,
 ) -> dict[str, Any]:
     """Read media_plan.json & assets_manifest.json for a production job into log format."""
     if not production_job_id:
         return {}
     try:
-        from adsup_central_hub.backend.services import production_jobs
+        if job_repository is not None:
+            plan = job_repository.load_job_artifact(production_job_id, "media_plan", jobs_dir=jobs_dir) or {}
+            manifest = job_repository.load_job_artifact(production_job_id, "assets_manifest", jobs_dir=jobs_dir) or []
+        else:
+            from shared.contracts.production_job import JOB_ID_PATTERN
+            from shared.infra.database import load_json_safe
+            from shared.infra.settings import resolve_production_jobs_dir
 
-        plan = production_jobs.load_job_artifact(production_job_id, "media_plan", jobs_dir=jobs_dir) or {}
-        manifest = production_jobs.load_job_artifact(production_job_id, "assets_manifest", jobs_dir=jobs_dir) or []
+            if not JOB_ID_PATTERN.match(str(production_job_id)):
+                return {"production_job_id": production_job_id}
+            base_dir = resolve_production_jobs_dir(jobs_dir)
+            job_path = base_dir / str(production_job_id)
+            plan = load_json_safe(job_path / "media_plan.json", default={}) or {}
+            manifest = load_json_safe(job_path / "assets_manifest.json", default=[]) or []
         manifest_by_id = {
             str(m.get("asset_id") or ""): m
             for m in manifest

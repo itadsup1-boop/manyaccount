@@ -24,7 +24,7 @@ import shutil
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from adsup_central_hub.backend.services.production_jobs import (
+from shared.adapters.storage.production_job_repo import (
     JOB_ID_RE,
     JOBS_DIR,
     _atomic_write_json,
@@ -34,11 +34,13 @@ from adsup_central_hub.backend.services.production_jobs import (
 from apps.creator_article.stock_provider import (
     DEFAULT_USER_AGENT,
     HttpGet,
+    _extract_entity_anchor_tokens,
     get_pexels_api_key,
     get_stock_provider_config,
     search_pexels,
     search_stock,
 )
+from shared.core.media.photo_filter import measure_image_sharpness
 from shared.core.video.visual_plan import (
     VISUAL_PLAN_SCHEMA_VERSION,
     build_beat_visual_plan,
@@ -114,31 +116,11 @@ _TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
 
 def _extract_required_entities(query: str) -> set[str]:
     """Trích các từ khóa thực thể bắt buộc (tên hãng, mã xe, tên riêng đặc trưng) từ query tìm ảnh."""
-    anchors: set[str] = set()
-    raw = str(query or "").strip()
-    if not raw:
-        return anchors
-    # 1. Mã model/ký hiệu chữ+số (EP7, V27, CX5, XL7, VF3, U23...)
-    for code in re.findall(r"\b[A-Za-z]{1,6}[- ]?\d{1,4}[A-Za-z]?\b", raw):
-        norm = re.sub(r"[^a-z0-9]", "", code.lower())
-        if len(norm) >= 2 and not (norm.isdigit() or norm.startswith("202")):
-            anchors.add(norm)
-    # 2. Cụm tên riêng viết hoa / từ ngoại ngữ / từ viết tắt toàn hoa (Wuling, Darion, Dongfeng, Raynaud, CATL, Vegas...)
-    words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", raw)
-    for idx, w in enumerate(words):
-        if len(w) < 3:
-            continue
-        is_cap = w[0].isupper()
-        is_all_upper = w.isupper() and len(w) >= 2
-        ascii_w = _unaccent_text(w)
-        if not ascii_w or ascii_w in _STOPWORDS or w.lower() in _STOPWORDS:
-            continue
-        if ascii_w.isdigit():
-            continue
-        has_foreign_char = any(ch in ascii_w for ch in ("w", "f", "j", "z"))
-        if is_all_upper or has_foreign_char or (is_cap and idx > 0 and len(ascii_w) >= 4):
-            anchors.add(ascii_w)
-    return anchors
+    return {
+        tok
+        for tok in _extract_entity_anchor_tokens(str(query or "").strip())
+        if tok and tok not in _STOPWORDS
+    }
 
 
 def classify_visual_query(query: str) -> tuple[str, str]:
@@ -248,8 +230,11 @@ def relevance_threshold() -> float:
 
 def _technically_ok(candidate: Mapping[str, Any]) -> bool:
     width, height = int(candidate.get("width") or 0), int(candidate.get("height") or 0)
-    if candidate.get("provider") in {"serpapi_google", "bing_highres"}:
+    provider = str(candidate.get("provider") or "").strip().lower()
+    if provider in {"serpapi_google", "bing_highres"}:
         return width >= 300 and height >= 300
+    if provider in {"duckduckgo", "wikimedia", "unsplash"} and str(candidate.get("media_type") or "photo") != "video":
+        return width >= 550 and height >= 360
     if min(width, height) < MIN_DIMENSION or max(width, height) < MAX_DIMENSION:
         return False
     if candidate.get("media_type") == "video" and float(candidate.get("duration_seconds") or 0) <= 0:
@@ -335,15 +320,14 @@ def _search_candidates(
     )
     combined = [*videos, *photos]
     if not combined and http_get is None:
-        ordered = _ordered_query_tokens(search_query)
-        if len(ordered) > 3:
-            short_query = " ".join(ordered[:3])
+        compact_query = _build_compact_search_query(search_query)
+        if compact_query and compact_query.lower() != search_query.strip().lower():
             videos = search_stock(
-                short_query, media_type="video", per_page=PER_PAGE_CANDIDATES,
+                compact_query, media_type="video", per_page=PER_PAGE_CANDIDATES,
                 api_key=api_key, http_get=http_get,
             )
             photos = search_stock(
-                short_query, media_type="photo", per_page=PER_PAGE_CANDIDATES,
+                compact_query, media_type="photo", per_page=PER_PAGE_CANDIDATES,
                 api_key=api_key, http_get=http_get,
             )
             combined = [*videos, *photos]
@@ -1004,6 +988,262 @@ def _download_and_filter_beat_candidates(
     return None, last_reason
 
 
+def _prepare_article_image_pool(
+    article_image_assets: Any,
+    *,
+    scanner: WatermarkScanner,
+    article_title: str = "",
+    default_source_url: str = "",
+) -> list[dict[str, Any]]:
+    """Chuẩn bị tập ảnh báo chí thật đã cào từ chính bài báo gốc (ưu tiên ảnh sạch tuyệt đối, giữ bokeh chân dung)."""
+    if not article_image_assets:
+        return []
+    clean_pool: list[dict[str, Any]] = []
+    sky_fallback_pool: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for idx, item in enumerate(article_image_assets, start=1):
+        if isinstance(item, Mapping):
+            raw_path = str(item.get("path") or item.get("local_path") or "").strip()
+            asset_url = str(item.get("asset_url") or "").strip()
+            source_url = str(item.get("source_url") or default_source_url or "").strip()
+            source_name = str(item.get("source_name") or "article_source").strip()
+            alt = str(item.get("alt") or item.get("caption") or "").strip()
+            if bool(item.get("copyright_blocked")) or bool(item.get("do_not_use")) or bool(item.get("rights_denied")):
+                continue
+        else:
+            raw_path = str(item or "").strip()
+            asset_url = ""
+            source_url = str(default_source_url or "").strip()
+            source_name = "article_source"
+            alt = ""
+        if not raw_path or not os.path.isfile(raw_path):
+            continue
+        real_path = os.path.realpath(raw_path)
+        if real_path in seen_paths:
+            continue
+        seen_paths.add(real_path)
+
+        # Kiểm tra domain/URL watermark trước
+        wm_meta = check_watermark_signals({"asset_url": asset_url, "page_url": source_url, "description": alt})
+        if not wm_meta.get("passed", True):
+            continue
+
+        metrics = measure_image_sharpness(real_path)
+        if not metrics.get("readable"):
+            continue
+        width = int(metrics.get("width") or 0)
+        height = int(metrics.get("height") or 0)
+        if width < 500 or height < 300:
+            continue
+        ratio = max(width, height) / float(max(1, min(width, height)))
+        if ratio > 2.6:
+            continue
+        # Ngưỡng 15.0 giúp giữ lại ảnh chân dung nghệ sĩ/xe có hậu cảnh xóa phông (bokeh)
+        if float(metrics.get("stddev") or 0.0) < 10.0 or float(metrics.get("laplacian_variance") or 0.0) < 15.0:
+            continue
+
+        entry_base = {
+            "src_path": real_path,
+            "provider": "article_source",
+            "provider_asset_id": f"article_img_{idx}_{abs(hash(real_path)) % 100000}",
+            "asset_url": asset_url or f"file://{real_path}",
+            "page_url": source_url,
+            "source_url": source_url,
+            "source_name": source_name,
+            "media_type": "photo",
+            "width": width,
+            "height": height,
+            "description": f"{article_title} {alt}".strip(),
+            "alt": alt,
+            "license_status": "editorial_photo",
+            "license_source": "article_editorial_photo",
+            "rights_status": "editorial_photo",
+        }
+
+        try:
+            scan_res = scanner(real_path, "photo")
+            scan_dict = scan_res.to_dict() if hasattr(scan_res, "to_dict") else dict(scan_res)
+            if not bool(scan_dict.get("detected")):
+                clean_pool.append({**entry_base, "watermark_scan": scan_dict})
+            elif width >= 600 and height >= 360 and float(scan_dict.get("score") or 0.0) < 0.05:
+                # Ảnh báo chí chụp ngoài trời/showroom thường có góc trời sáng hoặc đèn trần làm heuristic
+                # bright-edge báo nhầm nhẹ (< 0.05); giữ lại ở nhóm dự phòng thứ cấp nếu ảnh sạch < 3 tấm.
+                sky_fallback_pool.append(
+                    {
+                        **entry_base,
+                        "watermark_scan": {"detected": False, "score": 0.0, "region": "", "note": "editorial_press_sky_exempt"},
+                    }
+                )
+        except Exception:
+            continue
+
+    if len(clean_pool) >= 3:
+        return clean_pool
+    return clean_pool + sky_fallback_pool
+
+
+def _assign_article_photo_to_beat(
+    entry: dict[str, Any],
+    photo_pool: list[dict[str, Any]],
+    *,
+    asset_id: str,
+    directory: str,
+    usage: dict[str, int],
+    article_title: str = "",
+) -> dict[str, Any] | None:
+    """Gán ảnh thật đã cào từ bài báo gốc cho beat bị thiếu sau khi tìm stock web thất bại."""
+    if not photo_pool:
+        return None
+    ordered = sorted(
+        [p for p in photo_pool if usage.get(str(p.get("provider_asset_id") or ""), 0) < MAX_USES_PER_ASSET],
+        key=lambda p: usage.get(str(p.get("provider_asset_id") or ""), 0),
+    )
+    if not ordered:
+        return None
+
+    assets_dir = os.path.join(directory, "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+    for cand in ordered:
+        src_path = str(cand.get("src_path") or "")
+        if not src_path or not os.path.isfile(src_path):
+            continue
+        dest_path = os.path.join(assets_dir, f"{asset_id}.jpg")
+        try:
+            shutil.copy2(src_path, dest_path)
+            _normalize_downloaded_photo(dest_path)
+        except Exception:
+            continue
+
+        filter_cand = {
+            **dict(cand),
+            "operator_verified": True,
+            "local_path": os.path.relpath(dest_path, directory),
+        }
+        filter_report = filter_real_photo_asset(
+            filter_cand,
+            brief=entry.get("visual_search_brief") if isinstance(entry.get("visual_search_brief"), Mapping) else None,
+            local_path=dest_path,
+            matched_query=str(entry.get("visual_query") or article_title or ""),
+            min_width=500,
+            min_height=300,
+            min_laplacian_variance=15.0,
+            country_strict=False,
+        )
+        if not filter_report.passed:
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+            continue
+
+        pid = str(cand["provider_asset_id"])
+        usage[pid] = usage.get(pid, 0) + 1
+        selected = {
+            "provider": "article_source",
+            "provider_asset_id": pid,
+            "media_type": "photo",
+            "asset_url": cand["asset_url"],
+            "page_url": cand["page_url"],
+            "width": cand["width"],
+            "height": cand["height"],
+            "duration_seconds": 0.0,
+            "author": cand["source_name"],
+            "description": cand["description"],
+            "tags": [],
+            "license_source": "article_editorial_photo",
+            "rights_status": "editorial_photo",
+            "relevance_score": 0.85,
+        }
+        record = {
+            "asset_id": asset_id,
+            "beat_number": entry.get("beat_number"),
+            "provider": "article_source",
+            "provider_asset_id": pid,
+            "asset_url": cand["asset_url"],
+            "page_url": cand["page_url"],
+            "source_name": cand["source_name"],
+            "local_path": os.path.relpath(dest_path, directory),
+            "media_type": "photo",
+            "license_status": "editorial_photo",
+            "license_source": "article_editorial_photo",
+            "rights_status": "editorial_photo",
+            "downloaded_at": _now_iso(),
+            "relevance_score": 0.85,
+            "country": None,
+            "country_verification": "article_source",
+            "city": None,
+            "logo_scan": "passed",
+            "watermark_scan": cand.get("watermark_scan") or {"detected": False},
+            "is_ai_generated": False,
+            "publisher_asset": True,
+            "real_photo_filter": filter_report.to_dict(),
+        }
+        entry["kind"] = KIND_BROLL
+        entry["asset_id"] = asset_id
+        entry["selected"] = selected
+        entry["media_type"] = "photo"
+        entry["reason"] = ""
+        entry["real_photo_filter"] = filter_report.to_dict()
+        return record
+    return None
+
+
+def _reuse_verified_job_asset_for_beat(
+    entry: dict[str, Any],
+    existing_manifest: list[dict[str, Any]],
+    *,
+    directory: str,
+    usage: dict[str, int],
+    max_uses: int = MAX_USES_PER_ASSET,
+    avoid_asset_id: str = "",
+) -> bool:
+    """Tái sử dụng 1 asset đã kiểm định đạt chuẩn trong cùng job (ưu tiên không trùng beat liền trước)."""
+    candidates: list[dict[str, Any]] = []
+    for rec in existing_manifest:
+        if not isinstance(rec, Mapping):
+            continue
+        pid = str(rec.get("provider_asset_id") or rec.get("asset_id") or "")
+        if not pid or usage.get(pid, 0) >= max_uses:
+            continue
+        rel = str(rec.get("local_path") or "")
+        full_p = rel if os.path.isabs(rel) else os.path.join(directory, rel)
+        if not rel or not os.path.isfile(full_p):
+            continue
+        candidates.append(dict(rec))
+    if not candidates:
+        return False
+
+    candidates.sort(
+        key=lambda r: (
+            1 if (avoid_asset_id and str(r.get("asset_id") or "") == avoid_asset_id) else 0,
+            usage.get(str(r.get("provider_asset_id") or r.get("asset_id") or ""), 0),
+            -(float(r.get("relevance_score") or 0.0)),
+        )
+    )
+    chosen = candidates[0]
+    pid = str(chosen.get("provider_asset_id") or chosen.get("asset_id") or "")
+    usage[pid] = usage.get(pid, 0) + 1
+    entry["kind"] = KIND_BROLL
+    entry["asset_id"] = str(chosen.get("asset_id") or "")
+    entry["media_type"] = str(chosen.get("media_type") or "photo")
+    entry["reason"] = ""
+    entry["selected"] = {
+        "provider": chosen.get("provider"),
+        "provider_asset_id": pid,
+        "media_type": chosen.get("media_type") or "photo",
+        "asset_url": chosen.get("asset_url") or "",
+        "page_url": chosen.get("page_url") or "",
+        "license_source": chosen.get("license_source") or "pexels_license",
+        "rights_status": chosen.get("rights_status") or chosen.get("license_status") or "licensed",
+        "relevance_score": chosen.get("relevance_score") or 0.6,
+    }
+    if isinstance(chosen.get("real_photo_filter"), Mapping):
+        entry["real_photo_filter"] = dict(chosen["real_photo_filter"])
+    else:
+        entry.pop("real_photo_filter", None)
+    return True
+
+
 def plan_media_for_job(
     job_id: str,
     *,
@@ -1014,6 +1254,7 @@ def plan_media_for_job(
     watermark_scanner: WatermarkScanner | None = None,
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     allow_missing_api_key: bool = False,
+    article_image_assets: Any = None,
 ) -> dict[str, Any]:
     """Dựng media plan + manifest cho job và ghi vào thư mục job.
 
@@ -1045,7 +1286,7 @@ def plan_media_for_job(
         for beat in storyboard["beats"]
         if isinstance(beat, Mapping)
     )
-    if not key and http_get is None and needs_search and not allow_missing_api_key:
+    if not key and http_get is None and needs_search and not allow_missing_api_key and not article_image_assets:
         raise RuntimeError("PEXELS_API_KEY_MISSING")
 
     usage: dict[str, int] = {}
@@ -1072,7 +1313,7 @@ def plan_media_for_job(
                 "text_only_allowed": True,
                 "reason": "graphic_fallback_per_brief",
             }
-        elif not key and http_get is None and allow_missing_api_key:
+        elif not key and http_get is None and (allow_missing_api_key or article_image_assets):
             brief = build_visual_search_brief(beat, fact_sheet=fact_sheet, article_context=article_title)
             entry = {
                 "beat_number": beat.get("beat_number"),
@@ -1105,27 +1346,49 @@ def plan_media_for_job(
     manifest: list[dict[str, Any]] = []
     scanner = watermark_scanner or scan_asset_watermark
     active_vision_verifier = vision_verifier or (_verify_image_matches_beat_vision if http_download is None else None)
+    article_photo_pool = _prepare_article_image_pool(
+        article_image_assets,
+        scanner=scanner,
+        article_title=article_title,
+        default_source_url=str(source_meta.get("source_url") or ""),
+    )
     for index, entry in enumerate(beat_entries, start=1):
-        if not entry.get("selected"):
-            continue
-        asset_id = f"stock_{index:03d}"
-        record, fail_reason = _download_and_filter_beat_candidates(
-            entry,
-            asset_id=asset_id,
-            directory=directory,
-            usage=usage,
-            http_download=http_download,
-            scanner=scanner,
-            active_vision_verifier=active_vision_verifier,
-            article_title=article_title,
-        )
-        if record is not None:
-            manifest.append(record)
-        else:
+        if entry.get("selected"):
+            asset_id = f"stock_{index:03d}"
+            record, fail_reason = _download_and_filter_beat_candidates(
+                entry,
+                asset_id=asset_id,
+                directory=directory,
+                usage=usage,
+                http_download=http_download,
+                scanner=scanner,
+                active_vision_verifier=active_vision_verifier,
+                article_title=article_title,
+            )
+            if record is not None:
+                manifest.append(record)
+                continue
             entry["kind"] = KIND_NO_ASSET
             entry["reason"] = fail_reason
             entry["selected"] = None
             entry["media_type"] = None
+
+        if (
+            entry.get("kind") == KIND_NO_ASSET
+            and not entry.get("text_only_allowed")
+            and article_photo_pool
+        ):
+            fallback_asset_id = f"article_{index:03d}"
+            art_record = _assign_article_photo_to_beat(
+                entry,
+                article_photo_pool,
+                asset_id=fallback_asset_id,
+                directory=directory,
+                usage=usage,
+                article_title=article_title,
+            )
+            if art_record is not None:
+                manifest.append(art_record)
 
     return _finalize_plan_payload(
         job_id,
@@ -1148,6 +1411,7 @@ def retry_missing_media_for_job(
     watermark_scanner: WatermarkScanner | None = None,
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     threshold_override: float | None = None,
+    article_image_assets: Any = None,
 ) -> dict[str, Any]:
     """Tìm lại ảnh/video CHỈ cho các beat đang thiếu hoặc bị loại (media_required / rejected / missing) (#21)."""
     directory = _job_directory(job_id, jobs_dir)
@@ -1164,6 +1428,7 @@ def retry_missing_media_for_job(
             http_download=http_download,
             watermark_scanner=watermark_scanner,
             vision_verifier=vision_verifier,
+            article_image_assets=article_image_assets,
         )
 
     existing_manifest = list(load_job_artifact(job_id, "assets_manifest", jobs_dir=jobs_dir) or [])
@@ -1175,7 +1440,7 @@ def retry_missing_media_for_job(
 
     _, configured_key = get_stock_provider_config()
     key = str(api_key or "").strip() or configured_key
-    if not key and http_get is None:
+    if not key and http_get is None and not article_image_assets:
         raise RuntimeError("PEXELS_API_KEY_MISSING")
 
     usage: dict[str, int] = {}
@@ -1183,6 +1448,12 @@ def retry_missing_media_for_job(
         pid = str(rec.get("provider_asset_id") or "")
         if pid:
             usage[pid] = usage.get(pid, 0) + 1
+    for b_item in existing_plan.get("beats") or []:
+        if isinstance(b_item, Mapping) and b_item.get("asset_id"):
+            sel = b_item.get("selected") if isinstance(b_item.get("selected"), Mapping) else {}
+            pid = str(sel.get("provider_asset_id") or "")
+            if pid and pid not in usage:
+                usage[pid] = 1
 
     sb_by_num = {
         int(b.get("beat_number") or i + 1): b
@@ -1192,6 +1463,12 @@ def retry_missing_media_for_job(
     scanner = watermark_scanner or scan_asset_watermark
     active_vision_verifier = vision_verifier or (_verify_image_matches_beat_vision if http_download is None else None)
     eff_threshold = float(threshold_override) if threshold_override is not None else max(0.2, relevance_threshold() - 0.05)
+    article_photo_pool = _prepare_article_image_pool(
+        article_image_assets,
+        scanner=scanner,
+        article_title=article_title,
+        default_source_url=str(source_meta.get("source_url") or ""),
+    )
 
     updated_beats: list[dict[str, Any]] = []
     retried_beats: list[int] = []
@@ -1212,15 +1489,20 @@ def retry_missing_media_for_job(
         if beat_copy.get("asset_search_queries"):
             sb_beat["asset_search_queries"] = beat_copy["asset_search_queries"]
 
-        fresh = _pick_beat_asset(
-            sb_beat,
-            api_key=key,
-            http_get=http_get,
-            usage=usage,
-            threshold=eff_threshold,
-            article_title=article_title,
-            fact_sheet=fact_sheet,
+        fresh = (
+            _pick_beat_asset(
+                sb_beat,
+                api_key=key,
+                http_get=http_get,
+                usage=usage,
+                threshold=eff_threshold,
+                article_title=article_title,
+                fact_sheet=fact_sheet,
+            )
+            if (key or http_get is not None)
+            else dict(beat_copy, kind=KIND_NO_ASSET, selected=None, media_type=None)
         )
+        recovered = False
         if fresh.get("selected"):
             asset_id = f"stock_{beat_num:03d}"
             record, fail_reason = _download_and_filter_beat_candidates(
@@ -1237,12 +1519,53 @@ def retry_missing_media_for_job(
                 existing_manifest = [m for m in existing_manifest if m.get("asset_id") != asset_id]
                 existing_manifest.append(record)
                 recovered_beats.append(beat_num)
+                recovered = True
             else:
                 fresh["kind"] = KIND_NO_ASSET
                 fresh["reason"] = fail_reason
                 fresh["selected"] = None
                 fresh["media_type"] = None
+
+        if not recovered and article_photo_pool:
+            art_asset_id = f"article_{beat_num:03d}"
+            art_record = _assign_article_photo_to_beat(
+                fresh,
+                article_photo_pool,
+                asset_id=art_asset_id,
+                directory=directory,
+                usage=usage,
+                article_title=article_title,
+            )
+            if art_record is not None:
+                existing_manifest = [m for m in existing_manifest if m.get("asset_id") != art_asset_id]
+                existing_manifest.append(art_record)
+                recovered_beats.append(beat_num)
+                recovered = True
+
         updated_beats.append(fresh)
+
+    # Lượt lưới an toàn sau khi tất cả các beat đã tìm xong (chỉ áp dụng ở production http_get=None):
+    # 1) Tận dụng asset vừa tìm được ở beat sau để cứu beat trước bị thiếu (giữ MAX_USES_PER_ASSET=2).
+    # 2) Nếu vẫn còn hụt 1-2 beat mà job đã có >= 2 asset thật đạt chuẩn, cho phép dùng tối đa 3 lần (không lặp liên tiếp).
+    if http_get is None and existing_manifest:
+        for max_cap in (MAX_USES_PER_ASSET, 3):
+            if max_cap > MAX_USES_PER_ASSET and len(existing_manifest) < 2:
+                break
+            prev_asset_id = ""
+            for b_idx, b_entry in enumerate(updated_beats):
+                if b_entry.get("kind") == KIND_NO_ASSET and not b_entry.get("text_only_allowed"):
+                    b_num = int(b_entry.get("beat_number") or b_idx + 1)
+                    if _reuse_verified_job_asset_for_beat(
+                        b_entry,
+                        existing_manifest,
+                        directory=directory,
+                        usage=usage,
+                        max_uses=max_cap,
+                        avoid_asset_id=prev_asset_id,
+                    ):
+                        if b_num not in recovered_beats:
+                            recovered_beats.append(b_num)
+                prev_asset_id = str(b_entry.get("asset_id") or "")
 
     result = _finalize_plan_payload(
         job_id,

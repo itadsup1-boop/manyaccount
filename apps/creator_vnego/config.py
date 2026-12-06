@@ -46,61 +46,19 @@ ROUTING_RULES_PATH = os.path.join(PROJECT_ROOT, "config", "channel_routing_rules
 
 def load_custom_routing_rules() -> dict[str, dict[str, Any]]:
     """Load dynamically registered channel routing rules from JSON config."""
-    if not os.path.exists(ROUTING_RULES_PATH):
-        return {}
-    try:
-        with open(ROUTING_RULES_PATH, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if not isinstance(data, dict):
-            return {}
-        cleaned: dict[str, dict[str, Any]] = {}
-        for ch_id, rule in data.items():
-            key = str(ch_id or "").strip()
-            if not key or not isinstance(rule, dict):
-                continue
-            cleaned[key] = {
-                "label": str(rule.get("label") or key).strip(),
-                "categories": tuple(
-                    str(x).strip().lower() for x in (rule.get("categories") or []) if str(x).strip()
-                ),
-                "strong_keywords": tuple(
-                    str(x).strip().lower() for x in (rule.get("strong_keywords") or []) if str(x).strip()
-                ),
-                "medium_keywords": tuple(
-                    str(x).strip().lower() for x in (rule.get("medium_keywords") or []) if str(x).strip()
-                ),
-            }
-        return cleaned
-    except Exception:
-        return {}
+    from shared.core.channels.registry import load_custom_routing_rules as _load_rules
+
+    return _load_rules(routing_rules_path=ROUTING_RULES_PATH)
 
 
 def get_all_target_channels() -> list[str]:
     """Return built-in channels plus any dynamically registered channels."""
-    ordered: list[str] = list(ALL_TARGET_CHANNELS)
-    seen = set(ordered)
+    from shared.core.channels.registry import get_all_target_channels as _get_channels
 
-    for ch_id in load_custom_routing_rules().keys():
-        if ch_id not in seen:
-            ordered.append(ch_id)
-            seen.add(ch_id)
-
-    channels_root = os.path.join(PROJECT_ROOT, "assets", "channels")
-    if os.path.isdir(channels_root):
-        try:
-            for entry in sorted(os.listdir(channels_root)):
-                full_dir = os.path.join(channels_root, entry)
-                if (
-                    os.path.isdir(full_dir)
-                    and entry not in seen
-                    and not entry.startswith(".")
-                    and os.path.isfile(os.path.join(full_dir, "config.json"))
-                ):
-                    ordered.append(entry)
-                    seen.add(entry)
-        except Exception:
-            pass
-    return ordered
+    return _get_channels(
+        routing_rules_path=ROUTING_RULES_PATH,
+        project_root=PROJECT_ROOT,
+    )
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled_sources": [s["id"] for s in ALL_NEWS_SOURCES],

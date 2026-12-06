@@ -1,12 +1,17 @@
-"""Core domain packages for Adsup / TiktokNews.
+"""Core domain packages for Adsup / TiktokNews (Modular Monolith + Hexagonal Architecture).
 
-Subpackages by responsibility:
+Subpackages by business bounded context:
+- ``shared.core.channels``: Channel registry and automatic topic-to-channel router.
 - ``shared.core.editorial``: Content models, normalization, validation, prompts, editorial writer.
-- ``shared.core.learning``: Self-learning critic, channel playbooks, analytics, A/B experiments.
+- ``shared.core.media``: Visual search briefs, bilingual queries, 6-gate real-photo filter, readiness gates.
+- ``shared.core.rendering``: Beat timeline, safe zones, encoding presets, FFmpeg helpers, video QA.
+- ``shared.core.production``: Unified persisted Pipeline State Machine and ProductionJob domain service.
+- ``shared.core.publishing``: Channel-to-sheet routing policies and port-driven publishing service.
+- ``shared.core.learning``: Modular Knowledge Vault, Harvester, Critic, Experiments, Analytics.
 - ``shared.core.quality``: Quality gates, evidence guards, rights & visual grounding, quality logs.
 - ``shared.core.dedup``: Story semantic vectors and video perceptual vector deduplication.
-- ``shared.core.video``: FFmpeg utilities, encoding presets, beat timeline, safe zones, video QA.
-- ``shared.core.runtime``: Pipeline lifecycle, production ledger/stats, AI provider factory, context.
+- ``shared.core.video``: Strangler compatibility package (re-exported under ``media`` & ``rendering``).
+- ``shared.core.runtime``: Decision log, production ledger/stats, AI provider port dispatcher, context.
 
 Backward-compatible module aliasing maps legacy ``shared.core.<module>`` and ``core.<module>``
 imports onto the exact same module object in ``sys.modules``.

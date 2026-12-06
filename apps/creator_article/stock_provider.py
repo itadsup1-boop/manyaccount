@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import re
+import time
+import warnings
 from typing import Any, Callable, Mapping
 
 PEXELS_API_BASE = "https://api.pexels.com"
@@ -26,6 +28,16 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 
 REQUEST_TIMEOUT_SECONDS = 20
 _SERPAPI_DISABLED_UNTIL_RESET = False
+_UNSPLASH_COOLDOWN_UNTIL = 0.0
+_UNSPLASH_COOLDOWN_SECONDS = 1800.0
+_DDG_COOLDOWN_UNTIL = 0.0
+_DDG_CONSECUTIVE_FAILURES = 0
+_DDG_COOLDOWN_SECONDS = 600.0
+_DDG_CARTOON_NOISE_SIGNALS: tuple[str, ...] = (
+    "to mau", "tranh to mau", "tap to", "coloring", "colouring",
+    "doraemon", "hoat hinh", "cartoon", "clipart", "chibi", "anime",
+    "tranh ve", "hinh ve", "vector", "sticker", "meme",
+)
 
 HttpGet = Callable[[str, Mapping[str, str]], Mapping[str, Any] | None]
 
@@ -784,6 +796,45 @@ def _unaccent_tokens(text: str) -> set[str]:
     }
 
 
+_NON_ENTITY_CAPITALIZED_WORDS = {
+    # Địa danh / quốc gia / vùng miền phổ biến — không được dùng làm Entity Lock riêng lẻ
+    # (tránh "Nhật" trong "Nhật Bản" khớp nhầm với "sinh nhật", "mới nhất", "cập nhật", "kiểu Nhật")
+    "nhat", "ban", "viet", "nam", "duc", "phap", "anh", "han", "quoc", "thai", "lan",
+    "trung", "nga", "my", "bac", "dong", "tay", "tinh", "thanh", "pho", "quan", "huyen",
+    "phuong", "japan", "vietnam", "germany", "france", "china", "korea", "australia",
+    "america", "united", "states", "england", "russia", "thailand", "singapore", "europe",
+    # Danh từ chung tiếng Việt / tiếng Anh thường bị viết hoa ở đầu cụm mô tả cảnh
+    "bac", "nguoi", "benh", "nhan", "vien", "phong", "kham", "tam", "khu", "vuc",
+    "khong", "gian", "ngoai", "noi", "that", "thi", "truong", "dai", "khach", "hang",
+    "nha", "may", "van", "canh", "sat", "cap", "chong", "phu", "hoc", "sinh", "cong",
+    "toa", "hien", "khoang", "sang", "dang", "bien", "chan", "dung", "kien", "khau",
+    "tham", "dien", "nghe", "chuyen", "giuong", "banh", "cho", "ben", "cang", "tieu",
+    "giao", "thong", "kinh", "tai", "chinh", "suc", "khoe", "gia", "dinh", "hoi",
+    "thiet", "chuong", "trinh", "dich", "san", "pham", "dong", "nuoc", "thanh", "nien",
+    "doctor", "patient", "hospital", "medical", "center", "clinic", "showroom",
+    "dealership", "factory", "street", "office", "customers", "customer", "people",
+    "police", "court", "electric", "hybrid", "motorbike", "motorbikes", "scooter",
+    "gynecologist", "dietitian", "touring", "sport", "plus", "lite", "grand", "turbo",
+    "modern", "city", "building", "interior", "exterior", "scene", "news", "photo",
+}
+
+_FOREIGN_BRAND_CLUSTER_RE = re.compile(
+    r"(?:[aeiouy][^aeiouy]+[aeiouy])|^(?:bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|sc|sk|sl|sm|sn|sp|st|sw|tw)"
+)
+
+
+def _is_foreign_brand_token(raw_word: str, ascii_word: str) -> bool:
+    """Nhận diện tên hãng/thương hiệu/tên riêng nước ngoài (Subaru, Toyota, Hyundai, Tesla, Grab...)."""
+    if not raw_word or not ascii_word or len(ascii_word) < 4:
+        return False
+    # Từ có dấu tiếng Việt không phải tên thương hiệu Latin thuần
+    if raw_word.lower() != ascii_word:
+        return False
+    if any(ch in ascii_word for ch in ("w", "f", "j", "z")):
+        return True
+    return bool(_FOREIGN_BRAND_CLUSTER_RE.search(ascii_word))
+
+
 def _extract_entity_anchor_tokens(query: str) -> set[str]:
     """Trích các từ khóa thực thể bắt buộc (tên hãng, mã xe, tên riêng đặc trưng) để khóa lạc đề."""
     import unicodedata
@@ -794,7 +845,8 @@ def _extract_entity_anchor_tokens(query: str) -> set[str]:
         norm = re.sub(r"[^a-z0-9]", "", code.lower())
         if len(norm) >= 2 and not (norm.isdigit() or norm.startswith("202")):
             anchors.add(norm)
-    # 2. Từ viết hoa giữa câu hoặc tên hãng/ngoại ngữ không dấu (Wuling, Darion, Dongfeng, Raynaud, Huawei, CATL, Vegas...)
+    # 2. Tên hãng/model/tên riêng (kể cả đứng đầu câu như Subaru, Hyundai, Toyota, VinFast, BYD...)
+    #    nhưng loại bỏ tuyệt đối địa danh/danh từ chung như "Nhật", "Đức", "Không", "Phòng", "Showroom".
     words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", str(query or ""))
     for idx, w in enumerate(words):
         if len(w) < 3:
@@ -803,11 +855,13 @@ def _extract_entity_anchor_tokens(query: str) -> set[str]:
         is_all_upper = w.isupper() and len(w) >= 2
         decomposed = unicodedata.normalize("NFD", w.lower().replace("đ", "d"))
         ascii_w = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-        if ascii_w in _VIET_ASCII_STOPWORDS:
+        if not ascii_w or ascii_w.isdigit():
             continue
-        # Từ ngoại ngữ / tên riêng có chữ cái không thuộc tiếng Việt phổ thông (w, f, j, z) hoặc viết hoa từ vị trí thứ 2 trở đi
+        if ascii_w in _VIET_ASCII_STOPWORDS or ascii_w in _NON_ENTITY_CAPITALIZED_WORDS:
+            continue
         has_foreign_char = any(ch in ascii_w for ch in ("w", "f", "j", "z"))
-        if is_all_upper or has_foreign_char or (is_cap and idx > 0 and len(ascii_w) >= 4):
+        is_brand_start = is_cap and _is_foreign_brand_token(w, ascii_w)
+        if is_all_upper or has_foreign_char or is_brand_start or (is_cap and idx > 0 and len(ascii_w) >= 4):
             anchors.add(ascii_w)
     return anchors
 
@@ -1008,39 +1062,96 @@ def search_stock(
             else:
                 print(f"   ⚠️ SerpApi lỗi ({exc}), chuyển sang Bing HighRes Miễn Phí...")
 
-    # Ưu tiên Bing HighRes trực tiếp (100% FREE, không cần key, ảnh gốc báo chí sắc nét)
+    # Ưu tiên gom đa nguồn cho ảnh (Bing HighRes -> DuckDuckGo -> Unsplash -> Pexels/Pixabay -> Wikimedia)
+    # Tránh dừng sớm khi Bing chỉ trả về 1-2 ảnh yếu/watermark.
+    collected_photos: list[dict[str, Any]] = []
+    seen_photo_urls: set[str] = set()
+    min_target_photos = min(6, max(1, int(per_page)))
+
+    def _extend_photos(items: list[dict[str, Any]] | None) -> None:
+        for item in items or []:
+            u = str(item.get("asset_url") or "").strip()
+            if u and u not in seen_photo_urls:
+                seen_photo_urls.add(u)
+                collected_photos.append(item)
+
     if media_type == "photo":
         bing_results = search_bing_highres_images(clean_query, per_page=per_page)
-        if bing_results:
-            return bing_results
-        try:
-            from duckduckgo_search import DDGS
-            ddgs = DDGS()
-            ddg_raw = list(ddgs.images(clean_query, max_results=per_page))
-            if ddg_raw:
-                ddg_norm = []
-                for idx, item in enumerate(ddg_raw):
-                    img_u = str(item.get("image") or "").strip()
-                    if img_u and not _is_junk_image_url(img_u):
-                        ddg_norm.append({
-                            "provider": "duckduckgo",
-                            "provider_asset_id": f"ddg_{idx}_{abs(hash(img_u)) % 100000}",
-                            "media_type": "photo",
-                            "asset_url": img_u,
-                            "thumbnail_url": str(item.get("thumbnail") or ""),
-                            "page_url": str(item.get("url") or ""),
-                            "width": int(item.get("width") or 1080),
-                            "height": int(item.get("height") or 1080),
-                            "duration_seconds": 0.0,
-                            "author": "DuckDuckGo Images",
-                            "description": f"{item.get('title') or ''} {item.get('url') or ''}".strip(),
-                            "tags": [],
-                            "license_source": "web_editorial",
-                        })
-                if ddg_norm:
-                    return ddg_norm
-        except Exception:
-            pass
+        _extend_photos(bing_results)
+        if len(collected_photos) >= min_target_photos:
+            return collected_photos[:per_page]
+        global _DDG_COOLDOWN_UNTIL, _DDG_CONSECUTIVE_FAILURES
+        if time.monotonic() >= _DDG_COOLDOWN_UNTIL:
+            try:
+                with warnings.catch_warnings(record=True):
+                    try:
+                        from ddgs import DDGS
+                    except ImportError:
+                        from duckduckgo_search import DDGS
+                    ddgs = DDGS()
+                    ddg_raw = list(ddgs.images(clean_query, max_results=per_page))
+                _DDG_CONSECUTIVE_FAILURES = 0
+                if ddg_raw:
+                    q_tokens = _unaccent_tokens(clean_query)
+                    entity_anchors = _extract_entity_anchor_tokens(clean_query)
+                    min_overlap = 2 if len(q_tokens) >= 2 else 1
+                    ddg_scored: list[tuple[int, int, int, dict[str, Any]]] = []
+                    for idx, item in enumerate(ddg_raw):
+                        img_u = str(item.get("image") or "").strip()
+                        if not img_u or _is_junk_image_url(img_u):
+                            continue
+                        title_txt = str(item.get("title") or "").strip()
+                        page_u = str(item.get("url") or "").strip()
+                        if _is_junk_image_url(page_u) or _is_junk_image_url(title_txt):
+                            continue
+                        surface = f"{title_txt} {page_u} {img_u}"
+                        surface_norm = " ".join(_unaccent_tokens(surface))
+                        if any(sig in surface_norm for sig in _DDG_CARTOON_NOISE_SIGNALS):
+                            continue
+                        cand_tokens = _unaccent_tokens(surface)
+                        anchor_hits = sum(
+                            1 for a in entity_anchors if a in cand_tokens or a in surface_norm
+                        )
+                        if entity_anchors and anchor_hits == 0:
+                            continue
+                        overlap_count = len(q_tokens & cand_tokens) if q_tokens else 1
+                        if q_tokens and overlap_count < min_overlap and anchor_hits == 0:
+                            continue
+                        ddg_scored.append(
+                            (
+                                anchor_hits,
+                                overlap_count,
+                                -idx,
+                                {
+                                    "provider": "duckduckgo",
+                                    "provider_asset_id": f"ddg_{idx}_{abs(hash(img_u)) % 100000}",
+                                    "media_type": "photo",
+                                    "asset_url": img_u,
+                                    "thumbnail_url": str(item.get("thumbnail") or ""),
+                                    "page_url": page_u,
+                                    "width": int(item.get("width") or 1080),
+                                    "height": int(item.get("height") or 1080),
+                                    "duration_seconds": 0.0,
+                                    "author": "DuckDuckGo Images",
+                                    "description": f"{title_txt} {page_u}".strip(),
+                                    "tags": [],
+                                    "license_source": "web_editorial",
+                                },
+                            )
+                        )
+                    if ddg_scored:
+                        ddg_scored.sort(key=lambda it: (it[0], it[1], it[2]), reverse=True)
+                        _extend_photos([it[3] for it in ddg_scored[:per_page]])
+                        if len(collected_photos) >= min_target_photos:
+                            return collected_photos[:per_page]
+            except Exception as ddg_err:
+                _DDG_CONSECUTIVE_FAILURES += 1
+                if _DDG_CONSECUTIVE_FAILURES >= 2:
+                    _DDG_COOLDOWN_UNTIL = time.monotonic() + _DDG_COOLDOWN_SECONDS
+                    print(
+                        f"   ℹ️ [DuckDuckGo] Tạm lỗi/timeout liên tiếp ({ddg_err}) — "
+                        "tạm nghỉ 10 phút để tránh treo luồng tìm ảnh!"
+                    )
 
     unsplash_key = get_unsplash_access_key()
     pexels_key = get_pexels_api_key()
@@ -1050,24 +1161,51 @@ def search_stock(
         or str(api_key or "").strip() == "wikimedia_keyless"
     )
 
-    # Ưu tiên Unsplash nếu SerpApi/Bing/DDG không có hoặc trả về rỗng
-    if unsplash_key and media_type == "photo":
+    def _search_wikimedia_photo_smart() -> list[dict[str, Any]]:
         try:
-            results = search_unsplash(
-                clean_query,
-                per_page=per_page,
-                access_key=unsplash_key,
-            )
-            if results:
-                return results
-        except Exception as exc:
-            print(f"   ⚠️ Unsplash tạm lỗi/hết lượt ({exc}), chuyển nguồn dự phòng...")
-        if wikimedia_enabled:
-            try:
-                return search_wikimedia(clean_query, media_type="photo", per_page=per_page)
-            except Exception:
-                return []
+            res = search_wikimedia(clean_query, media_type="photo", per_page=per_page)
+            if res:
+                return res
+            # Wikimedia Commons khớp rất kém với câu tiếng Việt dài; thử lại bằng cụm thực thể/ASCII ngắn
+            anchors = sorted(_extract_entity_anchor_tokens(clean_query))
+            fallback_q = " ".join(anchors[:3]).strip()
+            if not fallback_q:
+                ascii_toks = [t for t in sorted(_unaccent_tokens(clean_query)) if len(t) >= 3]
+                fallback_q = " ".join(ascii_toks[:3]).strip()
+            if fallback_q and fallback_q.lower() != clean_query.lower():
+                return search_wikimedia(fallback_q, media_type="photo", per_page=per_page)
+        except Exception:
+            pass
         return []
+
+    # Ưu tiên Unsplash nếu SerpApi/Bing/DDG chưa đủ ứng viên (kèm circuit breaker 30 phút khi 403/429)
+    global _UNSPLASH_COOLDOWN_UNTIL
+    if unsplash_key and media_type == "photo":
+        now_ts = time.monotonic()
+        if now_ts >= _UNSPLASH_COOLDOWN_UNTIL:
+            try:
+                results = search_unsplash(
+                    clean_query,
+                    per_page=per_page,
+                    access_key=unsplash_key,
+                )
+                _extend_photos(results)
+                if len(collected_photos) >= min_target_photos:
+                    return collected_photos[:per_page]
+            except Exception as exc:
+                err_s = str(exc).lower()
+                if "403" in err_s or "429" in err_s or "forbidden" in err_s or "rate limit" in err_s:
+                    _UNSPLASH_COOLDOWN_UNTIL = time.monotonic() + _UNSPLASH_COOLDOWN_SECONDS
+                    print(
+                        f"   ℹ️ [Unsplash] Tạm hết lượt/403 ({exc}) — "
+                        "tạm nghỉ 30 phút để tránh spam và chuyển nguồn dự phòng!"
+                    )
+                else:
+                    print(f"   ⚠️ Unsplash tạm lỗi ({exc}), chuyển nguồn dự phòng...")
+        if not pexels_key and not pixabay_key:
+            if wikimedia_enabled and len(collected_photos) < min_target_photos:
+                _extend_photos(_search_wikimedia_photo_smart())
+            return collected_photos[:per_page]
 
     # Khi dùng Unsplash làm nguồn chính (không có Pexels/Pixabay), không lấy video
     # tư liệu lưu trữ dài từ Wikimedia để tránh đè lên ảnh chụp thật của Unsplash.
@@ -1079,13 +1217,17 @@ def search_stock(
         explicit_key
         and explicit_key not in {"wikimedia_keyless", unsplash_key, pixabay_key}
     ):
-        return search_pexels(
+        px_res = search_pexels(
             clean_query,
             media_type=media_type,
             per_page=per_page,
             orientation=orientation,
             api_key=explicit_key or pexels_key,
         )
+        if media_type == "photo":
+            _extend_photos(px_res)
+            return collected_photos[:per_page]
+        return px_res
     if pixabay_key:
         results = search_pixabay(
             clean_query,
@@ -1093,6 +1235,11 @@ def search_stock(
             per_page=per_page,
             api_key=pixabay_key,
         )
+        if media_type == "photo":
+            _extend_photos(results)
+            if len(collected_photos) < min_target_photos and wikimedia_enabled:
+                _extend_photos(_search_wikimedia_photo_smart())
+            return collected_photos[:per_page]
         if results:
             return results
         if wikimedia_enabled:
@@ -1103,9 +1250,14 @@ def search_stock(
             )
         return []
     if wikimedia_enabled:
+        if media_type == "photo":
+            _extend_photos(_search_wikimedia_photo_smart())
+            return collected_photos[:per_page]
         return search_wikimedia(
             clean_query,
             media_type=media_type,
             per_page=per_page,
         )
+    if collected_photos:
+        return collected_photos[:per_page]
     raise RuntimeError("PEXELS_API_KEY_MISSING")

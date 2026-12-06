@@ -1,74 +1,44 @@
-"""Kho lưu job dựng video từ JSON kịch bản khoá.
+"""Strangler facade for Production Jobs backed by ``shared.adapters.storage.production_job_repo``
+and the unified ``PipelineStateMachine`` in ``shared.core.production``.
 
-Mỗi job là một thư mục ``data/production_jobs/prod_<hash12>/`` chứa bản gốc
-JSON, report validate và storyboard preview. ``job_id`` sinh từ hash của nội
-dung JSON + kênh nên import lặp lại là idempotent.
+Preserves 100% backward compatibility for all Hub API routers, desktop/article
+callers, and unit tests (including ``JOBS_DIR`` monkeypatching and ``_safe_job_dir`` /
+``_atomic_write_json`` helpers) while transparently recording ``state_history``
+and supporting strict state-machine transitions via ``transition_job_status``.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import re
-import tempfile
 from typing import Any
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_JOBS_DIR = os.path.join(PROJECT_ROOT, "data", "production_jobs")
+from shared.adapters.storage import production_job_repo as _repo
+from shared.core.production.state_machine import InvalidStateTransitionError
 
-# Ghi đè trong test/smoke để không đụng dữ liệu thật.
+PROJECT_ROOT = str(_repo.PROJECT_ROOT)
+DEFAULT_JOBS_DIR = _repo.DEFAULT_JOBS_DIR
 JOBS_DIR = os.environ.get("PRODUCTION_JOBS_DIR") or DEFAULT_JOBS_DIR
+JOB_ID_RE = _repo.JOB_ID_RE
+ARTIFACTS = _repo.ARTIFACTS
 
-JOB_ID_RE = re.compile(r"^prod_[0-9a-f]{12}$")
+compute_job_id = _repo.compute_job_id
+_atomic_write_json = _repo._atomic_write_json
 
-ARTIFACTS = ("source", "validation", "storyboard", "media_plan", "assets_manifest")
 
-
-def compute_job_id(document: Any, channel_id: str = "") -> str:
-    canonical = json.dumps(
-        {"channel_id": channel_id, "document": document},
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    return "prod_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+def _resolve_jobs_dir(override: str | None = None) -> str:
+    return override or JOBS_DIR
 
 
 def _jobs_dir(override: str | None = None) -> str:
-    directory = override or JOBS_DIR
-    os.makedirs(directory, exist_ok=True)
-    return directory
+    return _repo._jobs_dir(_resolve_jobs_dir(override))
 
 
 def _safe_job_dir(job_id: str, override: str | None = None) -> str | None:
-    if not JOB_ID_RE.match(str(job_id or "")):
-        return None
-    return os.path.join(_jobs_dir(override), job_id)
-
-
-def _atomic_write_json(path: str, payload: Any) -> None:
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=directory, delete=False, suffix=".tmp"
-    )
-    try:
-        with handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-        os.replace(handle.name, path)
-    except BaseException:
-        try:
-            os.unlink(handle.name)
-        except OSError:
-            pass
-        raise
+    return _repo._safe_job_dir(job_id, _resolve_jobs_dir(override))
 
 
 def job_exists(job_id: str, *, jobs_dir: str | None = None) -> bool:
-    directory = _safe_job_dir(job_id, jobs_dir)
-    return bool(directory) and os.path.isfile(os.path.join(directory, "job.json"))
+    return _repo.job_exists(job_id, jobs_dir=_resolve_jobs_dir(jobs_dir))
 
 
 def save_job(
@@ -81,114 +51,116 @@ def save_job(
     source_url: str = "",
     jobs_dir: str | None = None,
 ) -> tuple[str, bool]:
-    """Lưu job mới; nếu job_id đã tồn tại thì trả về bản cũ, không ghi đè.
-
-    Trạng thái render nằm trong job.json của lần tạo đầu; import lại cùng
-    JSON không được phép xoá trạng thái đó.
-    """
-
-    clean_channel = str(channel_id or "").replace("@", "").strip()
-    job_id = compute_job_id(document, clean_channel)
-    directory = _safe_job_dir(job_id, jobs_dir)
-    if directory is None:
-        raise ValueError("job_id không hợp lệ")
-
-    existing = load_job(job_id, jobs_dir=jobs_dir)
-    if existing is not None:
-        return job_id, False
-
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc).isoformat()
-    job_meta = {
-        "job_id": job_id,
-        "schema": "locked_script_v1",
-        "status": status,
-        "channel_id": clean_channel,
-        "source_url": str(source_url or (document or {}).get("source_url") or "")
-        if isinstance(document, dict)
-        else str(source_url or ""),
-        "beat_count": (validation or {}).get("beat_count", 0),
-        "passed": bool((validation or {}).get("passed", False)),
-        "created_at": now,
-        "updated_at": now,
-    }
-
-    _atomic_write_json(os.path.join(directory, "source.json"), document)
-    _atomic_write_json(os.path.join(directory, "validation.json"), validation or {})
-    _atomic_write_json(os.path.join(directory, "storyboard.json"), storyboard or {})
-    _atomic_write_json(os.path.join(directory, "job.json"), job_meta)
-    return job_id, True
+    return _repo.save_job(
+        document,
+        channel_id=channel_id,
+        validation=validation,
+        storyboard=storyboard,
+        status=status,
+        source_url=source_url,
+        jobs_dir=_resolve_jobs_dir(jobs_dir),
+    )
 
 
 def load_job(job_id: str, *, jobs_dir: str | None = None) -> dict[str, Any] | None:
-    directory = _safe_job_dir(job_id, jobs_dir)
-    if not directory:
-        return None
-    path = os.path.join(directory, "job.json")
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
-        return None
+    return _repo.load_job(job_id, jobs_dir=_resolve_jobs_dir(jobs_dir))
 
 
 def load_job_artifact(
     job_id: str, artifact: str, *, jobs_dir: str | None = None
 ) -> dict[str, Any] | None:
-    if artifact not in ARTIFACTS:
-        return None
-    directory = _safe_job_dir(job_id, jobs_dir)
-    if not directory:
-        return None
-    path = os.path.join(directory, f"{artifact}.json")
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
-        return None
+    return _repo.load_job_artifact(job_id, artifact, jobs_dir=_resolve_jobs_dir(jobs_dir))
 
 
-def job_file_path(job_id: str, filename: str, *, jobs_dir: str | None = None) -> str | None:
-    """Đường dẫn file trong job dir (đã chặn path traversal qua basename)."""
-
-    directory = _safe_job_dir(job_id, jobs_dir)
-    if directory is None:
-        return None
-    path = os.path.join(directory, os.path.basename(str(filename)))
-    return path if os.path.isfile(path) else None
+def job_file_path(
+    job_id: str, filename: str, *, jobs_dir: str | None = None
+) -> str | None:
+    return _repo.job_file_path(job_id, filename, jobs_dir=_resolve_jobs_dir(jobs_dir))
 
 
-def set_job_status(job_id: str, status: str, *, jobs_dir: str | None = None) -> dict[str, Any] | None:
-    meta = load_job(job_id, jobs_dir=jobs_dir)
-    if meta is None:
-        return None
-    from datetime import datetime, timezone
+def set_job_status(
+    job_id: str,
+    status: str,
+    *,
+    jobs_dir: str | None = None,
+    event: str = "status_changed",
+    actor: str = "system",
+    reason: str = "",
+    error_code: str = "",
+    strict: bool = False,
+) -> dict[str, Any] | None:
+    return _repo.set_job_status(
+        job_id,
+        status,
+        jobs_dir=_resolve_jobs_dir(jobs_dir),
+        event=event,
+        actor=actor,
+        reason=reason,
+        error_code=error_code,
+        strict=strict,
+    )
 
-    meta["status"] = str(status or "").strip() or meta.get("status") or "imported"
-    meta["updated_at"] = datetime.now(timezone.utc).isoformat()
-    directory = _safe_job_dir(job_id, jobs_dir)
-    if directory is None:
-        return None
-    _atomic_write_json(os.path.join(directory, "job.json"), meta)
-    return meta
+
+def transition_job_status(
+    job_id: str,
+    status: str,
+    *,
+    event: str = "status_changed",
+    actor: str = "system",
+    reason: str = "",
+    error_code: str = "",
+    strict: bool = True,
+    jobs_dir: str | None = None,
+) -> dict[str, Any] | None:
+    return _repo.transition_job_status(
+        job_id,
+        status,
+        event=event,
+        actor=actor,
+        reason=reason,
+        error_code=error_code,
+        strict=strict,
+        jobs_dir=_resolve_jobs_dir(jobs_dir),
+    )
+
+
+def approve_job(
+    job_id: str,
+    *,
+    actor: str = "operator",
+    reason: str = "operator_approved",
+    jobs_dir: str | None = None,
+) -> dict[str, Any] | None:
+    return _repo.approve_job(
+        job_id,
+        actor=actor,
+        reason=reason,
+        jobs_dir=_resolve_jobs_dir(jobs_dir),
+    )
 
 
 def list_jobs(limit: int = 50, *, jobs_dir: str | None = None) -> list[dict[str, Any]]:
-    directory = _jobs_dir(jobs_dir)
-    items: list[dict[str, Any]] = []
-    try:
-        entries = sorted(os.listdir(directory))
-    except OSError:
-        return []
-    for name in entries:
-        meta = load_job(name, jobs_dir=jobs_dir)
-        if meta is None:
-            continue
-        items.append(meta)
-    items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
-    return items[: max(1, int(limit))]
+    return _repo.list_jobs(limit=limit, jobs_dir=_resolve_jobs_dir(jobs_dir))
+
+
+__all__ = [
+    "ARTIFACTS",
+    "DEFAULT_JOBS_DIR",
+    "JOB_ID_RE",
+    "JOBS_DIR",
+    "PROJECT_ROOT",
+    "InvalidStateTransitionError",
+    "_atomic_write_json",
+    "_jobs_dir",
+    "_safe_job_dir",
+    "approve_job",
+    "compute_job_id",
+    "job_exists",
+    "job_file_path",
+    "list_jobs",
+    "load_job",
+    "load_job_artifact",
+    "save_job",
+    "set_job_status",
+    "transition_job_status",
+]

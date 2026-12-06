@@ -305,6 +305,7 @@ class ArticlePipelineCore:
                     quality_score=quality_score,
                     source_metadata=source_metadata,
                     decision_id=decision_id,
+                    article_data=crawl_out["article_data"],
                 )
             else:
                 render_out = render_legacy_slideshow_video(

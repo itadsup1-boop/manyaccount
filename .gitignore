@@ -36,7 +36,9 @@ config/local_machine.json
 *.pem
 *.key
 *.pickle
+*.pickle.*
 config/token.pickle
+config/token.pickle*
 cookies.txt
 
 # Runtime State, Logs & Databases

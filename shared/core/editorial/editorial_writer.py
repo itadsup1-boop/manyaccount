@@ -42,8 +42,10 @@ _SMALL_SAFE_NUMBERS = {"0", "1", "2", "3", "4", "5"}
 
 
 def two_stage_editorial_enabled() -> bool:
-    flag = str(os.environ.get("TWO_STAGE_EDITORIAL", "on")).strip().lower()
-    return flag not in {"0", "false", "off", "no"}
+    # Mặc định tắt Bước 2 Gemini để giữ nguyên kịch bản ChatGPT Bước 1 (đã bơm đủ RAG/Playbook/A/B)
+    # và dành quota GEMINI_API_KEY cho Vision Filter + Hermes Critic/Harvester.
+    flag = str(os.environ.get("TWO_STAGE_EDITORIAL", "off")).strip().lower()
+    return flag in {"1", "true", "on", "yes"}
 
 
 def _compact(text: Any) -> str:
@@ -681,7 +683,7 @@ def polish_editorial_content(
 
     if not is_hook_only:
         script_wc = len(_words(cand_script))
-        if script_wc < 120 or script_wc > 165:
+        if script_wc < 120:
             return base, {"applied": False, "reason": f"script_word_count_out_of_range({script_wc})"}
         script_low = cand_script.lower()
         if any(cta in script_low for cta in GENERIC_CTAS):

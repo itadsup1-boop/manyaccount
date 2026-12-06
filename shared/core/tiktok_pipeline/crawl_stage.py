@@ -231,7 +231,7 @@ def route_candidate_channel(
         }
 
     try:
-        from apps.creator_vnego.channel_router import route_tiktok_video
+        from shared.core.channels.router import route_tiktok_video
 
         route_decision = route_tiktok_video(
             caption=caption,

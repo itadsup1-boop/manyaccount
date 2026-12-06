@@ -1,352 +1,30 @@
-"""Content analyzer & automatic channel router for VNE-GO videos.
+"""Strangler compatibility shim delegating to ``shared.core.channels.router``.
 
-Routes each video into the best-matching channel among the 6 system channels:
-- `adsup_sport`     : Thể thao, bóng đá, giải đấu, VĐV
-- `gbn.car.24h`     : Ô tô, xe điện, xe máy, đánh giá xe, thị trường xe
-- `showbiz124h`     : Giải trí, showbiz, ca sĩ, diễn viên, hoa hậu, phim ảnh
-- `taichinh24444h`  : Tài chính, kinh tế, chứng khoán, ngân hàng, giá vàng, BHXH, thuế, BĐS
-- `tintucthammy24h` : Thẩm mỹ, làm đẹp, da liễu, phẫu thuật thẩm mỹ, sức khỏe làm đẹp
-- `Adsupnews`       : Tin thời sự, xã hội, đời sống, pháp luật, công nghệ nổi bật (mặc định)
-
-Supports 2-layer classification:
-1. Fast deterministic rule + weighted keyword scoring (title + VnExpress category + transcript).
-2. Optional Gemini semantic refinement when `use_ai=True` and `GEMINI_API_KEY` is configured,
-   reading live channel `content_profile` from `assets/channels/*/config.json`.
+Forwards ``apps.creator_vnego.config`` runtime attributes (``ROUTING_RULES_PATH``,
+``PROJECT_ROOT``) so legacy callers and tests that monkeypatch ``vnego_config``
+keep 100% identical behavior.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import re
-import unicodedata
 from typing import Any
 
-from apps.creator_vnego.config import (
-    ALL_TARGET_CHANNELS,
-    PROJECT_ROOT,
-    get_all_target_channels,
-    load_custom_routing_rules,
-)
+from apps.creator_vnego import config as _vnego_config
+from shared.core.channels import router as _router
+
+ALL_TARGET_CHANNELS = _vnego_config.ALL_TARGET_CHANNELS
+CHANNEL_RULES = _router.CHANNEL_RULES
+LEGAL_NEWS_GUARD_KEYWORDS = _router.LEGAL_NEWS_GUARD_KEYWORDS
+SHOWBIZ_PERSON_REQUIRED_KEYWORDS = _router.SHOWBIZ_PERSON_REQUIRED_KEYWORDS
+SKIP_KEYWORDS = _router.SKIP_KEYWORDS
+PURE_NICHE_TIKTOK_HINTS = _router.PURE_NICHE_TIKTOK_HINTS
+resolve_tiktok_source_hint = _router.resolve_tiktok_source_hint
 
 
 def get_effective_channel_rules() -> dict[str, dict[str, Any]]:
-    """Merge built-in channel rules with dynamically registered JSON routing rules."""
-    merged: dict[str, dict[str, Any]] = dict(CHANNEL_RULES)
-    custom = load_custom_routing_rules()
-    for ch_id, rule in custom.items():
-        merged[ch_id] = rule
-    return merged
-
-
-def _norm(text: str) -> str:
-    raw = unicodedata.normalize("NFC", str(text or "")).lower()
-    return " ".join(raw.split())
-
-
-CHANNEL_RULES: dict[str, dict[str, Any]] = {
-    "adsup_sport": {
-        "label": "Adsup Sport",
-        "categories": ("thể thao", "the thao", "bóng đá", "bong da", "sport"),
-        "strong_keywords": (
-            "bóng đá", "premier league", "champions league", "ngoại hạng anh",
-            "world cup", "v-league", "sea games", "aff cup", "asian cup",
-            "tuyển việt nam", "u23 việt nam", "hlv", "huấn luyện viên",
-            "cầu thủ", "thủ môn", "tiền đạo", "trọng tài", "ghi bàn", "bàn thắng",
-            "thẻ đỏ", "penalty", "vô địch", "chung kết", "bán kết", "tứ kết",
-            "ronaldo", "messi", "mbappe", "haaland", "arsenal", "liverpool",
-            "man city", "man utd", "real madrid", "barcelona", "chelsea",
-            "tottenham", "juventus", "cầu lông", "pickleball", "tennis",
-            "bóng chuyền", "bóng rổ", "bơi lội", "điền kinh", "olympic",
-            "vận động viên", "sân vận động", "cúp c1", "trận đấu", "tỷ số",
-            "hiệp 1", "hiệp 2", "pha cứu thua", "đại hội thể thao",
-        ),
-        "medium_keywords": (
-            "giải đấu", "đội tuyển", "huy chương", "bảng xếp hạng", "chuyển nhượng",
-            "marathon", "võ sĩ", "boxing", "golf", "nba", "sân cỏ", "bình luận viên",
-        ),
-    },
-    "gbn.car.24h": {
-        "label": "Tin tức xe hơi 24h",
-        "categories": ("xe", "ô tô", "xe cộ", "o to"),
-        "strong_keywords": (
-            "ô tô", "xe điện", "xe hơi", "xe xăng", "xe hybrid", "bán tải",
-            "vinfast", "toyota", "hyundai", "honda", "kia", "mazda", "ford",
-            "mercedes", "bmw", "audi", "porsche", "lexus", "tesla", "byd",
-            "mitsubishi", "suzuki", "subaru", "peugeot", "volvo", "mg",
-            "suv", "sedan", "mpv", "hatchback", "crossover", "siêu xe",
-            "giá xe", "ra mắt xe", "lái thử", "đánh giá xe", "trạm sạc",
-            "pin xe điện", "động cơ", "mã lực", "xe máy điện", "xe tự lái",
-            "triển lãm ô tô", "thị trường ô tô", "lệ phí trước bạ ô tô",
-        ),
-        "medium_keywords": (
-            "xe máy", "mô tô", "bằng lái", "đăng kiểm", "lốp xe",
-            "phanh xe", "túi khí", "nội thất xe", "ngoại thất xe",
-        ),
-    },
-    "showbiz124h": {
-        "label": "Showbiz24h News",
-        "categories": ("giải trí", "giai tri", "showbiz", "phim", "nhạc"),
-        "strong_keywords": (
-            "showbiz", "ca sĩ", "nam ca sĩ", "nữ ca sĩ", "diễn viên",
-            "nam diễn viên", "nữ diễn viên", "hoa hậu", "á hậu", "người mẫu",
-            "nghệ sĩ", "nsnd", "nsưt", "nghệ sĩ nhân dân", "nghệ sĩ ưu tú",
-            "sao việt", "sao hàn", "sao hoa ngữ", "vbiz", "cbiz", "k-pop", "kpop",
-            "idol", "nhóm nhạc", "rapper", "nhạc sĩ", "đạo diễn",
-            "concert", "liveshow", "mv mới", "album mới", "ca khúc",
-            "phim chiếu rạp", "phim điện ảnh", "phim truyền hình", "doanh thu phòng vé",
-            "lễ trao giải", "oscar", "cannes",
-            "seventeen", "hoshi", "bts", "blackpink",
-            "trấn thành", "sơn tùng", "mỹ tâm", "hồ ngọc hà", "hòa minzy",
-            "tăng thanh hà", "trường giang", "lê dương bảo lâm", "ninh dương lan ngọc",
-            "duy mạnh", "đàm vĩnh hưng", "hà anh tuấn", "đen vâu", "chi pu",
-            "anh trai vượt ngàn chông gai", "anh trai say hi", "chị đẹp đạp gió",
-            "miss universe", "miss grand", "miss world", "rap việt",
-            "2 ngày 1 đêm", "#28showbiz",
-        ),
-        "medium_keywords": (
-            "đám cưới sao", "fan hâm mộ", "bộ phim", "bài hát", "album", "thảm đỏ", "đêm nhạc",
-        ),
-    },
-    "taichinh24444h": {
-        "label": "Tài chính 24h",
-        "categories": ("kinh doanh", "thương trường", "tài chính", "chứng khoán", "bất động sản", "kinh tế"),
-        "strong_keywords": (
-            "tài chính", "chứng khoán", "vn-index", "cổ phiếu", "trái phiếu",
-            "sàn chứng khoán", "thị trường chứng khoán",
-            "giá vàng", "vàng sjc", "vàng nhẫn", "vàng miếng", "vàng xuống", "vàng tăng",
-            "lãi suất", "ngân hàng", "tiền gửi", "gửi tiết kiệm",
-            "tỷ giá", "usd", "đô la", "lạm phát",
-            "bất động sản", "giá nhà", "chung cư", "đất nền", "đấu giá đất",
-            "bhxh", "bảo hiểm xã hội", "lương hưu", "thuế thu nhập", "thuế vat",
-            "thuế đất", "gdp", "xuất khẩu", "nhập khẩu", "thương mại", "thuế quan",
-            "fed", "ngân hàng nhà nước", "tỷ phú", "doanh nghiệp", "doanh thu", "lợi nhuận",
-            "phá sản", "nợ xấu", "tín dụng", "vay mua nhà", "bitcoin", "crypto",
-            "tiền số", "giá xăng", "giá dầu", "giá điện", "lương tối thiểu",
-            "chi phí chênh", "chênh lệch chi phí", "hiệp hội doanh nghiệp",
-        ),
-        "medium_keywords": (
-            "đầu tư", "sinh lời", "túi tiền", "chi tiêu", "thu nhập", "kinh tế",
-            "thị trường", "cổ đông", "vốn hóa", "ngân sách", "trợ cấp", "tỷ đồng",
-        ),
-    },
-    "tintucthammy24h": {
-        "label": "Thẩm mỹ 24h",
-        "categories": ("làm đẹp", "thẩm mỹ", "lam dep", "tham my"),
-        "strong_keywords": (
-            "thẩm mỹ", "phẫu thuật thẩm mỹ", "dao kéo", "nâng mũi", "cắt mí",
-            "nâng ngực", "hút mỡ", "gọt hàm", "căng da", "tiêm filler", "filler",
-            "tiêm botox", "botox", "tiêm meso", "làm đẹp", "chăm sóc da", "skincare",
-            "trị mụn", "trị nám", "lão hóa da", "trẻ hóa", "collagen", "retinol",
-            "kem chống nắng", "mỹ phẩm", "spa", "thẩm mỹ viện", "biến chứng thẩm mỹ",
-            "nha khoa", "niềng răng", "bọc răng sứ", "tẩy trắng răng",
-            "giảm cân", "giảm mỡ", "rụng tóc", "cấy tóc", "da liễu",
-        ),
-        "medium_keywords": (
-            "nhan sắc", "ngoại hình", "vóc dáng", "dưỡng da", "làn da",
-            "son môi", "trang điểm", "makeup", "tóc đẹp", "dáng đẹp",
-        ),
-    },
-    "Adsupnews": {
-        "label": "Adsup News",
-        "categories": (
-            "trong nước", "quốc tế", "thế giới", "đời sống", "công nghệ",
-            "chuyển đổi số", "giải thích", "news explainer", "thời sự",
-            "pháp luật", "nhân ái", "du lịch", "giáo dục",
-        ),
-        "strong_keywords": (
-            "hầu tòa", "ra tòa", "tạm giam", "phiên tòa", "tòa án", "tand",
-            "bị cáo", "bị hại", "xét xử", "khởi tố", "bắt tạm giam", "lừa đảo",
-            "chiếm đoạt tài sản", "nhận hối lộ", "pháp luật", "công an", "cảnh sát",
-            "shark thủy", "egroup",
-            "thông xe", "cầu mai lĩnh", "metro", "thi công", "giao thông", "phân luồng",
-            "cứu hộ", "lũ lụt", "bão", "cháy", "tai nạn", "thủy lôi", "bắt cóc",
-            "giáo dục", "học sinh", "y tế", "bệnh viện", "thời tiết",
-            "quốc hội", "chính phủ", "ngoại giao", "công nghệ ai", "trí tuệ nhân tạo",
-            "khoa học", "không gian", "môi trường", "đời sống", "xã hội",
-        ),
-        "medium_keywords": (
-            "người dân", "cơ quan chức năng", "điều tra", "thông báo", "sự kiện",
-        ),
-    },
-}
-
-LEGAL_NEWS_GUARD_KEYWORDS = (
-    "hầu tòa", "ra tòa", "tạm giam", "phiên tòa", "tòa án", "tand",
-    "bị cáo", "bị hại", "xét xử", "khởi tố", "bắt tạm giam",
-    "lừa đảo chiếm đoạt", "nhận hối lộ", "shark thủy", "egroup",
-)
-
-SHOWBIZ_PERSON_REQUIRED_KEYWORDS = (
-    "ca sĩ", "diễn viên", "nghệ sĩ", "hoa hậu", "á hậu", "người mẫu",
-    "idol", "nhóm nhạc", "rapper", "nhạc sĩ", "đạo diễn", "showbiz",
-    "sao việt", "sao hàn", "sao hoa ngữ", "k-pop", "kpop", "vbiz", "cbiz",
-    "concert", "liveshow", "mv mới", "album mới", "phim chiếu rạp",
-    "phim điện ảnh", "phim truyền hình", "doanh thu phòng vé",
-    "seventeen", "hoshi", "bts", "blackpink", "trấn thành", "sơn tùng",
-    "mỹ tâm", "hồ ngọc hà", "hòa minzy", "tăng thanh hà", "trường giang",
-    "lê dương bảo lâm", "ninh dương lan ngọc", "duy mạnh", "đàm vĩnh hưng",
-    "hà anh tuấn", "đen vâu", "chi pu", "rap việt",
-    "anh trai vượt ngàn chông gai", "anh trai say hi", "chị đẹp đạp gió",
-    "miss universe", "miss grand", "miss world", "2 ngày 1 đêm", "#28showbiz",
-)
-
-SKIP_KEYWORDS = (
-    "tài trợ", "quảng cáo", "pr ", "ưu đãi độc quyền", "khuyến mãi khủng",
-    "mở bán căn hộ", "liên hệ hotline",
-)
-
-
-def _load_channel_profile_summaries(enabled_channels: list[str]) -> dict[str, str]:
-    summaries: dict[str, str] = {}
-    for ch in enabled_channels:
-        cfg_path = os.path.join(PROJECT_ROOT, "assets", "channels", ch, "config.json")
-        niche = ""
-        if os.path.exists(cfg_path):
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                cp = data.get("content_profile") or {}
-                niche = " | ".join(
-                    part for part in (
-                        str(cp.get("channel_name") or "").strip(),
-                        str(cp.get("niche") or cp.get("topic") or "").strip(),
-                    )
-                    if part
-                )
-            except Exception:
-                pass
-        if not niche:
-            niche = get_effective_channel_rules().get(ch, {}).get("label", ch)
-        summaries[ch] = niche
-    return summaries
-
-
-def _score_by_rules(
-    title: str,
-    category: str,
-    transcript: str,
-    description: str,
-    enabled_channels: list[str],
-) -> tuple[dict[str, float], dict[str, list[str]]]:
-    title_n = _norm(title)
-    cat_n = _norm(category)
-    body_n = _norm(f"{description} {transcript[:1200]}")
-
-    scores: dict[str, float] = {ch: 0.0 for ch in enabled_channels}
-    hits: dict[str, list[str]] = {ch: [] for ch in enabled_channels}
-    effective_rules = get_effective_channel_rules()
-
-    for ch in enabled_channels:
-        rule = effective_rules.get(ch)
-        if not rule:
-            continue
-        # Category hint
-        for cat_kw in rule["categories"]:
-            if cat_kw and cat_kw in cat_n:
-                weight = 3.5 if ch != "Adsupnews" else 1.2
-                scores[ch] += weight
-                hits[ch].append(f"mục:{category}")
-                break
-        # Strong keywords (title worth 3x, transcript/desc worth 1.5x)
-        for kw in rule["strong_keywords"]:
-            if kw in title_n:
-                scores[ch] += 3.0
-                hits[ch].append(kw)
-            elif kw in body_n:
-                scores[ch] += 1.5
-                hits[ch].append(kw)
-        # Medium keywords
-        for kw in rule["medium_keywords"]:
-            if kw in title_n:
-                scores[ch] += 1.5
-                hits[ch].append(kw)
-            elif kw in body_n:
-                scores[ch] += 0.7
-                hits[ch].append(kw)
-
-    return scores, hits
-
-
-def _ai_route_with_gemini(
-    title: str,
-    category: str,
-    transcript: str,
-    enabled_channels: list[str],
-) -> dict[str, Any] | None:
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        return None
-    try:
-        import requests
-    except ImportError:
-        return None
-
-    summaries = _load_channel_profile_summaries(enabled_channels)
-    channels_desc = "\n".join(f"- {ch}: {desc}" for ch, desc in summaries.items())
-    prompt = (
-        "Bạn là biên tập viên điều phối nội dung cho hệ thống 6 kênh tin tức TikTok.\n"
-        "Hãy chọn ĐÚNG 1 kênh phù hợp nhất cho video dưới đây (hoặc `SKIP` nếu là quảng cáo/PR thuần túy).\n\n"
-        f"DANH SÁCH KÊNH:\n{channels_desc}\n\n"
-        "QUY TẮC BẮT BUỘC:\n"
-        "- `showbiz124h`: CHỈ chọn khi video nói trực tiếp về ca sĩ, diễn viên, nghệ sĩ biểu diễn, hoa hậu, người mẫu, idol/nhóm nhạc, phim ảnh hoặc âm nhạc. "
-        "TUYỆT ĐỐI KHÔNG chọn `showbiz124h` cho doanh nhân/Shark (như Shark Thủy), tin tòa án/pháp luật/hầu tòa, tin cầu đường/giao thông, kinh tế hay tin động vật/xã hội!\n"
-        "- `taichinh24444h`: Kinh tế, tài chính, giá vàng, chứng khoán, ngân hàng, doanh nghiệp, chi phí/đầu tư, thuế, BĐS, BHXH, lương hưu, giá cả thị trường. "
-        "(Lưu ý: vụ án hình sự/hầu tòa lừa đảo như Shark Thủy thuộc tin thời sự - pháp luật → chọn `Adsupnews`, KHÔNG chọn `taichinh24444h`).\n"
-        "- `adsup_sport`: Thể thao, bóng đá, bóng rổ, pickleball, cầu lông, tennis, VĐV, cầu thủ, thủ môn, HLV, giải đấu.\n"
-        "- `gbn.car.24h`: Ô tô, xe điện, xe máy, giá xe, đánh giá xe, hãng xe (KHÔNG chọn cho tin xây cầu, thông xe, metro, kẹt xe hay tai nạn giao thông).\n"
-        "- `tintucthammy24h`: Thẩm mỹ, phẫu thuật thẩm mỹ, dao kéo, làm đẹp, da liễu, nha khoa, chăm sóc da.\n"
-        "- `Adsupnews`: Tin thời sự, xã hội, pháp luật, tòa án/xét xử/tạm giam (VD: Shark Thủy hầu tòa), giao thông/hạ tầng (VD: Cầu Mai Lĩnh thông xe), thiên tai, giáo dục, y tế, đời sống, công nghệ, quốc tế (mặc định).\n\n"
-        f"THÔNG TIN VIDEO:\n"
-        f"- Chuyên mục gốc: {category or 'Không rõ'}\n"
-        f"- Tiêu đề: {title}\n"
-        f"- Lời thoại bóc tách: {(transcript or '')[:900]}\n\n"
-        'Chỉ trả về JSON thuần: {"channel_id": "...", "confidence": 0.0-1.0, "reason": "1 câu tiếng Việt ngắn gọn"}'
+    return _router.get_effective_channel_rules(
+        routing_rules_path=_vnego_config.ROUTING_RULES_PATH
     )
-    model = os.environ.get("VNEGO_ROUTER_GEMINI_MODEL", "gemini-2.5-flash")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    try:
-        resp = requests.post(
-            endpoint,
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-            },
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        raw_text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-        )
-        m = re.search(r"\{.*\}", raw_text, re.S)
-        if not m:
-            return None
-        parsed = json.loads(m.group(0))
-        ch = str(parsed.get("channel_id") or "").strip()
-        if ch.upper() == "SKIP":
-            return {
-                "channel_id": "",
-                "should_skip": True,
-                "confidence": float(parsed.get("confidence", 0.8) or 0.8),
-                "method": "gemini_ai",
-                "reason": str(parsed.get("reason") or "AI đánh giá nội dung không phù hợp."),
-            }
-        if ch in enabled_channels:
-            return {
-                "channel_id": ch,
-                "should_skip": False,
-                "confidence": max(0.5, min(1.0, float(parsed.get("confidence", 0.85) or 0.85))),
-                "method": "gemini_ai",
-                "reason": str(parsed.get("reason") or "Phân loại ngữ nghĩa bằng Gemini AI."),
-            }
-    except Exception:
-        return None
-    return None
 
 
 def route_vnego_video(
@@ -358,109 +36,16 @@ def route_vnego_video(
     enabled_channels: list[str] | None = None,
     use_ai: bool = True,
 ) -> dict[str, Any]:
-    """Analyze a VNE-GO video and decide which of the system channels should receive it."""
-    all_channels = get_all_target_channels()
-    allowed = [c for c in (enabled_channels or all_channels) if c in all_channels]
-    if not allowed:
-        allowed = list(all_channels)
-
-    combined_norm = _norm(f"{title} {description} {transcript[:400]}")
-    for skip_kw in SKIP_KEYWORDS:
-        if skip_kw in combined_norm:
-            return {
-                "channel_id": "",
-                "should_skip": True,
-                "confidence": 0.9,
-                "method": "rule_skip",
-                "reason": f"Phát hiện dấu hiệu nội dung quảng cáo/PR ('{skip_kw.strip()}').",
-                "scores": {},
-            }
-
-    scores, hits = _score_by_rules(title, category, transcript, description, allowed)
-    full_norm = _norm(f"{title} {description} {transcript[:1200]}")
-    has_showbiz_person = any(kw in full_norm for kw in SHOWBIZ_PERSON_REQUIRED_KEYWORDS)
-    has_legal_case = any(kw in full_norm for kw in LEGAL_NEWS_GUARD_KEYWORDS)
-
-    # Hard guard 1: Vụ án hình sự / tòa án (VD: Shark Thủy hầu tòa...) luôn thuộc Adsupnews
-    # trừ khi liên quan trực tiếp ca sĩ/diễn viên/nghệ sĩ showbiz.
-    if has_legal_case and not has_showbiz_person and "Adsupnews" in allowed:
-        return {
-            "channel_id": "Adsupnews",
-            "should_skip": False,
-            "confidence": 0.94,
-            "method": "rule_legal_guard",
-            "reason": "Tin thời sự - pháp luật / phiên tòa → xếp về Adsupnews.",
-            "scores": {k: round(v, 2) for k, v in scores.items()},
-        }
-
-    # Hard guard 2: Không có nhân vật/chủ đề ca sĩ-diễn viên-nghệ sĩ thật sự thì không xếp vào showbiz124h
-    if "showbiz124h" in scores and not has_showbiz_person:
-        scores["showbiz124h"] = 0.0
-
-    # Sort niche channels vs Adsupnews
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
-    best_ch, best_score = ranked[0]
-    second_score = ranked[1][1] if len(ranked) > 1 else 0.0
-
-    # Fast high-confidence niche hit (e.g., clear sport/car/finance/showbiz/beauty match)
-    is_clear_niche = best_ch != "Adsupnews" and best_score >= 4.5 and (best_score - second_score) >= 2.0
-    if not is_clear_niche and use_ai:
-        ai_decision = _ai_route_with_gemini(title, category, transcript, allowed)
-        if ai_decision:
-            if ai_decision.get("channel_id") == "showbiz124h" and not has_showbiz_person and "Adsupnews" in allowed:
-                ai_decision["channel_id"] = "Adsupnews"
-                ai_decision["reason"] = "Không có nhân vật ca sĩ/diễn viên/nghệ sĩ rõ ràng → chuyển về Adsupnews."
-            ai_decision["scores"] = {k: round(v, 2) for k, v in scores.items()}
-            return ai_decision
-
-    # Fallback / strong rule decision
-    if best_score < 1.5 and "Adsupnews" in allowed:
-        chosen = "Adsupnews"
-        reason = f"Tin tổng hợp ({category or 'Thời sự'}) → xếp về kênh tin nhanh mặc định Adsupnews."
-        conf = 0.72
-    else:
-        chosen = best_ch
-        matched_terms = list(dict.fromkeys(hits.get(chosen, [])))[:4]
-        term_str = ", ".join(matched_terms) if matched_terms else (category or "Thời sự")
-        reason = f"Khớp chủ đề {get_effective_channel_rules().get(chosen, {}).get('label', chosen)} ({term_str})."
-        conf = min(0.96, round(0.65 + best_score * 0.05, 2))
-
-    return {
-        "channel_id": chosen,
-        "should_skip": False,
-        "confidence": conf,
-        "method": "rule_scored",
-        "reason": reason,
-        "scores": {k: round(v, 2) for k, v in scores.items()},
-    }
-
-
-PURE_NICHE_TIKTOK_HINTS: dict[str, str] = {
-    "theanh28.showbiz": "Giải trí",
-    "thethao247.vn": "Thể thao",
-    "tonghophightlight": "Thể thao",
-    "auto5.vn": "Ô tô",
-    "infox.thongtinxe": "Ô tô",
-    "dubaicarenews": "Ô tô",
-    "tamsudaokeo28": "Thẩm mỹ",
-    "kienthuckinhte28": "Kinh tế",
-    "financex2": "Kinh tế",
-    "thongtinkinhte.vn": "Kinh tế",
-}
-
-
-def resolve_tiktok_source_hint(source_url: str) -> str:
-    """Return a category hint only for pure-niche TikTok source handles.
-
-    Mixed/general news handles (e.g. `@theanh28entertainment`, `@123heronews`,
-    `@24h.tinmoi`, `@phientin`) intentionally return `""` so routing relies
-    100% on actual video caption + Whisper transcript.
-    """
-    m = re.search(r"@([a-zA-Z0-9._-]+)", str(source_url or ""))
-    if not m:
-        return ""
-    handle = m.group(1).strip().lower()
-    return PURE_NICHE_TIKTOK_HINTS.get(handle, "")
+    return _router.route_vnego_video(
+        title=title,
+        category=category,
+        transcript=transcript,
+        description=description,
+        enabled_channels=enabled_channels,
+        use_ai=use_ai,
+        routing_rules_path=_vnego_config.ROUTING_RULES_PATH,
+        project_root=_vnego_config.PROJECT_ROOT,
+    )
 
 
 def route_tiktok_video(
@@ -472,18 +57,27 @@ def route_tiktok_video(
     enabled_channels: list[str] | None = None,
     use_ai: bool = True,
 ) -> dict[str, Any]:
-    """Route a scraped TikTok video to the right channel among the 6 system channels."""
-    hint = resolve_tiktok_source_hint(source_url)
-    decision = route_vnego_video(
-        title=caption,
-        category=hint,
+    return _router.route_tiktok_video(
+        caption=caption,
         transcript=transcript,
-        description="",
-        enabled_channels=enabled_channels or get_all_target_channels(),
+        source_url=source_url,
+        default_channel=default_channel,
+        enabled_channels=enabled_channels,
         use_ai=use_ai,
+        routing_rules_path=_vnego_config.ROUTING_RULES_PATH,
+        project_root=_vnego_config.PROJECT_ROOT,
     )
-    if decision.get("should_skip") and default_channel:
-        return decision
-    if not decision.get("channel_id") and default_channel:
-        decision["channel_id"] = default_channel
-    return decision
+
+
+__all__ = [
+    "ALL_TARGET_CHANNELS",
+    "CHANNEL_RULES",
+    "LEGAL_NEWS_GUARD_KEYWORDS",
+    "PURE_NICHE_TIKTOK_HINTS",
+    "SHOWBIZ_PERSON_REQUIRED_KEYWORDS",
+    "SKIP_KEYWORDS",
+    "get_effective_channel_rules",
+    "resolve_tiktok_source_hint",
+    "route_tiktok_video",
+    "route_vnego_video",
+]

@@ -271,6 +271,35 @@ class EvidenceRegressionTests(unittest.TestCase):
         self.assertEqual(DEFAULT_SPEED, 1.03)
         self.assertIn('"target_duration_seconds": 52', build_output_schema())
 
+    def test_article_prompt_is_clean_and_schema_includes_source_text(self) -> None:
+        import json
+        from shared.core.prompt_builder import build_output_schema
+
+        prompt_path = Path(__file__).resolve().parents[2] / "config" / "prompts" / "prompt_article.txt"
+        prompt_text = prompt_path.read_text(encoding="utf-8")
+        self.assertLess(len(prompt_text), 5500)
+        self.assertNotIn("bác sĩ đo huyết áp", prompt_text)
+        self.assertNotIn('"schema_version": 1', prompt_text)
+        self.assertIn("source_text", prompt_text)
+        self.assertIn("48-56s", prompt_text)
+
+        article_schema = json.loads(build_output_schema("article"))
+        self.assertIn("source_text", article_schema)
+        self.assertIn("fact_sheet", article_schema)
+        self.assertIn("image_prompts", article_schema)
+        self.assertGreaterEqual(article_schema["beats"][0]["duration_hint"], 4.0)
+
+    def test_script_over_165_words_is_not_blocked_by_hard_cap(self) -> None:
+        long_script = (
+            "Cơ quan quản lý giao thông tại Hà Nội vừa thông báo mở tuyến cầu mới kết nối hai khu vực đô thị "
+            "nhằm giảm ùn tắc vào khung giờ cao điểm buổi sáng và buổi chiều cho hàng chục nghìn người đi làm mỗi ngày. "
+        ) * 6  # ~220 words
+        content = _content()
+        content["script_voice"] = long_script.strip()
+        report = validate_content(content, source_type="article")
+        error_codes = {err.code for err in report.errors}
+        self.assertNotIn("SCRIPT_TOO_LONG", error_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,7 @@ def persist_drive_link_to_sheet(
     """Update Drive link on the matching Google Sheet tab (`facebook` for Adsupnews, `tổng` for others)."""
     if sheet_name == "facebook":
         from datetime import datetime as _dt
-        from apps.creator_facebook.fb_sheet_api import (
+        from services.sheet_api import (
             update_fb_drive_link,
             update_fb_finished_time,
             update_fb_status,
@@ -95,7 +95,7 @@ def create_sheet_script_row(
 ) -> dict[str, Any] | None:
     """Create the initial Google Sheet row for the validated script."""
     if target_sheet_name == "facebook":
-        from apps.creator_facebook.fb_sheet_api import save_fb_to_sheet
+        from services.sheet_api import save_fb_to_sheet
 
         sheet_result = save_fb_to_sheet(
             ai_result=ai_result,

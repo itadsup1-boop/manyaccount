@@ -1,65 +1,79 @@
-"""Centralized storage & database path registry for the entire TiktokNews workspace.
+"""Compatibility shim re-exporting canonical paths from ``shared.infra.paths``.
 
-Provides one canonical place to discover every SQLite DB, JSONL telemetry log,
-JSON state file, and archive directory without duplicating relative path math.
+Maintained via Strangler Fig so all existing ``shared.database.paths`` imports
+keep working without modification.
 """
 
-from __future__ import annotations
-
-import os
-from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = PROJECT_ROOT / "data"
-ARCHIVES_DIR = DATA_DIR / "archives"
-CONFIG_DIR = PROJECT_ROOT / "config"
-SHARED_DATA_DIR = PROJECT_ROOT / "shared" / "data"
-VNEGO_DATA_DIR = PROJECT_ROOT / "apps" / "creator_vnego" / "data"
-FACEBOOK_DATA_DIR = PROJECT_ROOT / "apps" / "creator_facebook" / "data"
-PRODUCTION_JOBS_DIR = DATA_DIR / "production_jobs"
-
-# SQLite databases
-SEMANTIC_VECTORS_DB = DATA_DIR / "semantic_vectors.db"
-PERFORMANCE_SQLITE_DB = Path(
-    os.getenv("PERFORMANCE_DB_PATH") or str(DATA_DIR / "performance.sqlite3")
+from shared.infra.paths import (
+    AI_LEARNING_PLAYBOOKS_JSON,
+    AI_PROVIDER_CONFIG_JSON,
+    ALL_MANAGED_STORAGE_KEYS,
+    ANALYTICS_SNAPSHOTS_JSON,
+    ARCHIVES_DIR,
+    ARTICLE_PROCESSED_LINKS_JSON,
+    ASSETS_DIR,
+    CHANNEL_EDITORIAL_PROFILES_JSON,
+    CHANNEL_LEARNING_JSON,
+    CHANNELS_ASSETS_DIR,
+    CONFIG_DIR,
+    DATA_DIR,
+    FACEBOOK_DATA_DIR,
+    KNOWLEDGE_VAULT_DB,
+    PERFORMANCE_SQLITE_DB,
+    PIPELINE_EVENTS_LOG,
+    PRODUCTION_JOBS_DIR,
+    PRODUCTION_LEDGER_LOG,
+    PROJECT_ROOT,
+    QUALITY_LOG,
+    ROUTING_RULES_JSON,
+    SEMANTIC_VECTORS_DB,
+    SHARED_ASSETS_DIR,
+    SHARED_DATA_DIR,
+    SHARED_LOGS_DIR,
+    STORY_FINGERPRINTS_JSON,
+    VIDEO_DECISION_LOG_DB,
+    VIDEO_VECTORS_JSON,
+    VNEGO_CONFIG_JSON,
+    VNEGO_DATA_DIR,
+    VNEGO_HISTORY_JSON,
+    all_managed_storage_paths,
+    channel_config_path,
+    channel_state_path,
 )
 
-# JSONL append-only telemetry / ledger logs
-PIPELINE_EVENTS_LOG = DATA_DIR / "pipeline_events.jsonl"
-QUALITY_LOG = Path(
-    os.getenv("QUALITY_LOG_PATH") or str(DATA_DIR / "quality_log.jsonl")
-)
-PRODUCTION_LEDGER_LOG = DATA_DIR / "production_ledger.jsonl"
-
-# JSON state & learning stores
-AI_LEARNING_PLAYBOOKS_JSON = DATA_DIR / "ai_learning_playbooks.json"
-CHANNEL_LEARNING_JSON = DATA_DIR / "channel_learning.json"
-ANALYTICS_SNAPSHOTS_JSON = DATA_DIR / "analytics_synced_snapshots.json"
-STORY_FINGERPRINTS_JSON = DATA_DIR / "story_fingerprints.json"
-VIDEO_VECTORS_JSON = DATA_DIR / "video_vectors.json"
-ARTICLE_PROCESSED_LINKS_JSON = DATA_DIR / "article_processed_links.json"
-VNEGO_CONFIG_JSON = VNEGO_DATA_DIR / "vnego_config.json"
-VNEGO_HISTORY_JSON = VNEGO_DATA_DIR / "vnego_history.json"
-CHANNEL_EDITORIAL_PROFILES_JSON = CONFIG_DIR / "channel_editorial_profiles.json"
-
-
-def channel_state_path(channel_id: str) -> Path:
-    clean = str(channel_id or "").replace("@", "").strip()
-    return SHARED_DATA_DIR / clean / "state.json"
-
-
-def all_managed_storage_paths() -> dict[str, Path]:
-    return {
-        "semantic_vectors_db": SEMANTIC_VECTORS_DB,
-        "performance_db": PERFORMANCE_SQLITE_DB,
-        "pipeline_events_log": PIPELINE_EVENTS_LOG,
-        "quality_log": QUALITY_LOG,
-        "production_ledger": PRODUCTION_LEDGER_LOG,
-        "ai_learning_playbooks": AI_LEARNING_PLAYBOOKS_JSON,
-        "channel_learning": CHANNEL_LEARNING_JSON,
-        "analytics_snapshots": ANALYTICS_SNAPSHOTS_JSON,
-        "story_fingerprints": STORY_FINGERPRINTS_JSON,
-        "video_vectors": VIDEO_VECTORS_JSON,
-        "article_processed_links": ARTICLE_PROCESSED_LINKS_JSON,
-        "vnego_history": VNEGO_HISTORY_JSON,
-    }
+__all__ = [
+    "AI_LEARNING_PLAYBOOKS_JSON",
+    "AI_PROVIDER_CONFIG_JSON",
+    "ALL_MANAGED_STORAGE_KEYS",
+    "ANALYTICS_SNAPSHOTS_JSON",
+    "ARCHIVES_DIR",
+    "ARTICLE_PROCESSED_LINKS_JSON",
+    "ASSETS_DIR",
+    "CHANNEL_EDITORIAL_PROFILES_JSON",
+    "CHANNEL_LEARNING_JSON",
+    "CHANNELS_ASSETS_DIR",
+    "CONFIG_DIR",
+    "DATA_DIR",
+    "FACEBOOK_DATA_DIR",
+    "KNOWLEDGE_VAULT_DB",
+    "PERFORMANCE_SQLITE_DB",
+    "PIPELINE_EVENTS_LOG",
+    "PRODUCTION_JOBS_DIR",
+    "PRODUCTION_LEDGER_LOG",
+    "PROJECT_ROOT",
+    "QUALITY_LOG",
+    "ROUTING_RULES_JSON",
+    "SEMANTIC_VECTORS_DB",
+    "SHARED_ASSETS_DIR",
+    "SHARED_DATA_DIR",
+    "SHARED_LOGS_DIR",
+    "STORY_FINGERPRINTS_JSON",
+    "VIDEO_DECISION_LOG_DB",
+    "VIDEO_VECTORS_JSON",
+    "VNEGO_CONFIG_JSON",
+    "VNEGO_DATA_DIR",
+    "VNEGO_HISTORY_JSON",
+    "all_managed_storage_paths",
+    "channel_config_path",
+    "channel_state_path",
+]
