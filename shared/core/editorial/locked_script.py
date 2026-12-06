@@ -332,9 +332,21 @@ def build_storyboard(
     Thời lượng thật chỉ chốt được sau khi TTS xong (BRIEF §9), nên mọi mốc
     thời gian ở đây chỉ mang tính preview.
     """
+    from shared.core.video.visual_plan import (
+        VISUAL_PLAN_SCHEMA_VERSION,
+        build_beat_visual_plan,
+        build_visual_search_brief,
+        generate_search_queries_from_brief,
+        is_intentional_text_only_beat,
+        resolve_beat_asset_status,
+    )
 
     beats_raw = raw.get("beats")
     beats = beats_raw if isinstance(beats_raw, list) else []
+    fact_sheet = raw.get("fact_sheet") if isinstance(raw.get("fact_sheet"), Mapping) else {}
+    article_context = " ".join(
+        p for p in (_text(raw.get("title_tiktok")), _text(raw.get("hook") or raw.get("selected_hook"))) if p
+    )
     cursor = 0.0
     beat_items: list[dict[str, Any]] = []
     for index, item in enumerate(beats):
@@ -354,27 +366,66 @@ def build_storyboard(
             if isinstance(must_show_raw, list)
             else []
         )
-        beat_items.append(
-            {
-                "beat_number": index + 1,
-                "start_sec": start,
-                "end_sec": end,
-                "duration_hint": round(duration_hint, 2),
-                "role": _text(item.get("role")),
-                "voice_over": voice_over,
-                "on_screen_text": _text(item.get("on_screen_text")),
-                "visual_query": _resolve_visual_query(item),
-                "visual_fallback": _text(item.get("visual_fallback")),
-                "motion": _text(item.get("motion")),
-                "transition": _text(item.get("transition")),
-                "must_show": must_show,
-                "estimated_voice_seconds": round(words / ESTIMATED_WORDS_PER_SECOND, 2),
-            }
+        visual_query = _resolve_visual_query(item)
+        beat_entry: dict[str, Any] = {
+            "beat_number": index + 1,
+            "start_sec": start,
+            "end_sec": end,
+            "duration_hint": round(duration_hint, 2),
+            "role": _text(item.get("role")),
+            "voice_over": voice_over,
+            "on_screen_text": _text(item.get("on_screen_text")),
+            "visual_query": visual_query,
+            "visual_fallback": _text(item.get("visual_fallback")),
+            "motion": _text(item.get("motion")),
+            "transition": _text(item.get("transition")),
+            "must_show": must_show,
+            "estimated_voice_seconds": round(words / ESTIMATED_WORDS_PER_SECOND, 2),
+            "text_only_allowed": _coerce_bool(item.get("text_only_allowed")),
+        }
+        if item.get("required_country"):
+            beat_entry["required_country"] = _text(item.get("required_country"))
+        if item.get("country_strict") is not None:
+            beat_entry["country_strict"] = _coerce_bool(item.get("country_strict"))
+        if isinstance(item.get("visual_search_brief"), (Mapping, str)):
+            beat_entry["visual_search_brief"] = item.get("visual_search_brief")
+        if isinstance(item.get("visual_plan"), Mapping):
+            beat_entry["visual_plan"] = dict(item.get("visual_plan"))
+
+        # P4 #18-#22: Populate unified visual_search_brief, queries, asset_status, visual_plan
+        brief = build_visual_search_brief(
+            beat_entry,
+            fact_sheet=fact_sheet,
+            article_context=article_context,
         )
+        beat_entry["visual_search_brief"] = brief
+        intentional_text_only = is_intentional_text_only_beat(beat_entry)
+        beat_entry["text_only_allowed"] = intentional_text_only
+        raw_qs = item.get("asset_search_queries")
+        explicit_qs = [_text(v) for v in raw_qs if _text(v)] if isinstance(raw_qs, list) else []
+        # Preserve caller-supplied queries verbatim when provided; generate 3-5 from brief otherwise
+        if explicit_qs:
+            beat_entry["explicit_search_queries"] = explicit_qs
+        beat_entry["asset_search_queries"] = (
+            explicit_qs
+            if intentional_text_only
+            else generate_search_queries_from_brief(
+                brief,
+                existing_queries=explicit_qs,
+                visual_query=visual_query,
+            )
+        )
+        beat_entry["asset_status"] = resolve_beat_asset_status(beat_entry)
+        beat_entry["visual_plan"] = build_beat_visual_plan(
+            beat_entry,
+            kind=str(item.get("kind") or ("fact_card" if intentional_text_only else "broll")),
+        )
+        beat_items.append(beat_entry)
 
     source = raw.get("source") if isinstance(raw.get("source"), Mapping) else {}
     return {
         "timeline_basis": "duration_hint",
+        "visual_plan_schema_version": VISUAL_PLAN_SCHEMA_VERSION,
         "beat_count": len(beat_items),
         "total_hint_seconds": round(cursor, 2),
         "target_duration_seconds": (

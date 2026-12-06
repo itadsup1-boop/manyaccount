@@ -110,12 +110,20 @@ class ContentBeat:
     transition: str = "cut"
     sfx: str = ""
     must_show: list[str] = field(default_factory=list)
+    visual_search_brief: dict[str, Any] = field(default_factory=dict)
+    asset_search_queries: list[str] = field(default_factory=list)
+    asset_status: str = "missing"
+    text_only_allowed: bool = False
+    visual_plan: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ContentBeat":
         must_show = value.get("must_show", [])
         if not isinstance(must_show, list):
             must_show = [must_show] if must_show else []
+        raw_queries = value.get("asset_search_queries", [])
+        if not isinstance(raw_queries, list):
+            raw_queries = [raw_queries] if raw_queries else []
         try:
             duration_hint = float(value.get("duration_hint", 2.5) or 2.5)
         except (TypeError, ValueError):
@@ -124,6 +132,8 @@ class ContentBeat:
             beat_number = int(value.get("beat_number", 1) or 1)
         except (TypeError, ValueError):
             beat_number = 1
+        brief = value.get("visual_search_brief")
+        vplan = value.get("visual_plan")
         return cls(
             beat_number=beat_number,
             role=str(value.get("role", "development")).strip(),
@@ -135,6 +145,11 @@ class ContentBeat:
             transition=str(value.get("transition", "cut")).strip(),
             sfx=str(value.get("sfx", "")).strip(),
             must_show=[str(item).strip() for item in must_show if str(item).strip()],
+            visual_search_brief=dict(brief) if isinstance(brief, Mapping) else {},
+            asset_search_queries=[str(item).strip() for item in raw_queries if str(item).strip()],
+            asset_status=str(value.get("asset_status") or "missing").strip().lower(),
+            text_only_allowed=bool(value.get("text_only_allowed", False)),
+            visual_plan=dict(vplan) if isinstance(vplan, Mapping) else {},
         )
 
 

@@ -1,5 +1,5 @@
 import { ShieldAlert } from 'lucide-react';
-import ImportJsonPanel from '../components/ImportJsonPanel';
+import ImportJsonPanel from '../features/article/components/importJson/ImportJsonPanel';
 import { useAuth } from '../context/AuthContext';
 import { ArticleChromeTab } from '../features/article/components/ArticleChromeTab';
 import {

@@ -29,7 +29,7 @@ suy luận variant từ tiêu đề hoặc số view.
 ## Kiểm tra trước khi ghi
 
 ~~~bash
-.venv/bin/python scripts/import_tiktok_metrics.py \
+.venv/bin/python scripts/cli/import_tiktok_metrics.py \
   --input path/to/metrics.csv \
   --channel-id Adsupnews \
   --measurement-window 24h \
@@ -39,7 +39,7 @@ suy luận variant từ tiêu đề hoặc số view.
 ## Nhập vào store
 
 ~~~bash
-.venv/bin/python scripts/import_tiktok_metrics.py \
+.venv/bin/python scripts/cli/import_tiktok_metrics.py \
   --input path/to/metrics.csv \
   --channel-id Adsupnews \
   --measurement-window 24h \
@@ -49,7 +49,7 @@ suy luận variant từ tiêu đề hoặc số view.
 Có thể thay `--input` bằng Google Sheet export CSV:
 
 ~~~bash
-.venv/bin/python scripts/import_tiktok_metrics.py \
+.venv/bin/python scripts/cli/import_tiktok_metrics.py \
   --sheet-csv-url 'https://docs.google.com/spreadsheets/d/.../export?format=csv' \
   --channel-id Adsupnews \
   --measurement-window 24h

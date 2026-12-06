@@ -25,12 +25,14 @@ from typing import Any, Callable, Mapping
 from adsup_central_hub.backend.services.production_jobs import (
     JOBS_DIR,
     load_job_artifact,
+    set_job_status,
 )
 from apps.creator_article.video_renderer import (
     FINAL_VIDEO_ARGS,
     MIN_SEGMENT_SECONDS,
     build_render_plan,
     concat_segments,
+    enforce_pre_render_visual_gates,
     load_content_safe_zone,
     probe_video,
     render_segment_files,
@@ -360,8 +362,9 @@ def render_final_video(
     *,
     jobs_dir: str | None = None,
     out_name: str = "final.mp4",
+    allow_missing_media: bool = False,
 ) -> dict[str, Any]:
-    """Dựng video hoàn chỉnh cho job. Ném ValueError/ValueError-like để API map."""
+    """Dựng video hoàn chỉnh cho job. Chặn ngay trước TTS/FFmpeg khi thiếu media thật (media_required) hoặc sai visual_plan schema."""
 
     from adsup_central_hub.backend.services.production_jobs import load_job
 
@@ -373,6 +376,22 @@ def render_final_video(
     if not media_plan or not media_plan.get("beats"):
         raise ValueError("MEDIA_PLAN_MISSING")
     manifest = load_job_artifact(job_id, "assets_manifest", jobs_dir=jobs_dir) or []
+
+    # P4 #21 & #22: Chặn render NGAY khi beat yêu cầu ảnh thật chưa có media hoặc visual_plan sai schema
+    try:
+        enforce_pre_render_visual_gates(
+            storyboard,
+            media_plan,
+            manifest,
+            job_dir=directory,
+            allow_missing_media=allow_missing_media,
+            require_visual_plan_schema=False,
+        )
+    except ValueError as exc:
+        if str(exc).startswith("MEDIA_REQUIRED"):
+            set_job_status(job_id, "media_required", jobs_dir=jobs_dir)
+        raise
+
     source_doc = load_job_artifact(job_id, "source", jobs_dir=jobs_dir) or {}
     meta = load_job(job_id, jobs_dir=jobs_dir) or {}
     id_tiktok = str(meta.get("id_tiktok") or meta.get("channel_id") or "")

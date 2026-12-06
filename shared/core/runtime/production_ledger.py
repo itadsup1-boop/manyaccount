@@ -197,6 +197,8 @@ def record_production_item(
     experiment_id: str = "",
     experiment_variant: str = "",
     content_id: str = "",
+    decision_id: str = "",
+    production_job_id: str = "",
     created_at: str = "",
     beats_count: int = 0,
     editorial_rubric_score: int | None = None,
@@ -228,6 +230,8 @@ def record_production_item(
 
     entry: dict[str, Any] = {
         "content_id": str(content_id or "").strip() or uuid.uuid4().hex[:16],
+        "decision_id": str(decision_id or "").strip(),
+        "production_job_id": str(production_job_id or "").strip(),
         "channel_id": clean_channel,
         "source_type": str(source_type or "unknown").strip().lower(),
         "source_name": str(source_name or "").strip(),

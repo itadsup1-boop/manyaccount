@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This repository is a Python automation suite. Product entry points live in `apps/`: article creation, Facebook processing, Telegram control, and TikTok uploading each have their own package. Reusable orchestration, media helpers, and external-service clients belong under `shared/core`, `shared/modules`, and `shared/services`. Prompts and schedules are in `config/`; operator launchers are in `scripts/`. `adsup_central_hub/` contains a FastAPI backend and a React/TypeScript Vite frontend. Treat `data/`, `shared/data/`, browser profiles, logs, databases, and generated media as runtime state—not source or test fixtures.
+This repository is a Python automation suite. Product entry points live in `apps/`: article creation, Facebook processing, Telegram control, and TikTok uploading each have their own package. Reusable orchestration, media helpers, and external-service clients belong under `shared/core`, `shared/modules`, and `shared/services`. Prompts and schedules are in `config/`; operator launchers and CLIs are organized under `scripts/linux/`, `scripts/windows/`, and `scripts/cli/`; automated tests are grouped by domain under `tests/{editorial,integrations,learning,video}/`. `adsup_central_hub/` contains a FastAPI backend and a React/TypeScript Vite frontend. See `docs/PROJECT_STRUCTURE.md` for the full directory map. Treat `data/`, `shared/data/`, browser profiles, logs, databases, and generated media as runtime state—not source or test fixtures.
 
 ## Build, Test, and Development Commands
 
@@ -14,7 +14,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Run a desktop workflow with `./scripts/khoi_dong_tool_bao_mang.sh`, `./scripts/khoi_dong_tool_facebook.sh`, or `./scripts/khoi_dong_upload_tiktok.sh`. For the web UI:
+Run a desktop workflow with `./scripts/linux/khoi_dong_tool_bao_mang.sh`, `./scripts/linux/khoi_dong_tool_facebook.sh`, or `./scripts/linux/khoi_dong_upload_tiktok.sh`. For the web UI:
 
 ```bash
 cd adsup_central_hub/frontend

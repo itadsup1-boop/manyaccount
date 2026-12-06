@@ -54,6 +54,17 @@ export async function apiPut<T = any>(url: string, body?: unknown): Promise<T> {
   return data;
 }
 
+export async function apiPatch<T = any>(url: string, body?: unknown): Promise<T> {
+  const { ok, status, data } = await apiRequestJson<T>(url, {
+    method: 'PATCH',
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!ok) {
+    throw new Error((data as any)?.detail || (data as any)?.error || `HTTP ${status}`);
+  }
+  return data;
+}
+
 export async function apiDelete<T = any>(url: string): Promise<T> {
   const { ok, status, data } = await apiRequestJson<T>(url, { method: 'DELETE' });
   if (!ok) {

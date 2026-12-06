@@ -171,6 +171,167 @@ def compute_gemini_embedding(
         return None
 
 
+def compute_gemini_embedding_with_retry(
+    text: str,
+    *,
+    model: str = DEFAULT_EMBEDDING_MODEL,
+    dim: int = DEFAULT_EMBEDDING_DIM,
+    timeout: int = 12,
+    max_retries: int = 3,
+    backoff_base: float = 0.6,
+) -> tuple[np.ndarray | None, str]:
+    """Compute a L2-normalized Gemini embedding with bounded exponential backoff retry."""
+    clean = " ".join(str(text or "").split()).strip()[:1600]
+    if not clean:
+        return None, "empty_text"
+    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return None, "missing_api_key"
+
+    cache_key = f"{model}:{dim}:{hashlib.sha1(clean.encode('utf-8')).hexdigest()}"
+    with _EMBED_CACHE_LOCK:
+        cached = _EMBED_CACHE.get(cache_key)
+        if cached is not None:
+            _EMBED_CACHE.move_to_end(cache_key)
+            return cached, ""
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={api_key}"
+    payload = {
+        "model": f"models/{model}",
+        "content": {"parts": [{"text": clean}]},
+        "taskType": "SEMANTIC_SIMILARITY",
+        "outputDimensionality": int(dim),
+    }
+    last_err = ""
+    attempts = max(1, int(max_retries))
+    for attempt in range(attempts):
+        try:
+            resp = requests.post(endpoint, json=payload, timeout=timeout)
+            if resp.status_code == 200:
+                data = resp.json()
+                values = (data.get("embedding") or {}).get("values")
+                if not isinstance(values, list) or len(values) < 16:
+                    last_err = "invalid_embedding_payload"
+                else:
+                    vec = np.asarray(values, dtype=np.float32)
+                    norm = float(np.linalg.norm(vec))
+                    if norm <= 1e-12:
+                        last_err = "zero_norm_vector"
+                    else:
+                        vec = vec / norm
+                        with _EMBED_CACHE_LOCK:
+                            _EMBED_CACHE[cache_key] = vec
+                            if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+                                _EMBED_CACHE.popitem(last=False)
+                        return vec, ""
+            else:
+                last_err = f"http_{resp.status_code}:{resp.text[:160]}"
+                if resp.status_code not in {429, 500, 502, 503, 504}:
+                    return None, last_err
+        except Exception as exc:
+            last_err = str(exc)[:200]
+        if attempt + 1 < attempts:
+            time.sleep(backoff_base * (2**attempt))
+    return None, last_err or "embedding_failed"
+
+
+def compute_gemini_embeddings_batch(
+    texts: Sequence[str],
+    *,
+    model: str = DEFAULT_EMBEDDING_MODEL,
+    dim: int = DEFAULT_EMBEDDING_DIM,
+    timeout: int = 25,
+    batch_size: int = 32,
+    max_retries: int = 3,
+    backoff_base: float = 0.8,
+) -> list[tuple[np.ndarray | None, str]]:
+    """Batch-compute L2-normalized Gemini embeddings via `batchEmbedContents` with retry & fallback."""
+    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return [(None, "missing_api_key") for _ in texts]
+
+    results: list[tuple[np.ndarray | None, str]] = [(None, "pending") for _ in texts]
+    pending_indices: list[tuple[int, str, str]] = []
+    for idx, raw in enumerate(texts):
+        clean = " ".join(str(raw or "").split()).strip()[:1600]
+        if not clean:
+            results[idx] = (None, "empty_text")
+            continue
+        ck = f"{model}:{dim}:{hashlib.sha1(clean.encode('utf-8')).hexdigest()}"
+        with _EMBED_CACHE_LOCK:
+            cached = _EMBED_CACHE.get(ck)
+            if cached is not None:
+                _EMBED_CACHE.move_to_end(ck)
+                results[idx] = (cached, "")
+                continue
+        pending_indices.append((idx, clean, ck))
+
+    if not pending_indices:
+        return results
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}"
+    step = max(1, min(64, int(batch_size or 32)))
+    attempts = max(1, int(max_retries))
+
+    for start in range(0, len(pending_indices), step):
+        chunk = pending_indices[start : start + step]
+        req_items = [
+            {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": clean}]},
+                "taskType": "SEMANTIC_SIMILARITY",
+                "outputDimensionality": int(dim),
+            }
+            for _, clean, _ in chunk
+        ]
+        batch_ok = False
+        last_err = ""
+        for attempt in range(attempts):
+            try:
+                resp = requests.post(endpoint, json={"requests": req_items}, timeout=timeout)
+                if resp.status_code == 200:
+                    embs = resp.json().get("embeddings") or []
+                    if len(embs) == len(chunk):
+                        for (orig_idx, _clean, ck), emb_obj in zip(chunk, embs):
+                            values = (emb_obj or {}).get("values")
+                            if isinstance(values, list) and len(values) >= 16:
+                                vec = np.asarray(values, dtype=np.float32)
+                                norm = float(np.linalg.norm(vec))
+                                if norm > 1e-12:
+                                    vec = vec / norm
+                                    with _EMBED_CACHE_LOCK:
+                                        _EMBED_CACHE[ck] = vec
+                                        if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+                                            _EMBED_CACHE.popitem(last=False)
+                                    results[orig_idx] = (vec, "")
+                                    continue
+                            results[orig_idx] = (None, "invalid_batch_item")
+                        batch_ok = True
+                        break
+                    last_err = f"batch_len_mismatch:{len(embs)}!={len(chunk)}"
+                else:
+                    last_err = f"http_{resp.status_code}:{resp.text[:160]}"
+                    if resp.status_code not in {429, 500, 502, 503, 504}:
+                        break
+            except Exception as exc:
+                last_err = str(exc)[:200]
+            if attempt + 1 < attempts:
+                time.sleep(backoff_base * (2**attempt))
+
+        if not batch_ok:
+            for orig_idx, clean, _ck in chunk:
+                vec, err = compute_gemini_embedding_with_retry(
+                    clean,
+                    model=model,
+                    dim=dim,
+                    timeout=12,
+                    max_retries=2,
+                )
+                results[orig_idx] = (vec, err or last_err)
+
+    return results
+
+
 _GENERIC_SEMANTIC_ENTITIES = {
     "viet nam", "vietnam", "viet", "nam", "ha noi", "ha_noi", "tphcm", "tp hcm",
     "ho chi minh", "sai gon", "da nang", "hai phong", "can tho",

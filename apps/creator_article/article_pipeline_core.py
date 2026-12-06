@@ -287,6 +287,7 @@ class ArticlePipelineCore:
             quality_score = script_out["quality_score"]
             prod_job_id = script_out["prod_job_id"]
             prod_report = script_out["prod_report"]
+            decision_id = str(script_out.get("decision_id") or "")
 
             use_production_pipeline = bool(
                 prod_job_id
@@ -303,6 +304,7 @@ class ArticlePipelineCore:
                     prod_job_id=prod_job_id,
                     quality_score=quality_score,
                     source_metadata=source_metadata,
+                    decision_id=decision_id,
                 )
             else:
                 render_out = render_legacy_slideshow_video(
@@ -334,6 +336,8 @@ class ArticlePipelineCore:
                 source_metadata=source_metadata,
                 mark_processed_fn=self._mark_article_processed,
                 on_success=on_success,
+                decision_id=decision_id,
+                prod_job_id=str(prod_job_id or ""),
             )
         except Exception as error:
             failure = lifecycle.fail_from_exception(error)

@@ -726,8 +726,9 @@ class SelfLearningStore:
         os.replace(tmp, self.path)
 
     def _default_channel_state(self, channel_id: str) -> dict[str, Any]:
+        # P0 #1: Mặc định LUÔN là bán tự động (semi_auto) — không tự duyệt bài học vào prompt sản xuất.
         raw_auto = _load_env_value("LEARNING_AUTO_APPLY").strip().lower()
-        default_auto = raw_auto not in {"0", "false", "no", "off"}
+        default_auto = raw_auto in {"1", "true", "yes", "on"}
         return {
             "channel_id": channel_id,
             "mode": "full_auto" if default_auto else "semi_auto",
@@ -808,8 +809,9 @@ class SelfLearningStore:
             return
 
         is_eligible, valid_samples, min_group = self._is_playbook_eligible(active)
+        is_approved = bool(active.get("approved_at"))
         raw_enabled = bool(state.get("enabled", True))
-        effective_enabled = raw_enabled and is_eligible
+        effective_enabled = raw_enabled and is_eligible and is_approved
         status = "ready" if is_eligible else "observe_only"
 
         raw_lessons = list(active.get("prompt_lessons") or [])[:MAX_ACTIVE_LESSONS]
@@ -875,27 +877,20 @@ class SelfLearningStore:
         channel_id: str,
         playbook: dict[str, Any],
     ) -> dict[str, Any]:
+        """P0 #1: Hermes Critic KHÔNG BAO GIỜ tự duyệt bài học sang `approved`.
+
+        Mọi đề xuất mới của Hermes luôn được lưu vào `pending_playbook` với `status='proposed'`,
+        chờ người vận hành bấm Duyệt (`approve_pending`) mới đi vào `active_playbook` và prompt sản xuất.
+        """
         state = self.get_channel(channel_id)
         eligible, _, _ = self._is_playbook_eligible(playbook)
-        if state.get("mode") == "full_auto":
-            next_ver = int(state.get("active_version", 0) or 0) + 1
-            stamped = dict(playbook)
-            stamped["version"] = next_ver
-            stamped["approved_at"] = _utc_now()
-            stamped["approval_mode"] = "full_auto"
-            stamped["learning_status"] = "ready" if eligible else "observe_only"
-            stamped["eligible_for_prompt"] = eligible
-            state["active_version"] = next_ver
-            state["active_playbook"] = stamped
-            state["pending_playbook"] = None
-            # Tự kích hoạt bơm vào prompt ngay khi đạt >=30 mẫu hợp lệ & >=10/nhóm;
-            # nếu chưa đủ mẫu vẫn tự cập nhật ở chế độ quan sát (observe_only) chống overfitting.
-            state["enabled"] = bool(eligible)
-            state["versions"] = (state.get("versions") or [])[-19:] + [stamped]
-        else:
-            stamped = dict(playbook)
-            stamped["proposed_version"] = int(state.get("active_version", 0) or 0) + 1
-            state["pending_playbook"] = stamped
+        stamped = dict(playbook)
+        stamped.pop("approved_at", None)
+        stamped["status"] = "proposed"
+        stamped["proposed_version"] = int(state.get("active_version", 0) or 0) + 1
+        stamped["learning_status"] = "ready" if eligible else "observe_only"
+        stamped["eligible_for_prompt"] = eligible
+        state["pending_playbook"] = stamped
         return self._save_channel(state)
 
     def approve_pending(
@@ -903,6 +898,7 @@ class SelfLearningStore:
         channel_id: str,
         *,
         edited_prompt_lessons: list[str] | None = None,
+        knowledge_db_path: str | Path | None = None,
     ) -> dict[str, Any]:
         state = self.get_channel(channel_id)
         pending = state.get("pending_playbook")
@@ -932,8 +928,9 @@ class SelfLearningStore:
                 )
                 approved["expires_at"] = approved["active_rules"][0]["expires_at"]
         approved["version"] = next_ver
+        approved["status"] = "approved"
         approved["approved_at"] = _utc_now()
-        approved["approval_mode"] = "semi_auto"
+        approved["approval_mode"] = "operator"
         approved["learning_status"] = "ready" if eligible else "observe_only"
         approved["eligible_for_prompt"] = eligible
         state["active_version"] = next_ver
@@ -941,7 +938,17 @@ class SelfLearningStore:
         state["pending_playbook"] = None
         state["enabled"] = bool(eligible)
         state["versions"] = (state.get("versions") or [])[-19:] + [approved]
-        return self._save_channel(state)
+        saved = self._save_channel(state)
+        # P0 #1: Khi người dùng duyệt Playbook, thăng hạng các bài học tương ứng trong KnowledgeVault từ proposed/testing -> approved
+        if knowledge_db_path is not None or self.path == DEFAULT_PLAYBOOKS_PATH:
+            try:
+                from shared.core.learning.knowledge_vault import DEFAULT_KNOWLEDGE_DB_PATH, KnowledgeVault
+
+                vault = KnowledgeVault(db_path=knowledge_db_path or DEFAULT_KNOWLEDGE_DB_PATH)
+                vault.sync_playbook(channel_id, approved, source="critic_generated", approved=True)
+            except Exception:
+                pass
+        return saved
 
     def reject_pending(self, channel_id: str) -> dict[str, Any]:
         state = self.get_channel(channel_id)
@@ -978,10 +985,8 @@ class SelfLearningStore:
         *,
         drop_threshold_ratio: float = 0.15,
     ) -> dict[str, Any] | None:
-        """Ở chế độ Full-Auto: nếu điểm trung vị giảm > 15% so với lúc bật bản mới -> tự Rollback."""
+        """Nếu điểm trung vị giảm > 15% so với mốc baseline của bản đang chạy -> tự Rollback về bản trước."""
         state = self.get_channel(channel_id)
-        if state.get("mode") != "full_auto":
-            return None
         active = state.get("active_playbook") or {}
         baseline = float(active.get("baseline_median_score", 0.0) or 0.0)
         if baseline <= 0 or current_median_score <= 0:
@@ -1055,29 +1060,44 @@ def run_critic_for_channel(
     # Đồng bộ tri thức dài hạn vào KnowledgeVault + kiểm chứng giả thuyết tự động
     vault_sync: dict[str, Any] = {"created": 0, "reinforced": 0}
     hypotheses_eval: dict[str, Any] = {"validated": [], "rejected": [], "pending": []}
-    try:
-        from shared.core.knowledge_vault import DEFAULT_KNOWLEDGE_DB_PATH, KnowledgeVault
+    # Tránh unit test với store tạm làm rò rỉ dữ liệu vào live data/knowledge_vault.db
+    should_sync_vault = knowledge_db_path is not None or store.path == DEFAULT_PLAYBOOKS_PATH
+    if should_sync_vault:
+        try:
+            from shared.core.learning.knowledge_vault import DEFAULT_KNOWLEDGE_DB_PATH, KnowledgeVault
 
-        vault = KnowledgeVault(db_path=knowledge_db_path or DEFAULT_KNOWLEDGE_DB_PATH)
-        hypotheses_eval = vault.evaluate_hypotheses({channel_id: ch_metrics})
-        vault_sync = vault.sync_playbook(channel_id, playbook, source="critic_auto")
-        if (
-            str(playbook.get("model_used") or "").strip() != "statistical_fallback"
-            and playbook.get("prompt_lessons")
-        ):
-            top_lesson = str(playbook["prompt_lessons"][0]).strip()
-            linked_ids = vault_sync.get("entry_ids") or []
-            if len(top_lesson) >= 8:
-                vault.create_hypothesis(
-                    channel_id=channel_id,
-                    hypothesis=f"Áp dụng quy tắc mới: {top_lesson}",
-                    target_metric="median_views",
-                    baseline_value=float(ch_metrics.get("median_views", 0.0) or 0.0),
-                    linked_entry_id=int(linked_ids[0]) if linked_ids else None,
-                    min_wait_hours=48,
-                )
-    except Exception:
-        pass
+            vault = KnowledgeVault(db_path=knowledge_db_path or DEFAULT_KNOWLEDGE_DB_PATH)
+            hypotheses_eval = vault.evaluate_hypotheses({channel_id: ch_metrics})
+            # P0 #1: Hermes KHÔNG BAO GIỜ tự duyệt sang `approved` — mọi bài học mới từ Critic luôn là `proposed`
+            synced_pb = updated_state.get("pending_playbook") or playbook
+            vault_sync = vault.sync_playbook(
+                channel_id,
+                synced_pb,
+                source="critic_generated",
+                approved=False,
+            )
+            if (
+                str(playbook.get("model_used") or "").strip() != "statistical_fallback"
+                and playbook.get("prompt_lessons")
+            ):
+                top_lesson = str(playbook["prompt_lessons"][0]).strip()
+                linked_ids = vault_sync.get("entry_ids") or []
+                if len(top_lesson) >= 8:
+                    raw_baseline = ch_metrics.get("median_watch_percentage")
+                    vault.create_hypothesis(
+                        channel_id=channel_id,
+                        hypothesis=f"Áp dụng quy tắc mới: {top_lesson}",
+                        target_metric="median_watch_percentage",
+                        baseline_value=(
+                            float(raw_baseline)
+                            if raw_baseline is not None and float(raw_baseline) > 0
+                            else None
+                        ),
+                        linked_entry_id=int(linked_ids[0]) if linked_ids else None,
+                        min_wait_hours=48,
+                    )
+        except Exception:
+            pass
 
     return {
         "channel_id": channel_id,
@@ -1093,7 +1113,7 @@ def enforce_governance_all_channels(
     playbooks_path: str | Path = DEFAULT_PLAYBOOKS_PATH,
     metrics_path: str | Path = DEFAULT_SYNCED_METRICS_PATH,
     channel_learning_path: str | Path = DEFAULT_CHANNEL_LEARNING_PATH,
-    force_semi_auto: bool = False,
+    force_semi_auto: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Áp dụng quản trị mẫu thật cho toàn bộ 6 kênh:
     - Tính lại `valid_sample_size` & `comparison_group_min_size` từ snapshot Analytics thật.
@@ -1164,7 +1184,7 @@ def enforce_governance_all_channels(
 def run_daily_learning_cycle(
     *,
     force_sync: bool = True,
-    auto_approve: bool = True,
+    auto_approve: bool = False,
 ) -> dict[str, Any]:
     """Chạy 1 vòng tự học đầy đủ cho tất cả 6 kênh (đồng bộ :4000 → lọc chủ đề → Critic → đề xuất/áp dụng)."""
     sync_summary: dict[str, Any] = {}
@@ -1188,12 +1208,14 @@ def run_daily_learning_cycle(
         try:
             out = run_critic_for_channel(cid, store=store, auto_sync_if_missing=False)
             state = out["state"]
-            if auto_approve and state.get("pending_playbook"):
-                state = store.approve_pending(cid)
-            pb = state.get("active_playbook") if auto_approve or state.get("mode") == "full_auto" else state.get("pending_playbook")
+            # P0 #1: Hermes NEVER auto-approves Critic proposals (even if auto_approve flag is passed);
+            # proposals remain in `pending_playbook` with status='proposed' awaiting operator approval.
+            _ = auto_approve
+            pb = state.get("pending_playbook") or state.get("active_playbook")
             results[cid] = {
                 "status": "ok",
                 "mode": state.get("mode"),
+                "proposal_status": (state.get("pending_playbook") or {}).get("status", ""),
                 "active_version": state.get("active_version"),
                 "model": (pb or {}).get("model_used"),
                 "lessons_count": len((pb or {}).get("prompt_lessons") or []),

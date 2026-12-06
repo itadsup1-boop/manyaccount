@@ -1,6 +1,6 @@
 import { ShieldAlert } from 'lucide-react';
-import FacebookGroupReviewPanel from '../components/facebook/FacebookGroupReviewPanel';
-import FacebookGroupSourcesPanel from '../components/facebook/FacebookGroupSourcesPanel';
+import FacebookGroupReviewPanel from '../features/facebook/components/FacebookGroupReviewPanel';
+import FacebookGroupSourcesPanel from '../features/facebook/components/groupSources/FacebookGroupSourcesPanel';
 import ToolPageHeader from '../components/ui/ToolPageHeader';
 import ToolTabs from '../components/ui/ToolTabs';
 import { useAuth } from '../context/AuthContext';

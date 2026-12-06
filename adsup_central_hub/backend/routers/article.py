@@ -376,15 +376,86 @@ def create_production_job_media_plan(job_id: str):
             )
         raise HTTPException(status_code=502, detail=f"Lỗi tìm tư liệu: {exc}")
 
-    plan_status = str(result["plan"].get("status") or "")
-    job_status = {
-        "ready": "assets_ready",
-        "partial": "assets_partial",
-        "graphics_only": "graphics_only",
-    }.get(plan_status)
+    plan_obj = result["plan"]
+    plan_status = str(plan_obj.get("status") or "")
+    if str(plan_obj.get("job_status") or "") == "media_required":
+        job_status = "media_required"
+    else:
+        job_status = {
+            "ready": "assets_ready",
+            "partial": "assets_partial",
+            "graphics_only": "graphics_only",
+        }.get(plan_status)
     if job_status:
         production_jobs.set_job_status(job_id, job_status)
     return result
+
+
+@router.post("/api/article/production-jobs/{job_id}/retry-media")
+def retry_production_job_media(job_id: str):
+    """Tìm lại ảnh/video thật cho các beat đang media_required/missing/rejected (P4 #21)."""
+    from apps.creator_article.media_planner import retry_missing_media_for_job
+
+    meta = production_jobs.load_job(job_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy job.")
+    try:
+        load_dotenv(ENV_FILE, override=True)
+        return retry_missing_media_for_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=f"Không thể tìm lại tư liệu: {exc}")
+
+
+@router.post("/api/article/production-jobs/{job_id}/beats/{beat_number}/select-media")
+async def select_manual_media_for_beat(job_id: str, beat_number: int, request: Request):
+    """Operator chọn file ảnh/video thật cho một beat đang media_required (qua bộ lọc ảnh thật 6 lớp, P4 #20/#21)."""
+    from apps.creator_article.media_planner import assign_manual_media_for_beat
+
+    meta = production_jobs.load_job(job_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy job.")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body phải là JSON hợp lệ.")
+    local_path = str(payload.get("local_path") or "").strip()
+    if not local_path:
+        raise HTTPException(status_code=400, detail="Thiếu trường local_path.")
+    try:
+        return assign_manual_media_for_beat(
+            job_id,
+            beat_number,
+            local_path,
+            source_url=str(payload.get("source_url") or ""),
+            source_name=str(payload.get("source_name") or "operator_selected"),
+            rights_status=str(payload.get("rights_status") or "owned"),
+            description=str(payload.get("description") or ""),
+            country=str(payload.get("country") or ""),
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        status_code = 422 if msg.startswith("REAL_PHOTO_FILTER_REJECTED") else 404
+        raise HTTPException(status_code=status_code, detail=msg)
+
+
+@router.post("/api/article/production-jobs/{job_id}/validate-visual-plan")
+def validate_production_job_visual_plan(job_id: str):
+    """Validate schema visual_plan đầy đủ trước render (P4 #18-#22)."""
+    from shared.core.video.visual_plan import validate_visual_plan_schema
+
+    meta = production_jobs.load_job(job_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy job.")
+    plan = production_jobs.load_job_artifact(job_id, "media_plan")
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Job chưa có media plan.")
+    job_dir = production_jobs._safe_job_dir(job_id)
+    report = validate_visual_plan_schema(plan, require_media_ready=True, job_dir=job_dir)
+    if report.get("job_status") == "media_required":
+        production_jobs.set_job_status(job_id, "media_required")
+    return report
 
 
 @router.get("/api/article/production-jobs/{job_id}/media-plan")
@@ -404,9 +475,24 @@ def get_production_job_assets_manifest(job_id: str):
 
 
 def _block_graphics_only_render(job_id: str, *, allow_graphics_only: bool) -> None:
-    """Ngăn xuất nhầm video toàn card khi người dùng đang yêu cầu tư liệu thật."""
+    """Ngăn xuất nhầm video toàn card hoặc thiếu media thật (P4 #21)."""
+    from shared.core.video.visual_plan import evaluate_job_media_readiness
 
     plan = production_jobs.load_job_artifact(job_id, "media_plan") or {}
+    manifest = production_jobs.load_job_artifact(job_id, "assets_manifest") or []
+    job_dir = production_jobs._safe_job_dir(job_id)
+    if not allow_graphics_only:
+        readiness = evaluate_job_media_readiness(plan, manifest=manifest, job_dir=job_dir)
+        if not readiness["ready_to_render"] and readiness["missing_media_beats"]:
+            production_jobs.set_job_status(job_id, "media_required")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Job ở trạng thái media_required: các beat {readiness['missing_media_beats']} "
+                    "yêu cầu ảnh/video thật nhưng chưa có media đạt chuẩn. Hãy gọi /retry-media "
+                    "hoặc chọn media thủ công trước khi render."
+                ),
+            )
     if plan.get("status") == "graphics_only" and not allow_graphics_only:
         raise HTTPException(
             status_code=409,
@@ -433,9 +519,15 @@ def render_production_job_preview(job_id: str, allow_graphics_only: bool = False
         )
     _block_graphics_only_render(job_id, allow_graphics_only=allow_graphics_only)
     try:
-        result = render_preview(job_id)
+        result = render_preview(job_id, allow_missing_media=allow_graphics_only)
     except ValueError as exc:
-        if str(exc).startswith("PROVENANCE_MISSING"):
+        msg = str(exc)
+        if msg.startswith("MEDIA_REQUIRED"):
+            production_jobs.set_job_status(job_id, "media_required")
+            raise HTTPException(status_code=409, detail=msg)
+        if msg.startswith("VISUAL_PLAN_INVALID"):
+            raise HTTPException(status_code=422, detail=msg)
+        if msg.startswith("PROVENANCE_MISSING"):
             raise HTTPException(
                 status_code=409,
                 detail="Asset không có provenance trong manifest — bấm 'Tìm tư liệu' lại trước khi render.",
@@ -446,7 +538,7 @@ def render_production_job_preview(job_id: str, allow_graphics_only: bool = False
             "MEDIA_PLAN_MISSING": ("Job chưa có media plan — bấm 'Tìm tư liệu' trước khi render.", 422),
             "RENDER_PLAN_EMPTY": ("Không có segment nào để render.", 422),
         }
-        detail, code = messages.get(str(exc), (f"Không render được: {exc}", 422))
+        detail, code = messages.get(msg, (f"Không render được: {exc}", 422))
         raise HTTPException(status_code=code, detail=detail)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -502,9 +594,14 @@ def render_production_job_final(job_id: str, allow_graphics_only: bool = False):
             ),
         )
     try:
-        result = render_final_video(job_id)
+        result = render_final_video(job_id, allow_missing_media=allow_graphics_only)
     except ValueError as exc:
         message = str(exc)
+        if message.startswith("MEDIA_REQUIRED"):
+            production_jobs.set_job_status(job_id, "media_required")
+            raise HTTPException(status_code=409, detail=message)
+        if message.startswith("VISUAL_PLAN_INVALID"):
+            raise HTTPException(status_code=422, detail=message)
         if message == "JOB_NOT_FOUND":
             raise HTTPException(status_code=404, detail="Không tìm thấy job.")
         if message == "STORYBOARD_MISSING":

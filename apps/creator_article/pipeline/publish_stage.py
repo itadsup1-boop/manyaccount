@@ -31,6 +31,8 @@ def upload_and_publish_article(
     source_metadata: dict,
     mark_processed_fn,
     on_success=None,
+    decision_id: str = "",
+    prod_job_id: str = "",
 ) -> bool:
     """Upload final MP4 to Drive, write Google Sheet row + link, record dedup & ledger."""
     trace_pipeline_step(
@@ -110,7 +112,7 @@ def upload_and_publish_article(
         )
         from shared.core.production_ledger import record_production_item
 
-        record_production_item(
+        ledger_entry = record_production_item(
             channel_id=id_tiktok,
             source_type="article",
             source_name=str(article_data.get("source_name") or article_data.get("source") or ""),
@@ -129,12 +131,33 @@ def upload_and_publish_article(
             sheet_row=sheet_row,
             experiment_id=str(ai_result.get("experiment_id") or ""),
             experiment_variant=str(ai_result.get("experiment_variant") or ""),
+            decision_id=str(decision_id or ""),
+            production_job_id=str(prod_job_id or ""),
             beats_count=len(ai_result.get("beats") or []) if isinstance(ai_result.get("beats"), list) else 0,
             editorial_rubric_score=(
                 (ai_result.get("editorial_rubric") or {}).get("total_score")
                 if isinstance(ai_result.get("editorial_rubric"), dict)
                 else None
             ),
+        )
+        from shared.core.runtime.decision_log import VideoDecisionLogStore
+
+        VideoDecisionLogStore().record_decision(
+            channel_id=id_tiktok,
+            decision_id=str(decision_id or ""),
+            content_id=str(ledger_entry.get("content_id") or ""),
+            production_job_id=str(prod_job_id or ""),
+            visual_assets_used={
+                "drive_link": str(drive_link or ""),
+                "sheet_row": sheet_row,
+                "output_video_path": str(output_video_path or ""),
+                "duration_sec": float(getattr(qa_result, "duration", 0.0) or 0.0),
+            },
+            timeline_event={
+                "stage": "published_to_drive_and_sheet",
+                "status": "completed",
+                "summary": f"Đã upload Drive & ghi Sheet dòng #{sheet_row}.",
+            },
         )
     except Exception as marker_error:
         print(f"   [KÊNH {id_tiktok}] ⚠️ Không lưu được link đã xử lý: {marker_error}")

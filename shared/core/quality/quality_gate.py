@@ -78,6 +78,7 @@ def evaluate_editorial_quality(
     validation_report: Any,
     evidence_report: Any | None = None,
     rights_report: Any | None = None,
+    originality_report: Any | None = None,
     threshold: int = 70,
 ) -> EditorialQualityReport:
     """Score content using deterministic reports and fields only.
@@ -121,11 +122,12 @@ def evaluate_editorial_quality(
     visual_score = _visual_grounding_score(content)
 
     rights_passed = bool(_report_value(rights_report, "passed", True))
+    originality_passed = bool(_report_value(originality_report, "passed", True))
     rights_review = bool(_report_value(rights_report, "requires_review", False))
     rights_status = str(
         _report_value(rights_report, "status", "unknown") or "unknown"
     ).lower()
-    if not rights_passed:
+    if not rights_passed or not originality_passed:
         safety_score = 0
     elif rights_status in {"owned", "licensed", "permission", "public_domain", "remix_allowed"}:
         safety_score = 10
@@ -167,6 +169,13 @@ def evaluate_editorial_quality(
         reasons.append("Script chưa đủ rõ hoặc còn lỗi nhịp đọc.")
     if visual_score < 8:
         reasons.append("Visual beats chưa được mô tả đủ cụ thể.")
+    if not originality_passed:
+        orig_errors = list(_report_value(originality_report, "errors", ()) or ())
+        reasons.append(
+            orig_errors[0]
+            if orig_errors
+            else "Nội dung đầu ra không đạt kiểm tra độ tương đồng & viết lại trước khi xuất bản."
+        )
     if safety_score < 10:
         reasons.append("Nguồn/quyền sử dụng hoặc safety chưa được xác minh đầy đủ.")
     if errors:
@@ -178,6 +187,7 @@ def evaluate_editorial_quality(
         bool(_report_value(validation_report, "passed", False))
         and bool(_report_value(evidence_report, "passed", True))
         and rights_passed
+        and originality_passed
         and topic_fit
         and should_make_video
         and score >= normalized_threshold

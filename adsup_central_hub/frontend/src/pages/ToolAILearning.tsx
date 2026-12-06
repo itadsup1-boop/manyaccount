@@ -1,9 +1,11 @@
-import { BookOpen, BrainCircuit, FileJson, Lock, Network, RefreshCw, Sparkles } from 'lucide-react';
-import { ChatGPTAuditPanel, PromptOptimizerPanel } from '../components/ChatGPTAuditAndOptimizer';
+import { BookOpen, BrainCircuit, FileJson, Film, Lock, Network, RefreshCw, Sparkles } from 'lucide-react';
+import { ChatGPTAuditPanel } from '../features/learning/components/audit/ChatGPTAuditPanel';
+import { PromptOptimizerPanel } from '../features/learning/components/audit/PromptOptimizerPanel';
 import { ChannelSelectorGrid } from '../features/learning/components/ChannelSelectorGrid';
-import { KnowledgeBrainMapPanel } from '../features/learning/components/KnowledgeBrainMapPanel';
-import { KnowledgeVaultPanel } from '../features/learning/components/KnowledgeVaultPanel';
+import { KnowledgeBrainMapPanel } from '../features/learning/components/brainMap/KnowledgeBrainMapPanel';
+import { KnowledgeVaultPanel } from '../features/learning/components/vault/KnowledgeVaultPanel';
 import { PlaybookAndPerformancePanel } from '../features/learning/components/PlaybookAndPerformancePanel';
+import { VideoDecisionLogPanel } from '../features/learning/components/decisionLog/VideoDecisionLogPanel';
 import { useAILearningController } from '../features/learning/useAILearningController';
 
 export default function ToolAILearning() {
@@ -182,6 +184,25 @@ export default function ToolAILearning() {
             </button>
             <button
               type="button"
+              onClick={() => ctrl.setActiveSubTab('decision_logs')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '8px 14px',
+                borderRadius: 8,
+                border: 'none',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: ctrl.activeSubTab === 'decision_logs' ? '#0f766e' : 'transparent',
+                color: ctrl.activeSubTab === 'decision_logs' ? '#fff' : '#475569',
+              }}
+            >
+              <Film size={15} /> Nhật Ký Quyết Định Video
+            </button>
+            <button
+              type="button"
               onClick={() => ctrl.setActiveSubTab('audit')}
               style={{
                 display: 'inline-flex',
@@ -228,6 +249,12 @@ export default function ToolAILearning() {
           )}
           {ctrl.activeSubTab === 'brain_map' && (
             <KnowledgeBrainMapPanel defaultChannelId={ctrl.current.channel_id} />
+          )}
+          {ctrl.activeSubTab === 'decision_logs' && (
+            <VideoDecisionLogPanel
+              channelId={ctrl.current.channel_id}
+              channelDisplayName={ctrl.current.display_name}
+            />
           )}
           {ctrl.activeSubTab === 'audit' && <ChatGPTAuditPanel channelId={ctrl.current.channel_id} />}
           {ctrl.activeSubTab === 'optimizer' && <PromptOptimizerPanel channelId={ctrl.current.channel_id} />}

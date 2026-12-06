@@ -1,7 +1,7 @@
 import { Save, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
-import TitlePositionEditor from '../../../components/TitlePositionEditor';
+import TitlePositionEditor from '../../../components/editors/TitlePositionEditor';
 import {
   DEFAULT_CONTENT_TEXT_SETTINGS,
   DEFAULT_TITLE_TEXT_SETTINGS,

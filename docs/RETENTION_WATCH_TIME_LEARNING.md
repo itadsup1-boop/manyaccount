@@ -37,7 +37,7 @@ thật” với “chưa đo”.
 Kiểm tra trước khi ghi:
 
 ```bash
-.venv/bin/python scripts/import_tiktok_metrics.py \
+.venv/bin/python scripts/cli/import_tiktok_metrics.py \
   --input path/to/metrics.csv \
   --channel-id Adsupnews \
   --measurement-window 24h \
@@ -47,7 +47,7 @@ Kiểm tra trước khi ghi:
 Tạo bài học theo kênh:
 
 ```bash
-.venv/bin/python scripts/build_channel_learning.py build \
+.venv/bin/python scripts/cli/build_channel_learning.py build \
   --channel-id Adsupnews \
   --minimum-sample-size 30 \
   --minimum-group-size 5 \

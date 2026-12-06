@@ -14,6 +14,8 @@ from apps.creator_article.pipeline.processed_store import normalize_article_url
 from shared.core.ai_provider_factory import analyze_article_content, get_configured_ai_provider
 from shared.core.content_repair import prepare_content_with_single_repair, summarize_validation
 from shared.core.evidence_guard import EVIDENCE_GUARD_ENABLED, guard_evidence, summarize_evidence
+from shared.core.learning.knowledge_vault import DEFAULT_KNOWLEDGE_DB_PATH
+from shared.core.originality_guard import check_prepublish_similarity, summarize_originality
 from shared.core.pipeline_state import PipelineStageError
 from shared.core.prompt_builder import get_content_profile
 from shared.core.quality_gate import evaluate_editorial_quality, summarize_quality_gate
@@ -178,11 +180,31 @@ def generate_and_validate_article_script(
         message="; ".join(rights_report.errors or rights_report.warnings),
         metadata={"status": rights_report.status},
     )
+    trace_pipeline_step(
+        id_tiktok, article_url, "originality_guard", "started", normalize_url_fn=normalize_article_url
+    )
+    originality_report = check_prepublish_similarity(
+        ai_result,
+        source_article_text=source_evidence_text,
+        vault_db_path=DEFAULT_KNOWLEDGE_DB_PATH,
+        channel_id=id_tiktok,
+    )
+    ai_result["originality_report"] = originality_report.to_dict()
+    trace_pipeline_step(
+        id_tiktok,
+        article_url,
+        "originality_guard",
+        "completed" if originality_report.passed else "failed",
+        normalize_url_fn=normalize_article_url,
+        message=summarize_originality(originality_report),
+        metadata=originality_report.to_dict(),
+    )
     editorial_report = evaluate_editorial_quality(
         ai_result,
         validation_report=prepared_content.report,
         evidence_report=evidence_report,
         rights_report=rights_report,
+        originality_report=originality_report,
         threshold=quality_threshold,
     )
     legacy_editorial_score = max(0, min(10, int(round(editorial_report.score / 10))))
@@ -192,6 +214,7 @@ def generate_and_validate_article_script(
         "editorial_score": editorial_report.score,
         "ai_quality_score": ai_quality_score,
         "quality_breakdown": editorial_report.breakdown,
+        "originality_report": originality_report.to_dict(),
     }
 
     if not EVIDENCE_GUARD_ENABLED:
@@ -273,6 +296,77 @@ def generate_and_validate_article_script(
         stage="validated", item_id=article_url, **quality_metadata,
     )
 
+    # P5 #25: Ghi Nhật Ký Quyết Định ban đầu cho video (bài báo đầu vào, prompt/model, RAG, hook/script, experiment)
+    decision_id = ""
+    try:
+        from shared.core.learning.channel_learning import load_prompt_learning_bundle
+        from shared.core.learning.knowledge_vault import (
+            detect_topic_domains,
+            retrieve_rag_knowledge_with_trace,
+        )
+        from shared.core.runtime.decision_log import VideoDecisionLogStore
+
+        rag_query = f"{art_title} {ai_result.get('selected_hook') or ai_result.get('hook') or ''} {art_content[:260]}"
+        rag_trace = retrieve_rag_knowledge_with_trace(
+            id_tiktok, query_text=rag_query, top_k=5, record_usage=False
+        )
+        pb_bundle = load_prompt_learning_bundle(id_tiktok)
+        stage2_meta = ai_result.get("editorial_stage2_meta") if isinstance(ai_result.get("editorial_stage2_meta"), dict) else {}
+        decision_rec = VideoDecisionLogStore().record_decision(
+            channel_id=id_tiktok,
+            source_type="article",
+            content_id=str(ai_result.get("content_id") or ""),
+            production_job_id=str(prod_job_id or ""),
+            input_article={
+                "url": normalize_article_url(article_url),
+                "title": str(art_title or ""),
+                "source_name": str(article_data.get("source_name") or article_data.get("source") or ""),
+                "published_at": str(article_data.get("published_at") or ""),
+                "excerpt": str(art_content or "")[:400],
+                "content_hash": str(source_metadata.get("content_hash") or ""),
+                "topic_domains": sorted(detect_topic_domains(f"{art_title} {art_content[:400]}")),
+            },
+            prompt_model={
+                "provider": active_provider.lower(),
+                "model_used": str(stage2_meta.get("model") or active_provider.lower()),
+                "playbook_version": int(pb_bundle.get("active_version") or 0),
+                "prompt_version": f"{active_provider.lower()}_playbook_v{int(pb_bundle.get('active_version') or 0)}",
+                "editorial_writer_applied": bool(stage2_meta),
+                "editorial_model": str(stage2_meta.get("model") or ""),
+            },
+            rag_knowledge_used=rag_trace.get("items") or [],
+            selected_hook_and_script={
+                "title_tiktok": str(ai_result.get("title_tiktok") or art_title or ""),
+                "selected_hook": str(ai_result.get("selected_hook") or ai_result.get("hook") or ""),
+                "hook_type": str(ai_result.get("hook_type") or ""),
+                "hook_variants": ai_result.get("hook_variants") if isinstance(ai_result.get("hook_variants"), list) else [],
+                "script_voice": str(ai_result.get("script_voice") or "")[:2500],
+                "story_type": str(ai_result.get("story_type") or ""),
+                "tone": str(ai_result.get("tone") or ""),
+                "music_mood": str(ai_result.get("music_mood") or ""),
+                "beats_count": len(ai_result.get("beats") or []) if isinstance(ai_result.get("beats"), list) else 0,
+                "editorial_score": editorial_report.score,
+                "originality_passed": originality_report.passed,
+            },
+            experiment_applied={
+                "experiment_id": str(ai_result.get("experiment_id") or ""),
+                "experiment_variant": str(ai_result.get("experiment_variant") or ""),
+                "tested_variable": str(ai_result.get("experiment_variable") or ""),
+                "experiment_value": ai_result.get("experiment_value"),
+            },
+            timeline_event={
+                "stage": "script_validated",
+                "status": "completed",
+                "summary": (
+                    f"Kịch bản đạt {editorial_report.score}/100, "
+                    f"dùng {len(rag_trace.get('items') or [])} bài học RAG."
+                ),
+            },
+        )
+        decision_id = str(decision_rec.get("decision_id") or "")
+    except Exception as dec_err:
+        print(f"   [KÊNH {id_tiktok}] ⚠️ Ghi nhật ký quyết định (script) lỗi nhẹ: {dec_err}")
+
     return {
         "status": "ok",
         "ai_result": ai_result,
@@ -280,4 +374,5 @@ def generate_and_validate_article_script(
         "source_metadata": quality_metadata,
         "prod_job_id": prod_job_id,
         "prod_report": prod_report,
+        "decision_id": decision_id,
     }

@@ -29,7 +29,7 @@ hai nhánh. Các biến được hỗ trợ:
 Tạo definition ở trạng thái draft:
 
 ~~~bash
-.venv/bin/python scripts/manage_experiments.py create \
+.venv/bin/python scripts/cli/manage_experiments.py create \
   --config config/experiment_template.json
 ~~~
 
@@ -40,7 +40,7 @@ mỗi video không đồng thời đổi hook, độ dài, nhạc, phụ đề v
 Xem trước việc chia nhánh ổn định theo source/content ID:
 
 ~~~bash
-.venv/bin/python scripts/manage_experiments.py assign \
+.venv/bin/python scripts/cli/manage_experiments.py assign \
   --channel-id Adsupnews \
   --source-type article \
   --content-key 'source-test-001'
@@ -50,7 +50,7 @@ Cùng một `experiment_id + channel_id + content_key` luôn nhận cùng varian
 khi smoke test bằng nguồn không production:
 
 ~~~bash
-.venv/bin/python scripts/manage_experiments.py set-status \
+.venv/bin/python scripts/cli/manage_experiments.py set-status \
   --experiment-id hook-result-vs-conflict-adsupnews-v1 \
   --status running
 export CONTENT_EXPERIMENTS_ENABLED=1
@@ -84,7 +84,7 @@ Chỉ đánh giá sau khi cả hai nhánh đủ mẫu và cùng xuất hiện tr
 `story_type`. Ví dụ:
 
 ~~~bash
-.venv/bin/python scripts/manage_experiments.py evaluate \
+.venv/bin/python scripts/cli/manage_experiments.py evaluate \
   --experiment-id hook-result-vs-conflict-adsupnews-v1 \
   --minimum-group-size 5
 ~~~
@@ -96,7 +96,7 @@ variant bị loại khỏi phần so sánh để tránh lệch nhóm nội dung.
 Tạm dừng hoặc kết thúc:
 
 ~~~bash
-.venv/bin/python scripts/manage_experiments.py set-status \
+.venv/bin/python scripts/cli/manage_experiments.py set-status \
   --experiment-id hook-result-vs-conflict-adsupnews-v1 \
   --status paused
 ~~~
@@ -106,7 +106,7 @@ Tạm dừng hoặc kết thúc:
 Xem trước, không ghi runtime:
 
 ~~~bash
-.venv/bin/python scripts/build_channel_learning.py build \
+.venv/bin/python scripts/cli/build_channel_learning.py build \
   --channel-id Adsupnews \
   --minimum-sample-size 30 \
   --minimum-group-size 5 \
@@ -116,7 +116,7 @@ Xem trước, không ghi runtime:
 Ghi bài học nhưng chưa bật:
 
 ~~~bash
-.venv/bin/python scripts/build_channel_learning.py build \
+.venv/bin/python scripts/cli/build_channel_learning.py build \
   --channel-id Adsupnews
 ~~~
 
@@ -129,7 +129,7 @@ Sau khi operator đọc `prompt_lessons` và `analysis`, bật riêng kênh rồ
 feature flag:
 
 ~~~bash
-.venv/bin/python scripts/build_channel_learning.py enable \
+.venv/bin/python scripts/cli/build_channel_learning.py enable \
   --channel-id Adsupnews
 export PERFORMANCE_LEARNING_ENABLED=1
 ~~~
@@ -140,9 +140,9 @@ cho phép lesson thay thế bằng chứng nguồn.
 Nếu bài học sai, có thể vô hiệu hóa tức thì hoặc xóa:
 
 ~~~bash
-.venv/bin/python scripts/build_channel_learning.py disable \
+.venv/bin/python scripts/cli/build_channel_learning.py disable \
   --channel-id Adsupnews
-.venv/bin/python scripts/build_channel_learning.py delete \
+.venv/bin/python scripts/cli/build_channel_learning.py delete \
   --channel-id Adsupnews
 ~~~
 

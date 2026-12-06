@@ -256,21 +256,19 @@ def _prompt_lessons(learning: Mapping[str, Any]) -> list[str]:
         )
     if moods:
         lessons.append("Music mood đang có tín hiệu tốt: " + ", ".join(moods) + ".")
-    if overview.get("median_watch_percentage", 0):
+    if overview.get("median_watch_percentage") is not None and float(overview["median_watch_percentage"]) > 0:
         lessons.append(
             "Watch-time trung vị hiện tại là "
-            f"{overview['median_watch_percentage']:.1f}% độ dài video; "
+            f"{float(overview['median_watch_percentage']):.1f}% độ dài video; "
             "ưu tiên cấu trúc giữ thông tin mới liên tục."
         )
-    retention_drop = float(
-        overview.get("median_retention_drop_2s_to_6s", 0) or 0
-    )
-    if retention_drop >= 15:
+    retention_drop = overview.get("median_retention_drop_2s_to_6s")
+    if retention_drop is not None and float(retention_drop) >= 15:
         lessons.append(
             "Retention rơi mạnh từ 2s xuống 6s "
-            f"({retention_drop:.1f} điểm phần trăm); cần làm hook và payoff sớm hơn."
+            f"({float(retention_drop):.1f} điểm phần trăm); cần làm hook và payoff sớm hơn."
         )
-    elif overview.get("median_retention_6s", 0):
+    elif overview.get("median_retention_6s") is not None and float(overview["median_retention_6s"]) > 0:
         lessons.append(
             "Retention 6s trung vị là "
             f"{float(overview['median_retention_6s']):.1f}%; "
@@ -331,11 +329,11 @@ def build_channel_learning(
         "weak_patterns": [],
         "prompt_lessons": [],
         "retention_diagnostics": {
-            "median_average_watch_time": 0.0,
-            "median_watch_percentage": 0.0,
-            "median_retention_2s": 0.0,
-            "median_retention_6s": 0.0,
-            "median_retention_drop_2s_to_6s": 0.0,
+            "median_average_watch_time": None,
+            "median_watch_percentage": None,
+            "median_retention_2s": None,
+            "median_retention_6s": None,
+            "median_retention_drop_2s_to_6s": None,
         },
         "data_quality": {
             "missing_watch_metrics": missing_watch_metrics,
@@ -394,7 +392,7 @@ def build_channel_learning(
     }
     overview = base["analysis"]["overview"]
     base["retention_diagnostics"] = {
-        key: overview.get(key, 0.0)
+        key: overview.get(key)
         for key in (
             "median_average_watch_time",
             "median_watch_percentage",
@@ -539,6 +537,8 @@ def _is_learning_eligible(learning: Mapping[str, Any] | None) -> bool:
     if learning.get("comparison_group_min_size") is not None:
         if int(learning.get("comparison_group_min_size", 0) or 0) < MIN_COMPARISON_GROUP_SAMPLES:
             return False
+    if learning.get("operator_approved") is False:
+        return False
     return True
 
 

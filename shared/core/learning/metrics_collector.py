@@ -448,6 +448,15 @@ def sync_all_channels_metrics(
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, target)
+    try:
+        from shared.core.runtime.decision_log import VideoDecisionLogStore
+
+        VideoDecisionLogStore().sync_from_ledger_and_analytics(
+            ledger_path=ledger_path,
+            synced_metrics_path=target,
+        )
+    except Exception:
+        pass
     return result
 
 

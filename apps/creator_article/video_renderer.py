@@ -23,6 +23,7 @@ from typing import Any, Mapping
 from adsup_central_hub.backend.services.production_jobs import (
     JOBS_DIR,
     load_job_artifact,
+    set_job_status,
 )
 from apps.creator_article.media_planner import (
     GRAPHIC_KINDS,
@@ -35,6 +36,13 @@ from apps.creator_article.media_planner import (
     classify_visual_query,
 )
 from shared.core.rights_guard import guard_media_assets
+from shared.core.video.visual_plan import (
+    BLOCKING_ASSET_STATUSES,
+    build_beat_visual_plan,
+    is_intentional_text_only_beat,
+    resolve_beat_asset_status,
+    validate_visual_plan_schema,
+)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -393,21 +401,33 @@ def build_fact_card(beat: Mapping[str, Any], safe: Mapping[str, int]) -> Any:
 
 
 def build_text_overlay(beat: Mapping[str, Any], safe: Mapping[str, int]) -> Any:
-    """Overlay RGBA cho B-roll: headline nằm trong content safe area."""
+    """Overlay RGBA cho B-roll: headline nằm trong content safe area theo caption_zone (#22)."""
 
     from PIL import Image, ImageDraw
 
     overlay = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
     if beat.get("role") == "hook" or beat.get("beat_number") == 1:
         return overlay
+    vp = beat.get("visual_plan") if isinstance(beat.get("visual_plan"), Mapping) else {}
+    cz = vp.get("caption_zone") if isinstance(vp.get("caption_zone"), Mapping) else {}
+    region = str(cz.get("region") or "").strip().lower()
+    if region == "none":
+        return overlay
     draw = ImageDraw.Draw(overlay)
     headline = str(beat.get("on_screen_text") or "")
     if not headline:
         return overlay
-    width = _max_text_width(safe)
+    eff_safe = dict(cz.get("safe_box")) if isinstance(cz.get("safe_box"), Mapping) else dict(safe)
+    width = _max_text_width(eff_safe)
     font_h, lines_h = _fit_font(headline, max_width=width, start_size=72, min_size=44, max_lines=2)
+    if region == "lower_third_safe":
+        y_pos = max(int(eff_safe["top"]) + 40, int(eff_safe["bottom"]) - 260)
+    elif region == "center_card":
+        y_pos = int((int(eff_safe["top"]) + int(eff_safe["bottom"])) / 2) - 80
+    else:
+        y_pos = _headline_y(eff_safe)
     _draw_centered(
-        draw, lines_h, font_h, y=_headline_y(safe), fill=COLOR_TEXT + (255,), stroke=3, center_x=_center_x(safe)
+        draw, lines_h, font_h, y=y_pos, fill=COLOR_TEXT + (255,), stroke=3, center_x=_center_x(eff_safe)
     )
     return overlay
 
@@ -453,6 +473,104 @@ def _motion_for(beat: Mapping[str, Any], is_still: bool) -> str:
     return "slow_push_in" if is_still else "static"
 
 
+def enforce_pre_render_visual_gates(
+    storyboard: Mapping[str, Any],
+    media_plan: Mapping[str, Any],
+    manifest: list[Mapping[str, Any]],
+    *,
+    job_dir: str,
+    allow_missing_media: bool = False,
+    require_visual_plan_schema: bool = False,
+) -> dict[str, Any]:
+    """Chặn render khi beat yêu cầu ảnh thật chưa có media (#21) hoặc visual_plan sai schema (#22)."""
+    plan_beats = list((media_plan or {}).get("beats") or [])
+    sb_by_num = {
+        int(b.get("beat_number") or i + 1): b
+        for i, b in enumerate((storyboard or {}).get("beats") or [])
+        if isinstance(b, Mapping)
+    }
+    manifest_by_id = {
+        str(m.get("asset_id") or ""): m
+        for m in (manifest or [])
+        if isinstance(m, Mapping) and m.get("asset_id")
+    }
+
+    missing_media_beats: list[int] = []
+    has_v2_schema = bool(
+        (media_plan or {}).get("visual_plan_schema_version")
+        or any(
+            isinstance(b, Mapping) and ("visual_plan" in b or "asset_status" in b)
+            for b in plan_beats
+        )
+    )
+
+    for idx, entry in enumerate(plan_beats, start=1):
+        if not isinstance(entry, Mapping):
+            continue
+        beat_num = int(entry.get("beat_number") or idx)
+        merged = dict(sb_by_num.get(beat_num) or {})
+        merged.update(entry)
+
+        # Tương thích fixture cũ chỉ ghi kind="no_asset" không có asset_status/visual_plan
+        raw_kind = str(entry.get("kind") or "").strip().lower()
+        if raw_kind == "no_asset" and not has_v2_schema and "asset_status" not in entry:
+            continue
+
+        intentional = is_intentional_text_only_beat(merged)
+        if intentional:
+            continue
+
+        explicit_status = str(entry.get("asset_status") or "").strip().lower()
+        asset_id = str(entry.get("asset_id") or "").strip()
+        file_ok = False
+        if asset_id and asset_id in manifest_by_id:
+            rel = str(manifest_by_id[asset_id].get("local_path") or "")
+            full = rel if os.path.isabs(rel) else os.path.join(job_dir, rel)
+            file_ok = bool(rel and os.path.isfile(full))
+            if file_ok and _asset_reject_reason(manifest_by_id[asset_id]):
+                file_ok = False
+
+        if (
+            explicit_status in BLOCKING_ASSET_STATUSES
+            or raw_kind == KIND_NO_ASSET
+            or (raw_kind == KIND_BROLL and (not asset_id or not file_ok))
+            or (has_v2_schema and explicit_status != "ready")
+        ):
+            missing_media_beats.append(beat_num)
+
+    if not allow_missing_media and (
+        missing_media_beats
+        or str((media_plan or {}).get("job_status") or "").strip().lower() == "media_required"
+    ):
+        beats_list = sorted(
+            set(missing_media_beats or [int(x) for x in ((media_plan or {}).get("missing_media_beats") or [])])
+        )
+        raise ValueError(
+            f"MEDIA_REQUIRED: các beat {beats_list} yêu cầu ảnh/video thật nhưng chưa có media đạt chuẩn — "
+            "đã chặn render, hãy tìm lại ảnh hoặc chọn media thủ công."
+        )
+
+    schema_report: dict[str, Any] = {"passed": True, "errors": [], "warnings": [], "skipped": True}
+    if require_visual_plan_schema or has_v2_schema:
+        schema_report = validate_visual_plan_schema(
+            media_plan,
+            require_media_ready=not allow_missing_media,
+            job_dir=job_dir,
+        )
+        if not schema_report["passed"]:
+            media_errs = [e for e in schema_report["errors"] if e.get("code") in {"MEDIA_REQUIRED", "MEDIA_FILE_MISSING"}]
+            if media_errs and not allow_missing_media:
+                beats_list = schema_report.get("missing_media_beats") or [e.get("beat_number") for e in media_errs]
+                raise ValueError(
+                    f"MEDIA_REQUIRED: các beat {beats_list} thiếu media thật hợp lệ — đã chặn render."
+                )
+            non_media_errs = [e for e in schema_report["errors"] if e.get("code") not in {"MEDIA_REQUIRED", "MEDIA_FILE_MISSING"}]
+            if non_media_errs:
+                summary = "; ".join(f"{e.get('code')}({e.get('message')})" for e in non_media_errs[:4])
+                raise ValueError(f"VISUAL_PLAN_INVALID: {summary}")
+    return schema_report
+
+
 def build_render_plan(
     storyboard: Mapping[str, Any],
     media_plan: Mapping[str, Any],
@@ -460,15 +578,29 @@ def build_render_plan(
     *,
     job_dir: str,
     safe: Mapping[str, int] | None = None,
+    enforce_media_required: bool = False,
+    validate_schema: bool = False,
 ) -> dict[str, Any]:
     """Ghép storyboard + media plan + manifest thành danh sách segment cụ thể.
 
-    Gate KE_HOACH §8: beat broll trỏ asset_id không có bản ghi manifest -> chặn
-    (``PROVENANCE_MISSING``); bản ghi thiếu provenance/license hoặc quét
-    watermark phát hiện/chưa chạy -> loại asset, rơi về graphic fallback.
+    Gate KE_HOACH §8 & P4 #21-#22:
+    - Beat broll trỏ asset_id không có bản ghi manifest -> chặn (``PROVENANCE_MISSING``).
+    - Khi ``enforce_media_required=True``: beat yêu cầu media thật mà thiếu/bị loại ->
+      chặn render (``MEDIA_REQUIRED``), không xuất video toàn chữ.
+    - Khi ``validate_schema=True``: bắt buộc vượt qua ``validate_visual_plan_schema`` trước render.
     """
 
     safe = safe or load_content_safe_zone()
+    if enforce_media_required or validate_schema:
+        enforce_pre_render_visual_gates(
+            storyboard,
+            media_plan,
+            manifest,
+            job_dir=job_dir,
+            allow_missing_media=not enforce_media_required,
+            require_visual_plan_schema=validate_schema,
+        )
+
     assets_by_id = {str(entry.get("asset_id")): entry for entry in manifest if entry.get("asset_id")}
     plan_by_beat = {
         entry.get("beat_number"): entry
@@ -484,7 +616,9 @@ def build_render_plan(
         plan = plan_by_beat.get(beat_number) or {}
         kind = str(plan.get("kind") or KIND_NO_ASSET)
         asset_id = plan.get("asset_id")
-        visual: dict[str, Any] = {"type": "card", "path": "", "motion": "slow_push_in"}
+        merged_beat = {**dict(beat), **dict(plan)}
+        manifest_entry: Mapping[str, Any] | None = None
+        visual: dict[str, Any] = {"type": "card", "path": "", "motion": "slow_push_in", "crop_mode": "full_canvas_card"}
 
         if kind == KIND_BROLL and asset_id:
             entry = assets_by_id.get(str(asset_id))
@@ -502,11 +636,16 @@ def build_render_plan(
                 )
                 kind = KIND_NO_ASSET
             elif local_path and os.path.isfile(local_path):
+                manifest_entry = entry
                 media_type = str(entry.get("media_type") or "video")
+                vp_hint = build_beat_visual_plan(
+                    merged_beat, kind=KIND_BROLL, manifest_record=entry, safe_box=safe
+                )
                 visual = {
                     "type": "video" if media_type == "video" else "photo",
                     "path": local_path,
-                    "motion": _motion_for(beat, is_still=media_type != "video"),
+                    "motion": vp_hint.get("camera_motion") or _motion_for(beat, is_still=media_type != "video"),
+                    "crop_mode": vp_hint.get("crop_mode") or "cover_9_16_center",
                 }
             else:
                 warnings.append(f"Beat {beat_number}: asset {asset_id} không có file local -> typography fallback")
@@ -515,16 +654,39 @@ def build_render_plan(
             kind = KIND_NO_ASSET
 
         if kind in GRAPHIC_KINDS:
-            visual = {"type": "card", "path": "graphics", "motion": _motion_for(beat, is_still=True)}
+            visual = {
+                "type": "card",
+                "path": "graphics",
+                "motion": _motion_for(beat, is_still=True),
+                "crop_mode": "full_canvas_card",
+            }
         elif kind == KIND_NO_ASSET:
-            visual = {"type": "card", "path": "graphics", "motion": "slow_push_in"}
+            visual = {
+                "type": "card",
+                "path": "graphics",
+                "motion": "slow_push_in",
+                "crop_mode": "full_canvas_card",
+            }
+
+        visual_plan = build_beat_visual_plan(
+            merged_beat,
+            kind=kind,
+            manifest_record=manifest_entry,
+            safe_box=safe,
+        )
+        asset_status = resolve_beat_asset_status(
+            {**merged_beat, "kind": kind, "asset_id": asset_id if kind == KIND_BROLL else None},
+            asset_exists=(manifest_entry is not None) if kind == KIND_BROLL else None,
+        )
 
         segments.append(
             {
                 "beat_number": beat_number,
                 "role": str(beat.get("role") or ""),
                 "kind": kind if kind != KIND_BROLL else KIND_BROLL,
+                "asset_status": asset_status,
                 "visual": visual,
+                "visual_plan": visual_plan,
                 "duration": _segment_duration(beat),
                 "start_sec": float(beat.get("start_sec") or 0),
                 "transition": str(beat.get("transition") or "cut"),
@@ -624,14 +786,54 @@ def _ensure_clean_still_image(path: str) -> str:
     return path
 
 
-def _still_chain(motion: str, num_frames: int) -> str:
+def _crop_y_expr(crop_mode: str) -> str:
+    if crop_mode in {"cover_9_16_top_bias", "face_safe_crop"}:
+        return "max(0,(ih-1920)*0.18)"
+    return "(ih-1920)/2"
+
+
+def _still_chain(motion: str, num_frames: int, crop_mode: str = "cover_9_16_center") -> str:
+    """Build FFmpeg filtergraph chain for still images obeying camera_motion & crop_mode (#22)."""
+    y_expr = _crop_y_expr(crop_mode)
+    if crop_mode == "fit_blur_bg":
+        # Wide press photo: blurred 9:16 cover background + sharp aspect-preserving foreground
+        return (
+            "split=2[bg_src][fg_src];"
+            "[bg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:4[bg_blur];"
+            "[fg_src]scale=1080:1920:force_original_aspect_ratio=decrease[fg_fit];"
+            "[bg_blur][fg_fit]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30"
+        )
     if motion == "slow_pull_out":
         scale = f"scale=w='1242-108*n/{num_frames}':h='2208-192*n/{num_frames}':eval=frame"
+        x_expr = "(iw-1080)/2"
+    elif motion == "pan_left":
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        x_expr = f"(iw-1080)*(1-n/{num_frames})"
+    elif motion == "pan_right":
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        x_expr = f"(iw-1080)*n/{num_frames}"
     elif motion == "static":
-        scale = "scale=1134:2016"
+        scale = "scale=1080:1920:force_original_aspect_ratio=increase"
+        x_expr = "(iw-1080)/2"
     else:
         scale = f"scale=w='1134+108*n/{num_frames}':h='2016+192*n/{num_frames}':eval=frame"
-    return f"{scale},crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)/2',setsar=1,fps=30"
+        x_expr = "(iw-1080)/2"
+    return f"{scale},crop=1080:1920:x='{x_expr}':y='{y_expr}',setsar=1,fps=30"
+
+
+def _video_chain_for_crop(crop_mode: str, fade_filter: str) -> str:
+    if crop_mode == "fit_blur_bg":
+        return (
+            "[0:v]split=2[vbg_src][vfg_src];"
+            "[vbg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:4[vbg];"
+            "[vfg_src]scale=1080:1920:force_original_aspect_ratio=decrease[vfg];"
+            f"[vbg][vfg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30{fade_filter}[vbase]"
+        )
+    y_expr = _crop_y_expr(crop_mode)
+    return (
+        f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+        f"crop=1080:1920:x='(iw-1080)/2':y='{y_expr}',setsar=1,fps=30{fade_filter}[vbase]"
+    )
 
 
 def _render_segment(
@@ -641,26 +843,28 @@ def _render_segment(
     render_dir: str,
     safe: Mapping[str, int],
 ) -> str:
-    """Render một segment (kèm overlay chữ cho B-roll). Trả về đường dẫn mp4."""
-
-    from PIL import Image
+    """Render một segment theo visual_plan (crop_mode, camera_motion, caption_zone). Trả về đường dẫn mp4."""
 
     out_path = os.path.join(render_dir, f"seg_{index:03d}.mp4")
     duration = float(segment["duration"])
     visual = segment["visual"]
+    visual_plan = segment.get("visual_plan") if isinstance(segment.get("visual_plan"), Mapping) else {}
+    crop_mode = str(visual_plan.get("crop_mode") or visual.get("crop_mode") or "cover_9_16_center")
     fade_in = segment.get("transition") == "fade"
     fade_filter = f",fade=t=in:st=0:d={FADE_DURATION}" if fade_in else ""
 
     args: list[str] = []
-    # Kiểm tra nguồn visual: ưu tiên ảnh/video thật, tái dùng ảnh từ job assets nếu thiếu asset
     job_dir = os.path.dirname(os.path.abspath(render_dir))
     assets_dir = os.path.join(job_dir, "assets")
 
     resolved_visual_type = visual.get("type")
     resolved_path = visual.get("path") or ""
 
-    # Nếu segment là card hoặc file không tồn tại, tìm asset thực tế có sẵn trong job để fallback
-    if resolved_visual_type not in {"video", "photo"} or not (resolved_path and os.path.isfile(resolved_path)):
+    # Chỉ tái sử dụng asset trong job nếu không phải intentional graphic card
+    if (
+        segment.get("kind") not in GRAPHIC_KINDS
+        and (resolved_visual_type not in {"video", "photo"} or not (resolved_path and os.path.isfile(resolved_path)))
+    ):
         if os.path.isdir(assets_dir):
             candidate_photos = sorted([
                 os.path.join(assets_dir, f)
@@ -691,18 +895,14 @@ def _render_segment(
 
     if resolved_visual_type == "video" and resolved_path and os.path.isfile(resolved_path):
         args += ["-ss", "0", "-t", f"{duration:.3f}", "-i", resolved_path]
-        video_chain = (
-            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920,setsar=1,fps=30{fade_filter}[vbase]"
-        )
+        video_chain = _video_chain_for_crop(crop_mode, fade_filter)
     elif resolved_visual_type == "photo" and resolved_path and os.path.isfile(resolved_path):
         source = _ensure_clean_still_image(resolved_path)
         args += ["-loop", "1", "-t", f"{duration:.3f}", "-i", source]
         num_frames = max(1, int(duration * FPS))
-        motion = visual.get("motion") or "slow_push_in"
-        video_chain = f"[0:v]{_still_chain(motion, num_frames)}{fade_filter}[vbase]"
+        motion = str(visual_plan.get("camera_motion") or visual.get("motion") or "slow_push_in")
+        video_chain = f"[0:v]{_still_chain(motion, num_frames, crop_mode=crop_mode)}{fade_filter}[vbase]"
     else:
-        # Fallback card chỉ sinh khi không có bất kỳ ảnh/video nào trong toàn bộ job (ví dụ trong mock unit test)
         source = os.path.join(render_dir, f"card_{index:03d}.png")
         card = (
             build_data_graphic_card(segment, safe)
@@ -718,8 +918,8 @@ def _render_segment(
         card.save(source)
         args += ["-loop", "1", "-t", f"{duration:.3f}", "-i", source]
         num_frames = max(1, int(duration * FPS))
-        motion = visual.get("motion") or "slow_push_in"
-        video_chain = f"[0:v]{_still_chain(motion, num_frames)}{fade_filter}[vbase]"
+        motion = str(visual_plan.get("camera_motion") or visual.get("motion") or "static")
+        video_chain = f"[0:v]{_still_chain(motion, num_frames, crop_mode='full_canvas_card')}{fade_filter}[vbase]"
 
     # Theo yêu cầu người dùng: Video chỉ gồm ảnh, frame, logo, lyric và title.
     # Không đè chữ headline lơ lửng trên từng beat.
@@ -754,8 +954,9 @@ def render_preview(
     *,
     jobs_dir: str | None = None,
     out_name: str = "preview.mp4",
+    allow_missing_media: bool = False,
 ) -> dict[str, Any]:
-    """Render preview cho job. Trả về meta output + report, ném RuntimeError/ValueError."""
+    """Render preview cho job. Chặn ngay khi có beat thiếu media thật (media_required) hoặc sai visual_plan schema."""
 
     directory = os.path.join(jobs_dir or JOBS_DIR, str(job_id or ""))
     storyboard = load_job_artifact(job_id, "storyboard", jobs_dir=jobs_dir)
@@ -767,7 +968,20 @@ def render_preview(
     manifest = load_job_artifact(job_id, "assets_manifest", jobs_dir=jobs_dir) or []
 
     safe = load_content_safe_zone()
-    plan = build_render_plan(storyboard, media_plan, manifest, job_dir=directory, safe=safe)
+    try:
+        plan = build_render_plan(
+            storyboard,
+            media_plan,
+            manifest,
+            job_dir=directory,
+            safe=safe,
+            enforce_media_required=not allow_missing_media,
+            validate_schema=False,
+        )
+    except ValueError as exc:
+        if str(exc).startswith("MEDIA_REQUIRED"):
+            set_job_status(job_id, "media_required", jobs_dir=jobs_dir)
+        raise
     segments = plan["segments"]
     if not segments:
         raise ValueError("RENDER_PLAN_EMPTY")

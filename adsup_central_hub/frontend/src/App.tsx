@@ -1,7 +1,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import Header from './components/Header';
-import Sidebar from './components/Sidebar';
+import Header from './components/layout/Header';
+import Sidebar from './components/layout/Sidebar';
 import ToolArticle from './pages/ToolArticle';
 import ToolAffiliate from './pages/ToolAffiliate';
 import ToolFacebook from './pages/ToolFacebook';

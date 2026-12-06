@@ -46,6 +46,7 @@ DOMAIN_MODULES: dict[str, tuple[str, ...]] = {
     "quality": (
         "evidence_gate",
         "evidence_guard",
+        "originality_guard",
         "quality_gate",
         "quality_log",
         "rights_guard",
@@ -65,12 +66,14 @@ DOMAIN_MODULES: dict[str, tuple[str, ...]] = {
         "safe_zone",
         "video_encoding",
         "video_qa",
+        "visual_plan",
     ),
     "runtime": (
         "ai_provider_factory",
         "chatgpt_cookie_importer",
         "chatgpt_logger",
         "context",
+        "decision_log",
         "pipeline_state",
         "production_ledger",
         "production_stats",

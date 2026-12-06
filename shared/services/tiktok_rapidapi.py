@@ -138,6 +138,8 @@ def parse_user_posts(
             {
                 "url": f"https://www.tiktok.com/@{actual_username}/video/{video_id}",
                 "video_id": video_id,
+                "username": actual_username,
+                "region": str(item.get("region") or author.get("region") or "").strip().upper(),
                 "title": title,
                 "caption": title,
                 "description": title,
@@ -147,6 +149,9 @@ def parse_user_posts(
                 "view_count": item.get("play_count"),
                 "like_count": item.get("digg_count"),
                 "comment_count": item.get("comment_count"),
+                "share_count": item.get("share_count"),
+                "collect_count": item.get("collect_count"),
+                "save_count": item.get("collect_count"),
                 "position": len(candidates),
                 "rapid_play_url": item.get("play"),
             }

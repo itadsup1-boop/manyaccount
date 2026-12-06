@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -13,7 +14,20 @@ from shared.core.performance_analyzer import normalize_performance_record
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_PERFORMANCE_DB = os.path.join(PROJECT_ROOT, "data", "performance.sqlite3")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+NULLABLE_METRIC_COLUMNS = (
+    "views",
+    "average_watch_time",
+    "watched_full_rate",
+    "retention_2s",
+    "retention_6s",
+    "likes",
+    "comments",
+    "shares",
+    "saves",
+    "follows",
+)
 
 RECORD_COLUMNS = (
     "snapshot_key", "video_id", "channel_id", "source_type", "source_url",
@@ -108,6 +122,7 @@ class PerformanceStore:
                 "experiment_variant": "TEXT NOT NULL DEFAULT ''",
                 "experiment_variable": "TEXT NOT NULL DEFAULT ''",
                 "experiment_value": "TEXT NOT NULL DEFAULT ''",
+                "missing_metrics_json": "TEXT NOT NULL DEFAULT '[]'",
             }
             for column, definition in migrations.items():
                 if column not in existing_columns:
@@ -137,12 +152,19 @@ class PerformanceStore:
 
     def _upsert_canonical(self, record: Mapping[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        columns = (*RECORD_COLUMNS, "created_at", "updated_at")
-        values = [record.get(column, "") for column in RECORD_COLUMNS]
-        values.extend((now, now))
+        missing_metrics = [
+            col for col in NULLABLE_METRIC_COLUMNS
+            if record.get(col) is None
+        ]
+        columns = (*RECORD_COLUMNS, "missing_metrics_json", "created_at", "updated_at")
+        values = [
+            (0 if col in NULLABLE_METRIC_COLUMNS and record.get(col) is None else record.get(col, ""))
+            for col in RECORD_COLUMNS
+        ]
+        values.extend((json.dumps(missing_metrics), now, now))
         assignments = ", ".join(
             f"{column}=excluded.{column}"
-            for column in RECORD_COLUMNS
+            for column in (*RECORD_COLUMNS, "missing_metrics_json")
             if column != "snapshot_key"
         )
         assignments += ", updated_at=excluded.updated_at"
@@ -183,6 +205,7 @@ class PerformanceStore:
         self,
         *,
         channel_id: str = "",
+        experiment_id: str = "",
         measurement_window: str = "",
         measured_from: str = "",
         measured_to: str = "",
@@ -193,6 +216,9 @@ class PerformanceStore:
         if channel_id:
             clauses.append("channel_id = ?")
             params.append(str(channel_id).lstrip("@"))
+        if experiment_id:
+            clauses.append("experiment_id = ?")
+            params.append(str(experiment_id).strip())
         if measurement_window:
             clauses.append("measurement_window = ?")
             params.append(str(measurement_window))
@@ -212,7 +238,20 @@ class PerformanceStore:
         params.append(safe_limit)
         with self._lock:
             rows = self._connection.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_missing = item.pop("missing_metrics_json", "[]")
+            try:
+                missing_cols = json.loads(raw_missing or "[]")
+            except Exception:
+                missing_cols = []
+            if isinstance(missing_cols, list):
+                for col in missing_cols:
+                    if col in NULLABLE_METRIC_COLUMNS:
+                        item[col] = None
+            out.append(item)
+        return out
 
     def count(self) -> int:
         with self._lock:

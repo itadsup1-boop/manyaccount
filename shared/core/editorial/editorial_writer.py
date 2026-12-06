@@ -240,6 +240,7 @@ def build_editorial_polish_prompt(
         + "\nQUY TẮC BẮT BUỘC:\n"
         + task_rules
         + "- **100% tiếng Việt có dấu chuẩn**, không viết tắt (`không` thay vì `ko`, `thành phố Hồ Chí Minh` thay vì `TPHCM`), không emoji.\n"
+        + "- **CHỈ HỌC PATTERN, VIẾT LẠI HOÀN TOÀN TỪ BÀI NGUỒN (P3 #17):** áp dụng cấu trúc hook và nhịp kể từ bài học, tuyệt đối không sao chép lời thoại hay caption đối thủ, và viết lại hoàn toàn bằng văn nói tự nhiên thay vì copy nguyên đoạn văn bài báo.\n"
         + "- **TUYỆT ĐỐI KHÔNG BỊA SỐ LIỆU HAY TÌNH TIẾT:** mọi tên riêng, con số, mốc thời gian chỉ được lấy từ KHO DỮ KIỆN GỐC & BẢN NHÁP bên dưới.\n\n"
         + "KHO DỮ KIỆN GỐC (CHỈ ĐƯỢC BÁM VÀO ĐÂY):\n"
         + ("\n".join(fact_parts) if fact_parts else "- (Dùng dữ kiện trong bản nháp Bước 1)")
@@ -579,6 +580,7 @@ def polish_editorial_content(
     whisper_transcript: str = "",
     article_content: str = "",
     edit_mode: str = "",
+    competitor_texts: tuple[str, ...] | list[str] = (),
     gemini_fn: Callable[[str], tuple[dict[str, Any], str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Chạy Bước 2 (Editorial Writer Pass) với 4 chốt kiểm định an toàn.
@@ -686,6 +688,25 @@ def polish_editorial_content(
             return base, {"applied": False, "reason": "generic_cta_detected"}
         if len(re.findall(r"\bnăm\s+(?:19|20)\d{2}\b", script_low)) >= 4:
             return base, {"applied": False, "reason": "timeline_listing_detected"}
+
+    # Chốt 5 (P3 #17): Kiểm tra độ tương đồng & viết lại hoàn toàn trước khi xuất bản
+    if article_content or competitor_texts:
+        from shared.core.quality.originality_guard import check_prepublish_similarity
+
+        orig_report = check_prepublish_similarity(
+            candidate,
+            source_article_text=article_content,
+            competitor_texts=tuple(competitor_texts or ()),
+            channel_id=channel_id,
+        )
+        candidate["originality_report"] = orig_report.to_dict()
+        if not orig_report.passed:
+            return base, {
+                "applied": False,
+                "reason": f"originality_guard_blocked: {orig_report.errors[0]}",
+                "originality_report": orig_report.to_dict(),
+                "before_rubric_score": before_rubric["total_score"],
+            }
 
     # Chốt 4 (Tầng 1): Chấm điểm Rubric Biên tập 7 tiêu chí + validate_content Trước vs Sau
     after_rubric = evaluate_editorial_rubric(

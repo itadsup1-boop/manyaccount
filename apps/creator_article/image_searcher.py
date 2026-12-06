@@ -60,8 +60,22 @@ HISTORY_RECENT_LIMIT = 60
 
 
 def _metadata_ok(result: dict) -> bool:
+    from shared.core.video.visual_plan import check_watermark_signals, detect_ai_or_3d_signals
+
     img_url = result.get("image") or ""
     if _is_junk_image_url(img_url):
+        return False
+    cand_stub = {
+        "asset_url": img_url,
+        "page_url": result.get("url") or "",
+        "title": result.get("title") or "",
+        "source_name": result.get("source") or "",
+    }
+    is_ai_3d, _ = detect_ai_or_3d_signals(cand_stub)
+    if is_ai_3d:
+        return False
+    wm = check_watermark_signals(cand_stub)
+    if not wm.get("passed", True):
         return False
     width = result.get("width") or 0
     height = result.get("height") or 0
@@ -124,12 +138,22 @@ class ImageSearcher:
         self.last_download_metadata = []
         self._serpapi_exhausted = False
 
-    def _verify_image(self, file_path: str, recent_hashes: list) -> dict | None:
-        """Kiểm định chất lượng ảnh nghiêm ngặt: loại bỏ ảnh mờ, thumbnail bé tí, ảnh logo/đơn sắc và ảnh trùng."""
+    def _verify_image(
+        self,
+        file_path: str,
+        recent_hashes: list,
+        *,
+        candidate: dict | None = None,
+        brief: dict | None = None,
+    ) -> dict | None:
+        """Kiểm định chất lượng ảnh thật 6 lớp (P4 #20): độ phân giải, độ nét, logo/watermark, ảnh AI/3D, ngữ cảnh và chống trùng."""
         if Image is None:
             return {}
 
         try:
+            from shared.core.video.visual_plan import filter_real_photo_asset
+            from shared.modules.logo_scanner import scan_asset_watermark
+
             with Image.open(file_path) as probe:
                 probe.verify()
             with Image.open(file_path) as img:
@@ -146,6 +170,26 @@ class ImageSearcher:
                 image_hash = _average_hash(img)
                 if any(_hamming_distance(image_hash, prior) <= DUPLICATE_HAMMING_DISTANCE for prior in recent_hashes):
                     return None
+
+            # Chạy bộ lọc ảnh thật (độ nét Laplacian, EXIF/metadata AI-3D, watermark, ngữ cảnh)
+            cand_meta = dict(candidate or {})
+            cand_meta.setdefault("media_type", "photo")
+            cand_meta.setdefault("width", width)
+            cand_meta.setdefault("height", height)
+            cand_meta.setdefault("asset_url", cand_meta.get("asset_url") or file_path)
+            cand_meta.setdefault("rights_status", cand_meta.get("rights_status") or "editorial_photo")
+            filter_report = filter_real_photo_asset(
+                cand_meta,
+                brief=brief,
+                local_path=file_path,
+                watermark_scanner=scan_asset_watermark,
+                min_width=MIN_WIDTH,
+                min_height=MIN_HEIGHT,
+            )
+            if not filter_report.passed:
+                return None
+
+            with Image.open(file_path) as img:
                 ext = os.path.splitext(file_path)[1].lower()
                 if ext in {".jpg", ".jpeg", ".png", ".webp"}:
                     expected_fmt = "PNG" if ext == ".png" else "JPEG"
@@ -156,7 +200,12 @@ class ImageSearcher:
                         save_kwargs = {"quality": 92} if expected_fmt == "JPEG" else {}
                         rgb.save(tmp_path, format=expected_fmt, **save_kwargs)
                         os.replace(tmp_path, file_path)
-                return {"width": width, "height": height, "phash": f"{image_hash:016x}"}
+            return {
+                "width": width,
+                "height": height,
+                "phash": f"{image_hash:016x}",
+                "real_photo_filter": filter_report.to_dict(),
+            }
         except Exception:
             return None
 

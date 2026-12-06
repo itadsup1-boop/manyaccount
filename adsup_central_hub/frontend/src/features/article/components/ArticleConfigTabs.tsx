@@ -1,5 +1,5 @@
 import { Save, Trash2, Upload } from 'lucide-react';
-import VisualTextEditor from '../../../components/VisualTextEditor';
+import VisualTextEditor from '../../../components/editors/VisualTextEditor';
 import type { ArticleConfig, ArticleLibrary } from '../types';
 
 interface ArticleVisualTabProps {

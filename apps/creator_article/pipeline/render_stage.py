@@ -33,15 +33,17 @@ def render_production_job_video(
     prod_job_id: str,
     quality_score: int,
     source_metadata: dict,
+    decision_id: str = "",
 ) -> dict[str, Any]:
     """Render via the locked-script pipeline: media_planner -> final_video -> VideoQA."""
     print(
         f"   [KÊNH {id_tiktok}] 🎬 Sử dụng luồng dựng video mới "
         f"(media_planner -> video_renderer -> final_video) cho job {prod_job_id}..."
     )
-    from adsup_central_hub.backend.services.production_jobs import set_job_status
+    from adsup_central_hub.backend.services.production_jobs import JOBS_DIR, set_job_status
     from apps.creator_article.final_video import render_final_video
-    from apps.creator_article.media_planner import plan_media_for_job
+    from apps.creator_article.media_planner import plan_media_for_job, retry_missing_media_for_job
+    from shared.core.video.visual_plan import evaluate_job_media_readiness, validate_visual_plan_schema
 
     trace_pipeline_step(
         id_tiktok, article_url, "media_assets", "started", normalize_url_fn=normalize_article_url
@@ -55,11 +57,30 @@ def render_production_job_video(
             f"Lỗi lập kế hoạch tư liệu cho job {prod_job_id}: {plan_err}",
         ) from plan_err
 
-    plan_summary = (plan_res.get("plan") or {}).get("summary") or {}
-    plan_status = (plan_res.get("plan") or {}).get("status") or "ready"
-    set_job_status(prod_job_id, f"assets_{plan_status}")
+    # P4 #21: Nếu có beat yêu cầu ảnh thật nhưng chưa có media -> tự động tìm lại 1 lượt trước khi chuyển media_required
+    plan_obj = plan_res.get("plan") or {}
+    prod_job_dir = os.path.join(JOBS_DIR, str(prod_job_id))
+    readiness = evaluate_job_media_readiness(
+        plan_obj, manifest=plan_res.get("manifest") or [], job_dir=prod_job_dir
+    )
+    if not readiness["ready_to_render"]:
+        print(
+            f"   [KÊNH {id_tiktok}] 🔄 Thiếu media ở các beat {readiness['missing_media_beats']}; "
+            "đang thử tìm lại ảnh thật (retry_missing_media_for_job)..."
+        )
+        try:
+            plan_res = retry_missing_media_for_job(prod_job_id)
+            plan_obj = plan_res.get("plan") or {}
+            readiness = evaluate_job_media_readiness(
+                plan_obj, manifest=plan_res.get("manifest") or [], job_dir=prod_job_dir
+            )
+        except Exception as retry_err:
+            print(f"   [KÊNH {id_tiktok}] ⚠️ Lỗi tìm lại ảnh: {retry_err}")
+
+    plan_summary = plan_obj.get("summary") or {}
+    plan_status = plan_obj.get("status") or "ready"
     print(
-        f"   [KÊNH {id_tiktok}] 📦 Media Plan ({plan_status}): "
+        f"   [KÊNH {id_tiktok}] 📦 Media Plan ({plan_status}, job_status={readiness['job_status']}): "
         f"broll={plan_summary.get('broll', 0)}, "
         f"data_graphic={plan_summary.get('data_graphic', 0)}, "
         f"map_graphic={plan_summary.get('map_graphic', 0)}, "
@@ -67,12 +88,29 @@ def render_production_job_video(
         f"fact_card={plan_summary.get('fact_card', 0)}, "
         f"fallback={plan_summary.get('no_asset_found', 0)}"
     )
-    if plan_status == "graphics_only":
+    if not readiness["ready_to_render"]:
+        set_job_status(prod_job_id, "media_required")
         raise PipelineStageError(
             "rendered",
-            "MEDIA_ASSETS_MISSING",
-            "Media plan hiện không có B-roll/ảnh thật (graphics_only); đã chặn xuất video toàn chữ.",
+            "MEDIA_REQUIRED",
+            (
+                f"Job {prod_job_id} chuyển sang trạng thái media_required: các beat "
+                f"{readiness['missing_media_beats']} yêu cầu ảnh thật nhưng chưa có media đạt chuẩn — "
+                "đã chặn render video toàn chữ."
+            ),
         )
+    # P4 #22: Validate đầy đủ schema visual_plan trước khi gọi render
+    schema_check = validate_visual_plan_schema(
+        plan_obj, require_media_ready=True, job_dir=prod_job_dir
+    )
+    if not schema_check["passed"]:
+        err_summary = "; ".join(e.get("message", "") for e in schema_check["errors"][:4])
+        raise PipelineStageError(
+            "rendered",
+            "VISUAL_PLAN_INVALID",
+            f"Visual plan không đạt schema validation trước render: {err_summary}",
+        )
+    set_job_status(prod_job_id, "assets_ready")
     trace_pipeline_step(
         id_tiktok, article_url, "media_assets", "completed",
         normalize_url_fn=normalize_article_url, metadata=plan_summary,
@@ -92,6 +130,11 @@ def render_production_job_video(
         final_res = render_final_video(prod_job_id)
     except Exception as render_err:
         err_text = str(render_err)
+        if err_text.startswith("MEDIA_REQUIRED"):
+            set_job_status(prod_job_id, "media_required")
+            raise PipelineStageError("rendered", "MEDIA_REQUIRED", err_text) from render_err
+        if err_text.startswith("VISUAL_PLAN_INVALID"):
+            raise PipelineStageError("rendered", "VISUAL_PLAN_INVALID", err_text) from render_err
         if err_text.startswith("TTS_FAILED"):
             raise PipelineStageError("voiced", "TTS_FAILED", err_text) from render_err
         if err_text.startswith("QA_FAILED"):
@@ -145,6 +188,36 @@ def render_production_job_video(
         "article", id_tiktok, quality_score, "qa_passed",
         stage="qa_passed", item_id=article_url, qa=qa_result.to_dict(), **source_metadata,
     )
+    try:
+        from shared.core.runtime.decision_log import (
+            VideoDecisionLogStore,
+            extract_visual_assets_from_job,
+        )
+
+        visual_assets = extract_visual_assets_from_job(prod_job_id)
+        visual_assets.update(
+            {
+                "output_video_path": output_video_path,
+                "qa_passed": bool(qa_result.passed),
+                "duration_sec": float(getattr(qa_result, "duration", 0.0) or 0.0),
+            }
+        )
+        VideoDecisionLogStore().record_decision(
+            channel_id=id_tiktok,
+            decision_id=decision_id,
+            production_job_id=prod_job_id,
+            visual_assets_used=visual_assets,
+            timeline_event={
+                "stage": "rendered_and_qa_passed",
+                "status": "completed",
+                "summary": (
+                    f"Render hoàn tất ({visual_assets.get('assets_count', 0)} asset), "
+                    f"VideoQA đạt ({getattr(qa_result, 'duration', 0.0):.1f}s)."
+                ),
+            },
+        )
+    except Exception:
+        pass
     return {
         "status": "ok",
         "output_video_path": output_video_path,

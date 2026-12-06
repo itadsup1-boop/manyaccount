@@ -29,6 +29,28 @@ def _text(value: Any) -> str:
     return "" if text.lower() in {"nan", "none", "null"} else text
 
 
+def _is_present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return math.isfinite(float(value))
+    return _text(value) != ""
+
+
+def _optional_float(value: Any, *, rate: bool = False) -> float | None:
+    if not _is_present(value):
+        return None
+    return parse_number(value, rate=rate)
+
+
+def _optional_int(value: Any) -> int | None:
+    if not _is_present(value):
+        return None
+    return int(parse_number(value))
+
+
 def parse_number(value: Any, *, rate: bool = False) -> float:
     if value is None or value == "":
         return 0.0
@@ -190,28 +212,57 @@ def normalize_performance_record(
     source_domain = _text(_pick(raw, fallback, "source_domain", "domain"))
     if not source_domain and source_url:
         source_domain = urlsplit(source_url).netloc.lower().removeprefix("www.")
-    views = int(parse_number(_pick(
-        raw, fallback, "views", "video_views", "view_count", "luot_xem",
-    )))
-    retention_2s = parse_number(_pick(
-        raw, fallback, "retention_2s", "retention_2_sec", "2s_retention",
-        "giu chan 2 giay",
-    ), rate=True)
-    retention_6s = parse_number(_pick(
-        raw, fallback, "retention_6s", "retention_6_sec", "6s_retention",
-        "giu chan 6 giay",
-    ), rate=True)
-    if views > 0:
-        if retention_2s <= 0:
-            retention_2s = parse_number(_pick(
-                raw, fallback, "2-second video views", "2 second video views",
-                "2s views", "luot xem 2 giay",
-            )) / views
-        if retention_6s <= 0:
-            retention_6s = parse_number(_pick(
-                raw, fallback, "6-second video views", "6 second video views",
-                "6s views", "luot xem 6 giay",
-            )) / views
+    raw_views = _pick(raw, fallback, "views", "video_views", "view_count", "luot_xem")
+    views_opt = _optional_int(raw_views)
+    views_for_rate = views_opt or 0
+    retention_2s = _optional_float(
+        _pick(
+            raw, fallback, "retention_2s", "retention_2_sec", "2s_retention",
+            "giu chan 2 giay",
+        ),
+        rate=True,
+    )
+    retention_6s = _optional_float(
+        _pick(
+            raw, fallback, "retention_6s", "retention_6_sec", "6s_retention",
+            "giu chan 6 giay",
+        ),
+        rate=True,
+    )
+    if views_for_rate > 0:
+        if retention_2s is None or retention_2s <= 0:
+            raw_r2_views = _optional_float(
+                _pick(
+                    raw, fallback, "2-second video views", "2 second video views",
+                    "2s views", "luot xem 2 giay",
+                )
+            )
+            if raw_r2_views is not None:
+                retention_2s = raw_r2_views / views_for_rate
+        if retention_6s is None or retention_6s <= 0:
+            raw_r6_views = _optional_float(
+                _pick(
+                    raw, fallback, "6-second video views", "6 second video views",
+                    "6s views", "luot xem 6 giay",
+                )
+            )
+            if raw_r6_views is not None:
+                retention_6s = raw_r6_views / views_for_rate
+
+    avg_watch_time = _optional_float(
+        _pick(
+            raw, fallback, "average_watch_time", "avg_watch_time", "watch_time",
+            "average watch duration", "avg watch duration",
+            "thoi_gian_xem_trung_binh", "thoi_gian_xem_trung_binh_giay",
+        )
+    )
+    watched_full = _optional_float(
+        _pick(
+            raw, fallback, "watched_full_rate", "completion_rate",
+            "watched_full_video", "watched full video rate", "ty_le_xem_het",
+        ),
+        rate=True,
+    )
 
     record = {
         "video_id": video_id,
@@ -250,23 +301,16 @@ def normalize_performance_record(
         "experiment_value": _text(_pick(
             raw, fallback, "experiment_value", "test_value", "gia_tri_thu_nghiem",
         )),
-        "views": views,
-        "average_watch_time": parse_number(_pick(
-            raw, fallback, "average_watch_time", "avg_watch_time", "watch_time",
-            "average watch duration", "avg watch duration",
-            "thoi_gian_xem_trung_binh", "thoi_gian_xem_trung_binh_giay",
-        )),
-        "watched_full_rate": min(1.0, parse_number(_pick(
-            raw, fallback, "watched_full_rate", "completion_rate",
-            "watched_full_video", "watched full video rate", "ty_le_xem_het",
-        ), rate=True)),
-        "retention_2s": min(1.0, max(0.0, retention_2s)),
-        "retention_6s": min(1.0, max(0.0, retention_6s)),
-        "likes": int(parse_number(_pick(raw, fallback, "likes", "like_count", "luot_thich"))),
-        "comments": int(parse_number(_pick(raw, fallback, "comments", "comment_count", "binh_luan"))),
-        "shares": int(parse_number(_pick(raw, fallback, "shares", "share_count", "luot_chia_se"))),
-        "saves": int(parse_number(_pick(raw, fallback, "saves", "save_count", "favorites", "luot_luu"))),
-        "follows": int(parse_number(_pick(raw, fallback, "follows", "new_followers", "followers_gained", "luot_theo_doi"))),
+        "views": views_opt,
+        "average_watch_time": avg_watch_time,
+        "watched_full_rate": min(1.0, watched_full) if watched_full is not None else None,
+        "retention_2s": min(1.0, max(0.0, retention_2s)) if retention_2s is not None else None,
+        "retention_6s": min(1.0, max(0.0, retention_6s)) if retention_6s is not None else None,
+        "likes": _optional_int(_pick(raw, fallback, "likes", "like_count", "luot_thich")),
+        "comments": _optional_int(_pick(raw, fallback, "comments", "comment_count", "binh_luan")),
+        "shares": _optional_int(_pick(raw, fallback, "shares", "share_count", "luot_chia_se")),
+        "saves": _optional_int(_pick(raw, fallback, "saves", "save_count", "favorites", "luot_luu")),
+        "follows": _optional_int(_pick(raw, fallback, "follows", "new_followers", "followers_gained", "luot_theo_doi")),
         "published_at": published_at,
         "measured_at": measured_at,
         "import_source": _text(_pick(raw, fallback, "import_source", "source_file")),
@@ -298,121 +342,186 @@ def _median(values: Iterable[float]) -> float:
     return statistics.median(clean) if clean else 0.0
 
 
+def _nullable_median(values: Iterable[float | None]) -> float | None:
+    clean = [float(value) for value in values if value is not None and math.isfinite(float(value))]
+    return statistics.median(clean) if clean else None
+
+
+def _round_optional(value: float | None, digits: int = 3) -> float | None:
+    return round(float(value), digits) if value is not None else None
+
+
 def _watch_percentage(item: Mapping[str, Any]) -> float | None:
+    if not _is_present(item.get("average_watch_time")):
+        return None
     duration = float(item.get("duration", 0) or 0)
     if duration <= 0:
         return None
-    return float(item.get("average_watch_time", 0) or 0) / duration * 100.0
+    avg_watch = float(item["average_watch_time"])
+    if avg_watch <= 0:
+        return None
+    return avg_watch / duration * 100.0
 
 
-def _retention_drop_2s_to_6s(item: Mapping[str, Any]) -> float:
-    retention_2s = float(item.get("retention_2s", 0) or 0)
-    retention_6s = float(item.get("retention_6s", 0) or 0)
+def _retention_drop_2s_to_6s(item: Mapping[str, Any]) -> float | None:
+    if not _is_present(item.get("retention_2s")) or not _is_present(item.get("retention_6s")):
+        return None
+    retention_2s = float(item["retention_2s"])
+    retention_6s = float(item["retention_6s"])
+    if retention_2s <= 0 or retention_6s <= 0:
+        return None
     return (retention_2s - retention_6s) * 100.0
 
 
 def aggregate_performance(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Aggregate video metrics without auto-filling missing metrics with 0 (P2 #14)."""
     rows = [dict(item) for item in records]
-    total_views = sum(int(item.get("views", 0) or 0) for item in rows)
+    views_rows = [item for item in rows if _is_present(item.get("views"))]
+    total_views = sum(int(item["views"]) for item in views_rows)
 
-    def per_1000(field: str) -> float:
-        total = sum(int(item.get(field, 0) or 0) for item in rows)
-        return (total / total_views * 1000.0) if total_views else 0.0
+    def per_1000(field: str) -> float | None:
+        present_rows = [
+            item for item in rows
+            if _is_present(item.get(field)) and int(item.get("views") or 0) > 0
+        ]
+        if not present_rows:
+            return None
+        field_views = sum(int(item.get("views") or 0) for item in present_rows)
+        if field_views <= 0:
+            return None
+        total = sum(int(item[field]) for item in present_rows)
+        return total / field_views * 1000.0
 
-    watch_percentages = [
-        percentage for item in rows
-        if float(item.get("average_watch_time", 0) or 0) > 0
-        and (percentage := _watch_percentage(item)) is not None
-    ]
     watch_time_rows = [
         item for item in rows
-        if float(item.get("average_watch_time", 0) or 0) > 0
+        if _is_present(item.get("average_watch_time"))
+        and float(item["average_watch_time"]) > 0
+    ]
+    watch_percentages = [
+        percentage for item in watch_time_rows
+        if (percentage := _watch_percentage(item)) is not None
     ]
     completion_rows = [
         item for item in rows
-        if float(item.get("watched_full_rate", 0) or 0) > 0
+        if _is_present(item.get("watched_full_rate"))
+        and float(item["watched_full_rate"]) > 0
     ]
     watch_time_views = sum(
-        int(item.get("views", 0) or 0)
-        for item in rows
-        if float(item.get("average_watch_time", 0) or 0) > 0
+        int(item.get("views") or 0)
+        for item in watch_time_rows
+        if int(item.get("views") or 0) > 0
     )
     weighted_watch_time = (
         sum(
-            float(item.get("average_watch_time", 0) or 0)
-            * int(item.get("views", 0) or 0)
-            for item in rows
-        ) / total_views
-        if total_views else 0.0
+            float(item["average_watch_time"]) * int(item.get("views") or 0)
+            for item in watch_time_rows
+            if int(item.get("views") or 0) > 0
+        ) / watch_time_views
+        if watch_time_views > 0 else None
     )
-    duration_views = sum(
-        int(item.get("views", 0) or 0)
-        for item in rows
-        if float(item.get("duration", 0) or 0) > 0
-    )
+    duration_watch_rows = [
+        item for item in watch_time_rows
+        if _watch_percentage(item) is not None and int(item.get("views") or 0) > 0
+    ]
+    duration_views = sum(int(item.get("views") or 0) for item in duration_watch_rows)
     weighted_watch_percentage = (
         sum(
-            (_watch_percentage(item) or 0.0) * int(item.get("views", 0) or 0)
-            for item in rows
-            if _watch_percentage(item) is not None
+            (_watch_percentage(item) or 0.0) * int(item.get("views") or 0)
+            for item in duration_watch_rows
         ) / duration_views
-        if duration_views else 0.0
+        if duration_views > 0 else None
     )
-    retention_rows = [
+    retention_2s_rows = [
         item for item in rows
-        if float(item.get("retention_2s", 0) or 0) > 0
-        or float(item.get("retention_6s", 0) or 0) > 0
+        if _is_present(item.get("retention_2s")) and float(item["retention_2s"]) > 0
+    ]
+    retention_6s_rows = [
+        item for item in rows
+        if _is_present(item.get("retention_6s")) and float(item["retention_6s"]) > 0
+    ]
+    retention_drop_values = [
+        drop for item in rows
+        if (drop := _retention_drop_2s_to_6s(item)) is not None
     ]
     measured_values = [str(item.get("measured_at", "")) for item in rows if item.get("measured_at")]
-    result = {
+
+    engagement_rows = [
+        item for item in rows
+        if int(item.get("views") or 0) > 0
+        and any(_is_present(item.get(field)) for field in ("likes", "comments", "shares", "saves"))
+    ]
+    engagement_views = sum(int(item.get("views") or 0) for item in engagement_rows)
+    engagement_total = sum(
+        int(item[field])
+        for item in engagement_rows
+        for field in ("likes", "comments", "shares", "saves")
+        if _is_present(item.get(field))
+    )
+    engagements_per_1000 = (
+        engagement_total / engagement_views * 1000.0
+        if engagement_views > 0 else None
+    )
+
+    result: dict[str, Any] = {
         "sample_size": len(rows),
         "total_views": total_views,
-        "median_views": round(_median(item.get("views", 0) for item in rows), 3),
-        "median_average_watch_time": round(_median(
-            item.get("average_watch_time", 0) for item in watch_time_rows
-        ), 3),
-        "median_watch_percentage": round(_median(watch_percentages), 3),
-        "weighted_average_watch_time": round(weighted_watch_time, 3),
-        "weighted_watch_percentage": round(weighted_watch_percentage, 3),
-        "median_watched_full_rate": round(_median(
-            float(item.get("watched_full_rate", 0) or 0) * 100.0 for item in completion_rows
-        ), 3),
-        "median_retention_2s": round(_median(
-            float(item.get("retention_2s", 0) or 0) * 100.0 for item in retention_rows
-        ), 3),
-        "median_retention_6s": round(_median(
-            float(item.get("retention_6s", 0) or 0) * 100.0 for item in retention_rows
-        ), 3),
-        "median_retention_drop_2s_to_6s": round(_median(
-            _retention_drop_2s_to_6s(item) for item in retention_rows
-        ), 3),
-        "likes_per_1000": round(per_1000("likes"), 3),
-        "comments_per_1000": round(per_1000("comments"), 3),
-        "shares_per_1000": round(per_1000("shares"), 3),
-        "saves_per_1000": round(per_1000("saves"), 3),
-        "follows_per_1000": round(per_1000("follows"), 3),
+        "median_views": _round_optional(
+            _nullable_median(int(item["views"]) for item in views_rows)
+        ),
+        "median_average_watch_time": _round_optional(
+            _nullable_median(float(item["average_watch_time"]) for item in watch_time_rows)
+        ),
+        "median_watch_percentage": _round_optional(_nullable_median(watch_percentages)),
+        "weighted_average_watch_time": _round_optional(weighted_watch_time),
+        "weighted_watch_percentage": _round_optional(weighted_watch_percentage),
+        "median_watched_full_rate": _round_optional(
+            _nullable_median(float(item["watched_full_rate"]) * 100.0 for item in completion_rows)
+        ),
+        "median_retention_2s": _round_optional(
+            _nullable_median(float(item["retention_2s"]) * 100.0 for item in retention_2s_rows)
+        ),
+        "median_retention_6s": _round_optional(
+            _nullable_median(float(item["retention_6s"]) * 100.0 for item in retention_6s_rows)
+        ),
+        "median_retention_drop_2s_to_6s": _round_optional(_nullable_median(retention_drop_values)),
+        "likes_per_1000": _round_optional(per_1000("likes")),
+        "comments_per_1000": _round_optional(per_1000("comments")),
+        "shares_per_1000": _round_optional(per_1000("shares")),
+        "saves_per_1000": _round_optional(per_1000("saves")),
+        "follows_per_1000": _round_optional(per_1000("follows")),
+        "engagements_per_1000": _round_optional(engagements_per_1000),
         "measured_from": min(measured_values) if measured_values else "",
         "measured_to": max(measured_values) if measured_values else "",
         "data_quality": {
             "with_duration": sum(float(item.get("duration", 0) or 0) > 0 for item in rows),
-            "with_watch_time": sum(float(item.get("average_watch_time", 0) or 0) > 0 for item in rows),
+            "with_watch_time": len(watch_time_rows),
             "watch_time_view_coverage": round(
                 watch_time_views / total_views * 100.0 if total_views else 0.0,
                 3,
             ),
-            "with_completion": sum(float(item.get("watched_full_rate", 0) or 0) > 0 for item in rows),
-            "with_retention_2s": sum(float(item.get("retention_2s", 0) or 0) > 0 for item in rows),
-            "with_retention_6s": sum(float(item.get("retention_6s", 0) or 0) > 0 for item in rows),
+            "with_completion": len(completion_rows),
+            "with_retention_2s": len(retention_2s_rows),
+            "with_retention_6s": len(retention_6s_rows),
+            "with_shares": sum(_is_present(item.get("shares")) for item in rows),
+            "with_saves": sum(_is_present(item.get("saves")) for item in rows),
+            "with_follows": sum(_is_present(item.get("follows")) for item in rows),
         },
     }
-    engagement_total = sum(
-        int(item.get(field, 0) or 0)
-        for item in rows
-        for field in ("likes", "comments", "shares", "saves")
+    tracked_metrics = (
+        "median_watch_percentage",
+        "median_watched_full_rate",
+        "median_retention_2s",
+        "median_retention_6s",
+        "median_retention_drop_2s_to_6s",
+        "shares_per_1000",
+        "saves_per_1000",
+        "follows_per_1000",
+        "engagements_per_1000",
+        "median_views",
     )
-    result["engagements_per_1000"] = round(
-        engagement_total / total_views * 1000.0 if total_views else 0.0, 3
-    )
+    result["data_quality"]["missing_metrics"] = [
+        key for key in tracked_metrics if result.get(key) is None
+    ]
     return result
 
 
@@ -463,8 +572,10 @@ def find_snapshot_anomalies(
         ordered = sorted(snapshots, key=lambda item: str(item.get("measured_at", "")))
         for previous, current in zip(ordered, ordered[1:]):
             for field in cumulative_fields:
-                old_value = int(previous.get(field, 0) or 0)
-                new_value = int(current.get(field, 0) or 0)
+                if not _is_present(previous.get(field)) or not _is_present(current.get(field)):
+                    continue
+                old_value = int(previous[field])
+                new_value = int(current[field])
                 if new_value < old_value:
                     anomalies.append({
                         "channel_id": channel_id,
@@ -476,8 +587,10 @@ def find_snapshot_anomalies(
                         "current_measured_at": current.get("measured_at", ""),
                     })
         for snapshot in ordered:
-            retention_2s = float(snapshot.get("retention_2s", 0) or 0)
-            retention_6s = float(snapshot.get("retention_6s", 0) or 0)
+            if not _is_present(snapshot.get("retention_2s")) or not _is_present(snapshot.get("retention_6s")):
+                continue
+            retention_2s = float(snapshot["retention_2s"])
+            retention_6s = float(snapshot["retention_6s"])
             if retention_6s > retention_2s + 1e-6:
                 anomalies.append({
                     "channel_id": channel_id,

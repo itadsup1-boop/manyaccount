@@ -1,5 +1,5 @@
 import { Save } from 'lucide-react';
-import TitlePositionEditor from '../../../components/TitlePositionEditor';
+import TitlePositionEditor from '../../../components/editors/TitlePositionEditor';
 
 interface FacebookContentTabProps {
   selectedChannel: string;

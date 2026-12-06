@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
-import { detectFacebookUrlType } from '../../../components/facebook/FacebookGroupSourcesPanel';
+import { detectFacebookUrlType } from '../facebookUrlUtils';
 import {
   getFacebookChannelId,
   type FacebookNewSourceForm,

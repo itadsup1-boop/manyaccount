@@ -1,17 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
-import { facebookApi } from '../../api/facebookApi';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { channelsApi } from '../../api/channelsApi';
+import { facebookApi } from '../../api/facebookApi';
 import {
-  DEFAULT_FACEBOOK_CONTENT_PROFILE,
   FACEBOOK_DEFAULT_CHANNEL_ID,
   FACEBOOK_PRESET_CHANNELS,
   getFacebookChannelId,
-  normalizeFacebookContentProfile,
   type FacebookNewSourceForm,
   type FacebookPageRow,
   type FacebookTab,
   type PipelineStatus,
 } from './types';
+import { useFacebookChannelConfig } from './useFacebookChannelConfig';
+import { useFacebookViaAuth } from './useFacebookViaAuth';
 
 export function useFacebookController() {
   const [activeTab, setActiveTab] = useState<FacebookTab>('pipeline');
@@ -30,24 +30,7 @@ export function useFacebookController() {
   const [sources, setSources] = useState<any[]>([]);
   const [groupSources, setGroupSources] = useState<any[]>([]);
   const [promptContent, setPromptContent] = useState('');
-  const [voiceConfig, setVoiceConfig] = useState<Record<string, string>>({
-    'Tích cực': '',
-    'Trung tính': '',
-    'Cảnh báo': '',
-    'Đồng cảm': '',
-  });
-  const [facebookAuth, setFacebookAuth] = useState<any>({
-    logged_in: false,
-    login_running: false,
-    channel_vias: {},
-  });
-  const [selectedViaChannel, setSelectedViaChannel] = useState<string>('');
-  const selectedViaChannelRef = useRef<string>('');
-  const [showViaCookieBox, setShowViaCookieBox] = useState<boolean>(false);
-  const [viaCookieText, setViaCookieText] = useState<string>('');
   const [editingSourceId, setEditingSourceId] = useState<number | null>(null);
-  const [aiProvider, setAiProvider] = useState<string>('chatgpt');
-
   const [newSource, setNewSource] = useState<FacebookNewSourceForm>({
     id_tiktok: FACEBOOK_DEFAULT_CHANNEL_ID,
     source_name: '',
@@ -61,15 +44,14 @@ export function useFacebookController() {
   ]);
   const [runPageChannels, setRunPageChannels] = useState<string[]>([...FACEBOOK_PRESET_CHANNELS]);
   const [runGroupChannels, setRunGroupChannels] = useState<string[]>([...FACEBOOK_PRESET_CHANNELS]);
-  const [pageRows, setPageRows] = useState<FacebookPageRow[]>([
-    { source_name: '', source_url: '' },
-  ]);
+  const [pageRows, setPageRows] = useState<FacebookPageRow[]>([{ source_name: '', source_url: '' }]);
   const [pageFilterChannel, setPageFilterChannel] = useState<string>('ALL');
   const [articleChannels, setArticleChannels] = useState<string[]>([]);
-  const [selectedChannel, setSelectedChannel] = useState(FACEBOOK_DEFAULT_CHANNEL_ID);
-  const [channelConfig, setChannelConfig] = useState<any>({
-    content_profile: DEFAULT_FACEBOOK_CONTENT_PROFILE,
-  });
+
+  const viaAuth = useFacebookViaAuth();
+  const chanCfg = useFacebookChannelConfig();
+  const { fetchFacebookAuth } = viaAuth;
+  const { fetchVoiceConfig, handleChannelSelect, selectedChannel } = chanCfg;
 
   const uniqueChannels = Array.from(
     new Set([
@@ -79,44 +61,8 @@ export function useFacebookController() {
       ...groupSources.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
     ]),
   ) as string[];
-  const channelProfile = normalizeFacebookContentProfile(channelConfig.content_profile);
 
-  useEffect(() => {
-    facebookApi
-      .getAiProvider()
-      .then((data) => {
-        if (data.provider) setAiProvider(data.provider);
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleSetAiProvider = (provider: string) => {
-    setAiProvider(provider);
-    facebookApi.setAiProvider(provider).catch(() => {});
-  };
-
-  const handleOpenGeminiChrome = () => {
-    facebookApi.openGeminiChrome().catch(() => {});
-  };
-
-  const handleChannelSelect = (channel: string) => {
-    setSelectedChannel(channel);
-    if (!channel) {
-      setChannelConfig({ content_profile: DEFAULT_FACEBOOK_CONTENT_PROFILE });
-      return;
-    }
-    facebookApi
-      .getChannelConfig(channel)
-      .then((data) =>
-        setChannelConfig({
-          ...data,
-          content_profile: normalizeFacebookContentProfile(data.content_profile),
-        }),
-      )
-      .catch(console.error);
-  };
-
-  const fetchSources = () => {
+  const fetchSources = useCallback(() => {
     facebookApi
       .getSources()
       .then((data) => {
@@ -128,77 +74,22 @@ export function useFacebookController() {
               ...data.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
             ]),
           ) as string[];
-          if (!selectedChannel && channels.length === 1) handleChannelSelect(channels[0]);
+          if (!selectedChannel && channels.length === 1) {
+            handleChannelSelect(channels[0]);
+          }
         }
       })
       .catch(console.error);
-  };
+  }, [handleChannelSelect, selectedChannel]);
 
-  const fetchGroupSources = () => {
+  const fetchGroupSources = useCallback(() => {
     facebookApi
       .getGroupSources()
       .then((data) => {
         if (!data.error) setGroupSources(data);
       })
       .catch(console.error);
-  };
-
-  const fetchVoiceConfig = () => {
-    facebookApi
-      .getVoiceConfig()
-      .then((data) => setVoiceConfig(data))
-      .catch(console.error);
-  };
-
-  const fetchFacebookAuth = (channelOverride?: string) => {
-    const ch = channelOverride !== undefined ? channelOverride : selectedViaChannelRef.current;
-    facebookApi
-      .getAuthStatus(ch || undefined)
-      .then((data) => setFacebookAuth(data))
-      .catch(console.error);
-  };
-
-  const handleSelectViaChannel = (channelId: string) => {
-    setSelectedViaChannel(channelId);
-    selectedViaChannelRef.current = channelId;
-    fetchFacebookAuth(channelId);
-  };
-
-  const handleFacebookLogin = () => {
-    const ch = selectedViaChannelRef.current;
-    const label = ch ? `kênh [${ch}]` : 'Via Chung (Mặc định)';
-    facebookApi
-      .openAuthLogin(ch || undefined)
-      .then(({ ok, data }) => {
-        if (!ok) throw new Error(data.detail || 'Không mở được cửa sổ đăng nhập');
-        setFacebookAuth((current: any) => ({ ...current, login_running: true }));
-        alert(
-          `Đã mở cửa sổ Facebook Via cho ${label}. Bạn có thể đăng nhập trực tiếp hoặc bấm nút "🍪 Dán Cookie Via Facebook" ở góc phải dưới trình duyệt, phiên sẽ tự động lưu.`,
-        );
-      })
-      .catch((error) => alert(`Không mở được Facebook: ${error}`));
-  };
-
-  const handleImportFacebookCookies = () => {
-    if (!viaCookieText.trim()) {
-      alert(
-        'Vui lòng dán Cookie Via Facebook (c_user=...; xs=... hoặc UID|PASS|2FA|COOKIE hoặc JSON)!',
-      );
-      return;
-    }
-    const ch = selectedViaChannelRef.current;
-    const label = ch ? `kênh [${ch}]` : 'Via Chung (Mặc định)';
-    facebookApi
-      .importAuthCookies(ch, viaCookieText)
-      .then(({ ok, data }) => {
-        if (!ok) throw new Error(data.detail || data.message || 'Không thể nạp Cookie Via');
-        setViaCookieText('');
-        setShowViaCookieBox(false);
-        fetchFacebookAuth(ch);
-        alert(`✅ Đã nạp thành công Cookie Via cho ${label} (UID: ${data.c_user || 'OK'})!`);
-      })
-      .catch((error: any) => alert(`❌ Lỗi nạp Cookie Via: ${error.message || error}`));
-  };
+  }, []);
 
   useEffect(() => {
     fetchSources();
@@ -249,22 +140,14 @@ export function useFacebookController() {
       fetchFacebookAuth();
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchFacebookAuth, fetchGroupSources, fetchSources, fetchVoiceConfig]);
 
   useEffect(() => {
-    handleChannelSelect(FACEBOOK_DEFAULT_CHANNEL_ID);
-  }, []);
-
-  useEffect(() => {
-    if (pageLogRef.current) {
-      pageLogRef.current.scrollTop = pageLogRef.current.scrollHeight;
-    }
+    if (pageLogRef.current) pageLogRef.current.scrollTop = pageLogRef.current.scrollHeight;
   }, [pageStatus.logs]);
 
   useEffect(() => {
-    if (groupLogRef.current) {
-      groupLogRef.current.scrollTop = groupLogRef.current.scrollHeight;
-    }
+    if (groupLogRef.current) groupLogRef.current.scrollTop = groupLogRef.current.scrollHeight;
   }, [groupStatus.logs]);
 
   const handleSavePrompt = () => {
@@ -284,20 +167,12 @@ export function useFacebookController() {
   };
 
   const updatePageRow = (index: number, field: 'source_name' | 'source_url', value: string) => {
-    setPageRows((prev) =>
-      prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row)),
-    );
+    setPageRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row)));
   };
 
-  const addPageRow = () => {
-    setPageRows((prev) => [...prev, { source_name: '', source_url: '' }]);
-  };
-
-  const removePageRow = (index: number) => {
-    setPageRows((prev) =>
-      prev.length <= 1 ? [{ source_name: '', source_url: '' }] : prev.filter((_, idx) => idx !== index),
-    );
-  };
+  const addPageRow = () => setPageRows((prev) => [...prev, { source_name: '', source_url: '' }]);
+  const removePageRow = (index: number) =>
+    setPageRows((prev) => (prev.length <= 1 ? [{ source_name: '', source_url: '' }] : prev.filter((_, idx) => idx !== index)));
 
   const cancelEditSource = () => {
     setEditingSourceId(null);
@@ -389,13 +264,9 @@ export function useFacebookController() {
           fetchSources();
           fetchGroupSources();
           if (data.group_count > 0 && data.page_count > 0) {
-            alert(
-              `✅ Đã tự động nhận diện và lưu: ${data.page_count} nguồn Page + ${data.group_count} nguồn Group!`,
-            );
+            alert(`✅ Đã tự động nhận diện và lưu: ${data.page_count} nguồn Page + ${data.group_count} nguồn Group!`);
           } else if (data.group_count > 0 && !data.page_count) {
-            alert(
-              `✅ Tự động nhận diện link Nhóm (Group): Đã chuyển và lưu ${data.group_count} nguồn vào mục Nguồn Group!`,
-            );
+            alert(`✅ Tự động nhận diện link Nhóm (Group): Đã chuyển và lưu ${data.group_count} nguồn vào mục Nguồn Group!`);
           }
         } else {
           alert('Lỗi: ' + data.error);
@@ -406,92 +277,6 @@ export function useFacebookController() {
 
   const handleDeleteSource = (id: number) => {
     facebookApi.deleteSource(id).then(() => fetchSources()).catch(console.error);
-  };
-
-  const handleProfileUpdate = (key: string, value: string) => {
-    setChannelConfig((prev: any) => ({
-      ...prev,
-      content_profile: {
-        ...normalizeFacebookContentProfile(prev.content_profile),
-        [key]: value,
-      },
-    }));
-  };
-
-  const handleConfigField = (key: string, value: string | number) => {
-    setChannelConfig((prev: any) => ({ ...prev, [key]: value }));
-  };
-
-  const handleFacebookTitleEditorChange = (
-    updates: Record<string, number | string>,
-    mode: 'intro' | 'content',
-  ) => {
-    setChannelConfig((prev: any) => {
-      const next = { ...prev, text_position_mode: 'manual' };
-
-      if (updates.box_y_start !== undefined) {
-        const y = Math.max(0, Math.min(0.92, Number(updates.box_y_start)));
-        if (mode === 'intro') next.text_y1 = y;
-        else next.text_y_content = y;
-      }
-      if (updates.box_y_end !== undefined && mode === 'intro') {
-        next.text_y2 = Math.max(0.06, Math.min(0.98, Number(updates.box_y_end)));
-      }
-      if (updates.box_width_percentage !== undefined) {
-        next.text_w = Math.max(0.25, Math.min(0.98, Number(updates.box_width_percentage)));
-      }
-      if (updates.box_x_offset !== undefined) {
-        // Unified with Bài Báo & TikTok: text_x is horizontal offset from center (0 = centered)
-        next.text_x = Math.round(Number(updates.box_x_offset));
-      }
-      if (updates.font_size !== undefined) {
-        next.text_size = Number(updates.font_size);
-      }
-      if (updates.text_color !== undefined) {
-        next.text_color = String(updates.text_color);
-      }
-      if (updates.stroke_width !== undefined) {
-        next.text_stroke = Number(updates.stroke_width);
-      }
-      if (updates.stroke_color !== undefined) {
-        next.text_stroke_color = String(updates.stroke_color);
-      }
-      if (updates.text_align !== undefined) {
-        next.text_align = String(updates.text_align);
-      }
-      if (updates.font_filename !== undefined) {
-        next.text_font = String(updates.font_filename);
-      }
-      return next;
-    });
-  };
-
-  const handleVoiceConfigChange = (field: string, value: string) => {
-    setVoiceConfig((prev) => ({ ...prev, [field]: value }));
-  };
-
-  const handleSaveVoiceConfig = () => {
-    facebookApi
-      .saveVoiceConfig(voiceConfig)
-      .then(() => alert('Đã lưu cấu hình voice thành công!'))
-      .catch((err) => alert('❌ Lỗi lưu voice: ' + String(err)));
-  };
-
-  const handleSaveChannelProfile = async () => {
-    if (!selectedChannel) return;
-    try {
-      const { ok, status, data } = await facebookApi.saveChannelConfig(
-        selectedChannel,
-        channelConfig,
-      );
-      if (ok && data.status === 'success') {
-        alert('✅ Đã lưu cấu hình kênh Facebook thành công!');
-      } else {
-        alert('❌ Lỗi lưu cấu hình: ' + (data.error || `HTTP ${status}`));
-      }
-    } catch (err) {
-      alert('❌ Lỗi kết nối khi lưu cấu hình: ' + String(err));
-    }
   };
 
   const toggleRunChannel = (scope: 'page' | 'group', channelId: string) => {
@@ -549,15 +334,7 @@ export function useFacebookController() {
     groupSources,
     promptContent,
     setPromptContent,
-    voiceConfig,
-    facebookAuth,
-    selectedViaChannel,
-    showViaCookieBox,
-    setShowViaCookieBox,
-    viaCookieText,
-    setViaCookieText,
     editingSourceId,
-    aiProvider,
     newSource,
     setNewSource,
     selectedPageChannels,
@@ -568,17 +345,9 @@ export function useFacebookController() {
     pageRows,
     pageFilterChannel,
     setPageFilterChannel,
-    selectedChannel,
-    channelConfig,
     uniqueChannels,
-    channelProfile,
-    handleSetAiProvider,
-    handleOpenGeminiChrome,
     fetchSources,
     fetchGroupSources,
-    handleSelectViaChannel,
-    handleFacebookLogin,
-    handleImportFacebookCookies,
     handleSavePrompt,
     togglePageTargetChannel,
     updatePageRow,
@@ -588,16 +357,11 @@ export function useFacebookController() {
     handleEditSource,
     cancelEditSource,
     handleDeleteSource,
-    handleChannelSelect,
-    handleProfileUpdate,
-    handleConfigField,
-    handleFacebookTitleEditorChange,
-    handleVoiceConfigChange,
-    handleSaveVoiceConfig,
-    handleSaveChannelProfile,
     toggleRunChannel,
     handleStart,
     handleStop,
     handleStartOnce,
+    ...viaAuth,
+    ...chanCfg,
   };
 }

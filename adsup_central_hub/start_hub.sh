@@ -25,7 +25,7 @@ sleep 1
 echo "Starting FastAPI Backend on port 8000..."
 source "$DIR/../.venv/bin/activate"
 cd "$DIR/backend"
-uvicorn main:app --host 127.0.0.1 --port 8000 --reload &
+uvicorn main:app --host 127.0.0.1 --port 8000 --reload --reload-dir "$DIR/backend" --reload-dir "$PROJECT_ROOT/shared" &
 BACKEND_PID=$!
 
 # Chờ Backend sẵn sàng trước khi khởi động Frontend

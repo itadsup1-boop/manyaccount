@@ -335,10 +335,31 @@ def _looks_sensitive(raw: Mapping[str, Any]) -> bool:
 
 
 def _normalize_beats(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from shared.core.video.visual_plan import (
+        build_beat_visual_plan,
+        build_visual_search_brief,
+        generate_search_queries_from_brief,
+        is_intentional_text_only_beat,
+        resolve_beat_asset_status,
+    )
+
     source_beats = _list(raw.get("beats"))
     from_legacy_scenes = not source_beats
     if from_legacy_scenes:
         source_beats = _list(raw.get("scenes") or raw.get("image_prompts"))
+
+    fact_sheet = raw.get("fact_sheet") if isinstance(raw.get("fact_sheet"), Mapping) else {}
+    article_context = " ".join(
+        p
+        for p in (
+            _text(raw.get("title_tiktok")),
+            _text(raw.get("hook") or raw.get("selected_hook")),
+            _text(raw.get("main_angle")),
+        )
+        if p
+    )
+    channel_id = _text(raw.get("channel_id") or raw.get("id_tiktok"))
+    story_type = _text(raw.get("story_type"))
 
     normalized = []
     total = len(source_beats)
@@ -362,29 +383,69 @@ def _normalize_beats(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
             for value in _list(item.get("must_show"))
             if _text(value)
         ]
-        normalized.append(
-            {
-                "beat_number": index + 1,
-                "role": role,
-                "duration_hint": _float(item.get("duration_hint") if item.get("duration_hint") not in (None, "") else ((_optional_float(item.get("end_sec")) - _optional_float(item.get("start_sec"))) if (_optional_float(item.get("start_sec")) is not None and _optional_float(item.get("end_sec")) is not None and _optional_float(item.get("end_sec")) > _optional_float(item.get("start_sec"))) else None), 2.5, 0.8, 15.0),
-                "voice_over": _text(item.get("voice_over")),
-                "visual_query": _text(
-                    item.get("visual_query")
-                    or item.get("visual_description")
-                    or item.get("image_prompt")
-                ),
-                "on_screen_text": _text(item.get("on_screen_text")),
-                "motion": _text(item.get("motion") or "static").lower(),
-                "transition": _text(item.get("transition") or "cut").lower(),
-                "sfx": _text(item.get("sfx")),
-                "must_show": must_show,
-                "visual_fallback": _text(item.get("visual_fallback")),
-                "start_sec": _optional_float(item.get("start_sec")),
-                "end_sec": _optional_float(item.get("end_sec")),
-                "source_fact_ids": [_text(v) for v in _list(item.get("source_fact_ids")) if _text(v)],
-                "asset_ids": [_text(v) for v in _list(item.get("asset_ids")) if _text(v)],
-            }
+        visual_query = _text(
+            item.get("visual_query")
+            or item.get("visual_description")
+            or item.get("image_prompt")
         )
+        beat_dict: dict[str, Any] = {
+            "beat_number": index + 1,
+            "role": role,
+            "duration_hint": _float(item.get("duration_hint") if item.get("duration_hint") not in (None, "") else ((_optional_float(item.get("end_sec")) - _optional_float(item.get("start_sec"))) if (_optional_float(item.get("start_sec")) is not None and _optional_float(item.get("end_sec")) is not None and _optional_float(item.get("end_sec")) > _optional_float(item.get("start_sec"))) else None), 2.5, 0.8, 15.0),
+            "voice_over": _text(item.get("voice_over")),
+            "visual_query": visual_query,
+            "on_screen_text": _text(item.get("on_screen_text")),
+            "motion": _text(item.get("motion") or "static").lower(),
+            "transition": _text(item.get("transition") or "cut").lower(),
+            "sfx": _text(item.get("sfx")),
+            "must_show": must_show,
+            "visual_fallback": _text(item.get("visual_fallback")),
+            "start_sec": _optional_float(item.get("start_sec")),
+            "end_sec": _optional_float(item.get("end_sec")),
+            "source_fact_ids": [_text(v) for v in _list(item.get("source_fact_ids")) if _text(v)],
+            "asset_ids": [_text(v) for v in _list(item.get("asset_ids")) if _text(v)],
+            "text_only_allowed": _bool(item.get("text_only_allowed"), False),
+        }
+        if item.get("required_country"):
+            beat_dict["required_country"] = _text(item.get("required_country"))
+        if item.get("country_strict") is not None:
+            beat_dict["country_strict"] = _bool(item.get("country_strict"), False)
+        if isinstance(item.get("visual_search_brief"), (Mapping, str)):
+            beat_dict["visual_search_brief"] = item.get("visual_search_brief")
+        if isinstance(item.get("visual_plan"), Mapping):
+            beat_dict["visual_plan"] = dict(item.get("visual_plan"))
+
+        # P4 #18: Unified visual_search_brief
+        brief = build_visual_search_brief(
+            beat_dict,
+            fact_sheet=fact_sheet,
+            article_context=article_context,
+            channel_id=channel_id,
+            story_type=story_type,
+        )
+        beat_dict["visual_search_brief"] = brief
+
+        # P4 #19: 3-5 bilingual, location-aware search queries from brief
+        existing_qs = [_text(v) for v in _list(item.get("asset_search_queries")) if _text(v)]
+        intentional_text_only = is_intentional_text_only_beat(beat_dict)
+        beat_dict["text_only_allowed"] = intentional_text_only
+        beat_dict["asset_search_queries"] = (
+            existing_qs
+            if intentional_text_only
+            else generate_search_queries_from_brief(
+                brief,
+                existing_queries=existing_qs,
+                visual_query=visual_query,
+            )
+        )
+
+        # P4 #21 & #22: Explicit asset_status + complete 8-field visual_plan
+        beat_dict["asset_status"] = resolve_beat_asset_status(beat_dict)
+        beat_dict["visual_plan"] = build_beat_visual_plan(
+            beat_dict,
+            kind=str(item.get("kind") or ("fact_card" if intentional_text_only else "broll")),
+        )
+        normalized.append(beat_dict)
     return normalized
 
 
