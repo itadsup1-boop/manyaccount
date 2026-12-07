@@ -1,98 +1,287 @@
-"""Authentication and user role management routes (`/api/auth/*`)."""
+"""Authentication, public self-registration, profile, and Admin user management routes (`/api/auth/*`)."""
 
 from __future__ import annotations
 
-import json
-import os
-import time
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from adsup_central_hub.backend.core.deps import PROJECT_ROOT
+from adsup_central_hub.backend.core.auth_service import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    authenticate_user,
+    change_own_password,
+    create_user_by_admin,
+    delete_user_by_admin,
+    discover_all_system_channels,
+    get_user_by_username,
+    list_users_safe,
+    register_customer_user,
+    require_admin_user,
+    require_authenticated_user,
+    update_own_profile,
+    update_user_by_admin,
+)
+from adsup_central_hub.backend.core.deps import supabase_client
 
 router = APIRouter(tags=["auth"])
 
-USER_ROLES_FILE = os.path.join(PROJECT_ROOT, "config", "user_roles.json")
+
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return forwarded_proto == "https" or request.url.scheme == "https"
 
 
-def load_user_roles() -> dict:
-    os.makedirs(os.path.dirname(USER_ROLES_FILE), exist_ok=True)
-    if os.path.exists(USER_ROLES_FILE):
-        try:
-            with open(USER_ROLES_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+def _set_session_cookie(response: JSONResponse, token: str, request: Request) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
 
 
-def save_user_roles(roles: dict):
-    os.makedirs(os.path.dirname(USER_ROLES_FILE), exist_ok=True)
+@router.post("/api/auth/login")
+async def login_with_password(request: Request):
     try:
-        with open(USER_ROLES_FILE, "w", encoding="utf-8") as f:
-            json.dump(roles, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"⚠️ Error saving user roles: {e}")
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Dữ liệu đăng nhập không hợp lệ."})
+    if not isinstance(payload, dict):
+        return JSONResponse(status_code=400, content={"error": "Dữ liệu đăng nhập không hợp lệ."})
+
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    try:
+        user, token = authenticate_user(username, password)
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=401, content={"error": str(exc)})
+
+    resp = JSONResponse(
+        status_code=200,
+        content={"status": "success", "token": token, "user": user},
+    )
+    _set_session_cookie(resp, token, request)
+    return resp
+
+
+@router.post("/api/auth/register")
+async def register_account(request: Request):
+    """Public self-registration for external customers (always creates role='user')."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Dữ liệu đăng ký không hợp lệ."})
+    if not isinstance(payload, dict):
+        return JSONResponse(status_code=400, content={"error": "Dữ liệu đăng ký không hợp lệ."})
+
+    username = str(payload.get("username") or "").strip()
+    name = str(payload.get("name") or "").strip()
+    password = str(payload.get("password") or "")
+    try:
+        user, token = register_customer_user(username=username, name=name, password=password)
+    except FileExistsError as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
+    resp = JSONResponse(
+        status_code=201,
+        content={"status": "success", "token": token, "user": user},
+    )
+    _set_session_cookie(resp, token, request)
+    return resp
+
+
+@router.post("/api/auth/logout")
+def logout_session(request: Request):
+    resp = JSONResponse(status_code=200, content={"status": "success"})
+    resp.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
+    return resp
 
 
 @router.post("/api/auth/google")
-def google_login(payload: dict):
-    email = str(payload.get("email") or "").strip().lower()
-    name = str(payload.get("name") or "").strip() or email.split("@")[0]
-    picture = str(payload.get("picture") or "").strip()
-    
-    if not email:
-        return JSONResponse(status_code=400, content={"error": "Email is required"})
-        
-    roles = load_user_roles()
-    admin_env = [e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()]
-    
-    if email in roles:
-        role = roles[email].get("role", "user")
-    else:
-        if admin_env:
-            role = "admin" if email in admin_env else "user"
-        elif not roles or "admin" in email:
-            role = "admin"
-        else:
-            role = "user"
-            
-    roles[email] = {
-        "email": email,
-        "name": name,
-        "picture": picture,
-        "role": role,
-        "last_login": time.strftime("%Y-%m-%d %H:%M:%S")
-    }
-    save_user_roles(roles)
-    
-    return {
-        "status": "success",
-        "user": {
-            "email": email,
-            "name": name,
-            "picture": picture,
-            "role": role
-        }
-    }
+def google_login_disabled():
+    return JSONResponse(
+        status_code=403,
+        content={
+            "error": "Đăng nhập Google tạm thời đang tắt. Vui lòng sử dụng tên tài khoản và mật khẩu."
+        },
+    )
+
+
+@router.get("/api/auth/me")
+def get_current_user(request: Request):
+    user = require_authenticated_user(request)
+    fresh = get_user_by_username(user["username"]) or user
+    return {"status": "success", "user": fresh}
+
+
+@router.put("/api/auth/profile")
+async def update_current_user_profile(request: Request):
+    user = require_authenticated_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON không hợp lệ.")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload phải là JSON object.")
+
+    try:
+        updated = update_own_profile(
+            user["username"],
+            name=payload.get("name") if "name" in payload else None,
+            drive_folder_id=payload.get("drive_folder_id") if "drive_folder_id" in payload else None,
+            sheet_id=payload.get("sheet_id") if "sheet_id" in payload else None,
+        )
+        return {"status": "success", "user": updated}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/api/auth/change-password")
+async def change_current_user_password(request: Request):
+    user = require_authenticated_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON không hợp lệ.")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload phải là JSON object.")
+
+    current_password = str(payload.get("current_password") or "")
+    new_password = str(payload.get("new_password") or "")
+    try:
+        updated_user, new_token = change_own_password(
+            user["username"], current_password, new_password
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except KeyError as exc:
+        return JSONResponse(status_code=404, content={"error": str(exc)})
+
+    resp = JSONResponse(
+        status_code=200,
+        content={"status": "success", "token": new_token, "user": updated_user},
+    )
+    _set_session_cookie(resp, new_token, request)
+    return resp
 
 
 @router.get("/api/auth/users")
-def get_user_roles_list():
-    roles = load_user_roles()
-    return {"users": list(roles.values())}
+def get_users_list(request: Request):
+    require_admin_user(request)
+    users, channel_owners = list_users_safe()
+    all_channels = discover_all_system_channels(supabase_client)
+    return {
+        "users": users,
+        "all_channels": all_channels,
+        "channel_owners": channel_owners,
+    }
+
+
+@router.post("/api/auth/users")
+async def admin_create_user(request: Request):
+    require_admin_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON không hợp lệ.")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload phải là JSON object.")
+
+    raw_channels = payload.get("channels")
+    channels = raw_channels if isinstance(raw_channels, list) else None
+    try:
+        created = create_user_by_admin(
+            username=str(payload.get("username") or ""),
+            name=str(payload.get("name") or ""),
+            password=str(payload.get("password") or ""),
+            role=str(payload.get("role") or "user"),
+            channels=channels,
+            drive_folder_id=str(payload.get("drive_folder_id") or ""),
+            sheet_id=str(payload.get("sheet_id") or ""),
+            is_active=bool(payload.get("is_active", True)),
+        )
+        return JSONResponse(status_code=201, content={"status": "success", "user": created})
+    except FileExistsError as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+@router.put("/api/auth/users/{username}")
+async def admin_update_user(username: str, request: Request):
+    actor = require_admin_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON không hợp lệ.")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload phải là JSON object.")
+
+    raw_channels = payload.get("channels") if "channels" in payload else None
+    channels = raw_channels if isinstance(raw_channels, list) else None
+    try:
+        updated = update_user_by_admin(
+            username,
+            actor_username=actor["username"],
+            name=payload.get("name") if "name" in payload else None,
+            role=payload.get("role") if "role" in payload else None,
+            is_active=payload.get("is_active") if "is_active" in payload else None,
+            new_password=payload.get("new_password") if "new_password" in payload else None,
+            channels=channels,
+            drive_folder_id=payload.get("drive_folder_id") if "drive_folder_id" in payload else None,
+            sheet_id=payload.get("sheet_id") if "sheet_id" in payload else None,
+        )
+        return {"status": "success", "user": updated}
+    except KeyError as exc:
+        return JSONResponse(status_code=404, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
 
 
 @router.post("/api/auth/users/role")
-def update_user_role(payload: dict):
-    email = str(payload.get("email") or "").strip().lower()
-    new_role = str(payload.get("role") or "user").strip().lower()
-    if new_role not in {"admin", "user"}:
-        new_role = "user"
-        
-    roles = load_user_roles()
-    if email in roles:
-        roles[email]["role"] = new_role
-        save_user_roles(roles)
-        return {"status": "success", "email": email, "role": new_role}
-    return JSONResponse(status_code=404, content={"error": "User not found"})
+async def update_user_role_compat(request: Request):
+    actor = require_admin_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Payload JSON không hợp lệ."})
+    target = str((payload or {}).get("username") or (payload or {}).get("email") or "").strip().lower()
+    new_role = str((payload or {}).get("role") or "user").strip().lower()
+    try:
+        updated = update_user_by_admin(
+            target,
+            actor_username=actor["username"],
+            role=new_role,
+        )
+        return {"status": "success", "username": updated["username"], "role": updated["role"], "user": updated}
+    except KeyError as exc:
+        return JSONResponse(status_code=404, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+@router.delete("/api/auth/users/{username}")
+def admin_delete_user(username: str, request: Request):
+    actor = require_admin_user(request)
+    try:
+        result = delete_user_by_admin(username, actor_username=actor["username"])
+        return {"status": "success", **result}
+    except KeyError as exc:
+        return JSONResponse(status_code=404, content={"error": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})

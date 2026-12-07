@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react';
-import { Newspaper, Video, Users, BarChart3, Radio, Sparkles, CheckCircle2, LogOut, ShieldCheck, UserCheck, KeyRound } from 'lucide-react';
+import {
+  Newspaper,
+  Video,
+  Users,
+  BarChart3,
+  Radio,
+  Sparkles,
+  CheckCircle2,
+  LogOut,
+  ShieldCheck,
+  UserCheck,
+  KeyRound,
+  UserCog,
+} from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { apiRequestJson } from '../../api/http';
 
 interface SystemStats {
   today_total: number;
@@ -27,9 +41,10 @@ export default function Header() {
   useEffect(() => {
     const fetchStats = async () => {
       try {
-        const res = await fetch('/api/stats/production');
-        if (res.ok) {
-          const data = await res.json();
+        const { ok, data } = await apiRequestJson<any>('/api/stats/production', {
+          method: 'GET',
+        });
+        if (ok && data) {
           setStats((prev) => ({
             ...prev,
             today_total: data?.today?.total ?? 0,
@@ -43,14 +58,14 @@ export default function Header() {
         // Ignore transient network errors
       }
     };
-    fetchStats();
-    const interval = setInterval(fetchStats, 20000);
+    void fetchStats();
+    const interval = setInterval(() => void fetchStats(), 20000);
     return () => clearInterval(interval);
-  }, []);
+  }, [user?.username]);
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
   };
 
   return (
@@ -62,7 +77,11 @@ export default function Header() {
           </div>
           <div>
             <h1 className="header-white__title">Adsup Central Hub</h1>
-            <p className="header-white__subtitle">Hệ Thống Tự Động Dựng Video Tin Tức, Facebook Remix, TikTok & Affiliate</p>
+            <p className="header-white__subtitle">
+              {isAdmin
+                ? 'Hệ Thống Tự Động Dựng Video Tin Tức, Facebook Remix, TikTok & Affiliate'
+                : 'Không Gian Quản Lý Kênh & Sản Xuất Video Tự Động Riêng Của Bạn'}
+            </p>
           </div>
         </div>
 
@@ -73,33 +92,86 @@ export default function Header() {
           </div>
 
           {user && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'rgba(255, 255, 255, 0.08)', padding: '6px 12px', borderRadius: '20px', border: '1px solid rgba(255, 255, 255, 0.12)' }}>
-              {user.picture ? (
-                <img src={user.picture} alt={user.name} style={{ width: 26, height: 26, borderRadius: '50%' }} />
-              ) : (
-                <div style={{ width: 26, height: 26, borderRadius: '50%', background: '#3b82f6', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', fontWeight: 'bold' }}>
-                  {user.name.charAt(0).toUpperCase()}
-                </div>
-              )}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                background: 'rgba(15, 23, 42, 0.05)',
+                padding: '6px 12px',
+                borderRadius: '20px',
+                border: '1px solid rgba(15, 23, 42, 0.1)',
+              }}
+            >
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  background: isAdmin ? '#2563eb' : '#0f766e',
+                  color: '#fff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                }}
+              >
+                {(user.name || user.username).charAt(0).toUpperCase()}
+              </div>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontSize: '12px', fontWeight: 700, color: '#f8fafc', lineHeight: 1.2 }}>{user.name}</span>
-                <span style={{ fontSize: '10px', color: isAdmin ? '#60a5fa' : '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '3px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', lineHeight: 1.2 }}>
+                  {user.name} <small style={{ fontWeight: 500, color: '#64748b' }}>@{user.username}</small>
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    color: isAdmin ? '#2563eb' : '#059669',
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                  }}
+                >
                   {isAdmin ? <KeyRound size={10} /> : <UserCheck size={10} />}
-                  {isAdmin ? 'ADMIN' : 'USER'}
+                  {isAdmin ? 'ADMIN' : 'KHÁCH HÀNG'}
                 </span>
               </div>
 
+              <Link
+                to="/account"
+                className="status-pill"
+                style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none', background: '#f1f5f9', color: '#334155' }}
+                title="Cấu hình tài khoản & đổi mật khẩu"
+              >
+                <UserCog size={12} /> Tài khoản
+              </Link>
+
               {isAdmin && (
-                <Link to="/admin/users" className="status-pill status-pill--info" style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none' }} title="Quản lý Quyền User">
-                  <ShieldCheck size={12} /> Quyền
+                <Link
+                  to="/admin/users"
+                  className="status-pill status-pill--info"
+                  style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none' }}
+                  title="Quản lý Tài khoản & Phân quyền Kênh"
+                >
+                  <ShieldCheck size={12} /> User
                 </Link>
               )}
 
               <button
                 type="button"
                 onClick={handleLogout}
-                style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#ef4444',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
                 title="Đăng xuất"
+                aria-label="Đăng xuất"
               >
                 <LogOut size={16} />
               </button>
@@ -112,7 +184,7 @@ export default function Header() {
       <div className="ticker-white">
         <div className="ticker-white__label">
           <Radio size={14} />
-          <span>TRẠNG THÁI</span>
+          <span>{isAdmin ? 'TRẠNG THÁI HỆ THỐNG' : 'SẢN LƯỢNG CỦA BẠN'}</span>
         </div>
         <div className="ticker-white__wrapper">
           <div className="ticker-white__track">

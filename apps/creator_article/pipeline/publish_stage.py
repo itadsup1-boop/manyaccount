@@ -168,6 +168,19 @@ def upload_and_publish_article(
         except Exception as callback_error:
             print(f"   [KÊNH {id_tiktok}] ⚠️ Gửi thông báo thành công thất bại: {callback_error}")
 
+    if prod_job_id:
+        try:
+            from shared.database.maintenance import cleanup_production_job_media
+
+            cleaned = cleanup_production_job_media(prod_job_id)
+            if cleaned.get("freed_mb", 0) > 0:
+                print(
+                    f"   [KÊNH {id_tiktok}] 🧹 Đã dọn {cleaned['freed_mb']:.1f} MB media "
+                    f"của {prod_job_id} sau khi upload Drive xong (giữ lại JSON lịch sử)."
+                )
+        except Exception as clean_error:
+            print(f"   [KÊNH {id_tiktok}] ⚠️ Không dọn được media {prod_job_id}: {clean_error}")
+
     trace_pipeline_step(
         id_tiktok, article_url, "done", "completed", normalize_url_fn=normalize_article_url
     )

@@ -18,35 +18,39 @@ export default function StepIdentityEditorial({ controller }: Props) {
     isExistingChannel,
   } = controller;
 
+  const existingChannels = options?.existing_channels || [];
+
   return (
     <div className="ch-step-grid">
-      {/* Section A: Clone preset helper */}
-      <article className="ch-card ch-card--accent">
-        <div className="ch-card__header">
-          <div>
-            <h3><Copy size={18} /> Khởi tạo nhanh từ mẫu kênh có sẵn (tùy chọn)</h3>
-            <p>
-              Chọn 1 kênh đang chạy ổn định để nạp sẵn bộ thông số nền (khung, chữ, giọng, hồ sơ nội dung),
-              sau đó chỉnh kỹ lại toàn bộ theo kênh mới.
-            </p>
+      {/* Section A: Clone preset helper (only shown when user owns at least 1 channel) */}
+      {existingChannels.length > 0 && (
+        <article className="ch-card ch-card--accent">
+          <div className="ch-card__header">
+            <div>
+              <h3><Copy size={18} /> Khởi tạo nhanh từ mẫu kênh có sẵn (tùy chọn)</h3>
+              <p>
+                Chọn 1 kênh đang chạy ổn định để nạp sẵn bộ thông số nền (khung, chữ, giọng, hồ sơ nội dung),
+                sau đó chỉnh kỹ lại toàn bộ theo kênh mới.
+              </p>
+            </div>
+            <div className="ch-template-picker">
+              <select
+                className="ch-input"
+                aria-label="Chọn kênh mẫu"
+                value={templateChannel}
+                onChange={(e) => applyTemplateChannel(e.target.value)}
+              >
+                <option value="">-- Nhập mới hoàn toàn --</option>
+                {existingChannels.map((ch) => (
+                  <option key={ch} value={ch}>
+                    Áp mẫu từ: {ch}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="ch-template-picker">
-            <select
-              className="ch-input"
-              aria-label="Chọn kênh mẫu"
-              value={templateChannel}
-              onChange={(e) => applyTemplateChannel(e.target.value)}
-            >
-              <option value="">-- Nhập mới hoàn toàn --</option>
-              {(options?.existing_channels || []).map((ch) => (
-                <option key={ch} value={ch}>
-                  Áp mẫu từ: {ch}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </article>
+        </article>
+      )}
 
       {/* Section B: Account Identity (khớp 1-1 bảng accounts) */}
       <article className="ch-card">

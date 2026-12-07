@@ -58,6 +58,28 @@ class TestVietnameseAccentDetection(unittest.TestCase):
         is_valid, ratio, reason = is_vietnamese_accented_valid("hook text")
         self.assertTrue(is_valid)
 
+    def test_vietnamese_with_english_showbiz_and_brand_names_passes(self):
+        # Ca báo oan thực tế từ log showbiz124h / Adsupnews / gbn.car.24h
+        showbiz_text = (
+            "Shakira, Jennie và Olivia Rodrigo cùng góp mặt trong cuộc đua hit quốc tế năm 2026. "
+            "Điểm chung của tám ca khúc này là mỗi bài đều tìm được một con đường riêng để chinh phục khán giả. "
+            "Dai Dai của Shakira và Burna Boy được FIFA chọn làm nhạc chủ đề mùa World Cup, với MV đạt 1,4 tỷ lượt xem. "
+            "Trong khi đó, Choosin' Texas của Ella Langley đứng đầu Billboard Hot 100 suốt 30 tuần, vượt kỷ lục của Mariah Carey, "
+            "còn bản remix Dracula của Tame Impala kết hợp Jennie lan tỏa mạnh trên TikTok."
+        )
+        is_valid, ratio, reason = is_vietnamese_accented_valid(showbiz_text, max_unaccented_ratio=0.30)
+        self.assertTrue(is_valid, msg=f"Should pass accented Vietnamese with English names: {reason}")
+        self.assertLess(ratio, 0.25)
+
+        for hook in (
+            "Charles O'Rear, người chụp hình nền Windows XP nổi tiếng, qua đời ở tuổi 84.",
+            "Hàng nghìn người Hà Nội cùng gia đình tham gia giải chạy Carlympic Family Run.",
+            "Trà My cùng 22 hoa hậu quốc tế bước vào phần thi áo tắm Miss Charm 2026.",
+            "Nghiên cứu tại Pakistan ghi nhận hai biện pháp chăm sóc giúp giảm nguy cơ tử vong sơ sinh.",
+        ):
+            ok, h_ratio, h_reason = is_vietnamese_accented_valid(hook, max_unaccented_ratio=0.30)
+            self.assertTrue(ok, msg=f"Hook should pass: {hook!r} -> {h_reason} ({h_ratio:.2%})")
+
 
 class TestContentValidatorAccentRule(unittest.TestCase):
     def test_unaccented_script_fails_validation(self):

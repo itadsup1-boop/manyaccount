@@ -8,24 +8,40 @@ import sys
 import threading
 import time
 from pathlib import Path
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from adsup_central_hub.backend.core.auth_service import (
+    assert_channel_access,
+    can_access_channel,
+    get_request_user,
+    is_admin_user,
+)
 from adsup_central_hub.backend.core.deps import PROJECT_ROOT, supabase_client
 
 router = APIRouter(tags=["learning-ai"])
 
 @router.get("/api/learning/overview")
-def get_ai_learning_overview():
+def get_ai_learning_overview(request: Request):
     from shared.core.metrics_collector import HUB_TO_ANALYTICS_CHANNELS, load_synced_metrics
     from shared.core.self_learning_critic import SelfLearningStore
 
+    user = get_request_user(request)
     synced = load_synced_metrics()
     store = SelfLearningStore()
     playbooks = store.list_channels()
     channels_metrics = synced.get("channels") or {}
 
+    candidate_channels: dict[str, dict] = dict(HUB_TO_ANALYTICS_CHANNELS)
+    # Include customer-owned custom channels so they appear in overview
+    if user is not None and not is_admin_user(user):
+        for ch_id in user.get("owned_channels") or []:
+            if ch_id not in candidate_channels:
+                candidate_channels[ch_id] = {"username": ch_id, "display_name": ch_id}
+
     items = []
-    for hub_id, meta in HUB_TO_ANALYTICS_CHANNELS.items():
+    for hub_id, meta in candidate_channels.items():
+        if not can_access_channel(user, hub_id):
+            continue
         cm = channels_metrics.get(hub_id) or {}
         pb = playbooks.get(hub_id) or store.get_channel(hub_id)
         items.append({
@@ -80,7 +96,8 @@ def sync_ai_learning_metrics(payload: dict | None = None):
 
 
 @router.post("/api/learning/channel/{channel_id}/run-critic")
-def run_ai_learning_critic(channel_id: str):
+def run_ai_learning_critic(channel_id: str, request: Request):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import run_critic_for_channel
 
     try:
@@ -113,7 +130,8 @@ def run_ai_learning_critic_all():
 
 
 @router.post("/api/learning/channel/{channel_id}/approve")
-def approve_ai_learning_playbook(channel_id: str, payload: dict | None = None):
+def approve_ai_learning_playbook(channel_id: str, request: Request, payload: dict | None = None):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import SelfLearningStore
 
     edited = (payload or {}).get("prompt_lessons")
@@ -127,7 +145,8 @@ def approve_ai_learning_playbook(channel_id: str, payload: dict | None = None):
 
 
 @router.post("/api/learning/channel/{channel_id}/reject")
-def reject_ai_learning_playbook(channel_id: str):
+def reject_ai_learning_playbook(channel_id: str, request: Request):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import SelfLearningStore
 
     state = SelfLearningStore().reject_pending(channel_id)
@@ -135,7 +154,8 @@ def reject_ai_learning_playbook(channel_id: str):
 
 
 @router.post("/api/learning/channel/{channel_id}/rollback")
-def rollback_ai_learning_playbook(channel_id: str, payload: dict | None = None):
+def rollback_ai_learning_playbook(channel_id: str, request: Request, payload: dict | None = None):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import SelfLearningStore
 
     target_version = (payload or {}).get("version")
@@ -150,7 +170,8 @@ def rollback_ai_learning_playbook(channel_id: str, payload: dict | None = None):
 
 
 @router.post("/api/learning/channel/{channel_id}/mode")
-def set_ai_learning_mode(channel_id: str, payload: dict):
+def set_ai_learning_mode(channel_id: str, payload: dict, request: Request):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import SelfLearningStore
 
     mode = str(payload.get("mode") or "").strip().lower()
@@ -162,7 +183,8 @@ def set_ai_learning_mode(channel_id: str, payload: dict):
 
 
 @router.post("/api/learning/channel/{channel_id}/toggle")
-def toggle_ai_learning_enabled(channel_id: str, payload: dict):
+def toggle_ai_learning_enabled(channel_id: str, payload: dict, request: Request):
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.self_learning_critic import SelfLearningStore
 
     enabled = bool(payload.get("enabled", True))
@@ -190,16 +212,18 @@ def get_chatgpt_audit_detail(filename: str):
 
 
 @router.get("/api/learning/prompt-optimizer/{channel_id}")
-def get_prompt_optimizer_state(channel_id: str):
+def get_prompt_optimizer_state(channel_id: str, request: Request):
     """Lấy trạng thái Chỉ đạo Prompt tối ưu (đang chạy, bản Diff chờ duyệt, lịch sử rollback)."""
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.prompt_audit_optimizer import PromptDirectiveStore
 
     return PromptDirectiveStore().get_channel(channel_id)
 
 
 @router.post("/api/learning/prompt-optimizer/{channel_id}/propose")
-def propose_channel_prompt_optimization(channel_id: str):
+def propose_channel_prompt_optimization(channel_id: str, request: Request):
     """AI (Gemini) đề xuất tối ưu vùng văn phong nội dung cho 1 kênh — khóa cứng cấu trúc JSON."""
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.prompt_audit_optimizer import propose_prompt_optimization
 
     try:
@@ -210,8 +234,9 @@ def propose_channel_prompt_optimization(channel_id: str):
 
 
 @router.post("/api/learning/prompt-optimizer/{channel_id}/approve")
-def approve_channel_prompt_optimization(channel_id: str):
+def approve_channel_prompt_optimization(channel_id: str, request: Request):
     """Duyệt áp dụng đề xuất tối ưu Prompt (đã qua bộ lọc khóa JSON)."""
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.prompt_audit_optimizer import PromptDirectiveStore
 
     try:
@@ -222,8 +247,9 @@ def approve_channel_prompt_optimization(channel_id: str):
 
 
 @router.post("/api/learning/prompt-optimizer/{channel_id}/reject")
-def reject_channel_prompt_optimization(channel_id: str):
+def reject_channel_prompt_optimization(channel_id: str, request: Request):
     """Từ chối đề xuất tối ưu Prompt đang chờ duyệt."""
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.prompt_audit_optimizer import PromptDirectiveStore
 
     state = PromptDirectiveStore().reject_proposal(channel_id)
@@ -231,8 +257,9 @@ def reject_channel_prompt_optimization(channel_id: str):
 
 
 @router.post("/api/learning/prompt-optimizer/{channel_id}/rollback")
-def rollback_channel_prompt_optimization(channel_id: str):
+def rollback_channel_prompt_optimization(channel_id: str, request: Request):
     """Khôi phục Chỉ đạo Prompt về phiên bản trước đó chỉ bằng 1 click."""
+    assert_channel_access(get_request_user(request), channel_id)
     from shared.core.prompt_audit_optimizer import PromptDirectiveStore
 
     state = PromptDirectiveStore().rollback(channel_id)

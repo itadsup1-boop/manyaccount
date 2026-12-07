@@ -148,16 +148,236 @@
   box-shadow: 0 6px 20px rgba(37, 99, 235, 0.45);
 }
 
+.hub-nav-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.58rem 1.1rem;
+  background: #ffffff;
+  color: var(--hub-text-main);
+  border: 1.5px solid var(--hub-border);
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.hub-nav-ghost-btn:hover {
+  border-color: var(--hub-blue);
+  color: var(--hub-blue);
+  background: #eff6ff;
+}
+
 /* ══════════ MAIN HERO SHOWCASE CONTAINER ══════════ */
 .hub-hero-container {
   flex: 1;
-  max-width: 1200px;
+  max-width: 1240px;
   width: 100%;
   margin: 0 auto;
-  padding: 3rem 2rem 5rem;
+  padding: 2.5rem 2rem 4rem;
   display: flex;
   flex-direction: column;
   gap: 2.5rem;
+}
+
+.hub-hero-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(360px, 430px);
+  align-items: start;
+  gap: 2.5rem;
+}
+
+.hub-engines-grid--two {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.hub-preview-status {
+  font-size: 0.75rem;
+  color: #10b981;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ══════════ INLINE AUTH CARD (LOGIN / REGISTER) ══════════ */
+.hub-auth-card {
+  background: #ffffff;
+  border: 1px solid var(--hub-border);
+  border-radius: 24px;
+  padding: 2rem 1.85rem;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
+  position: sticky;
+  top: 5.5rem;
+}
+
+.hub-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  padding: 0.3rem;
+  background: #f1f5f9;
+  border-radius: 14px;
+  margin-bottom: 1.35rem;
+}
+
+.hub-auth-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.6rem 0.75rem;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--hub-text-muted);
+  font-weight: 700;
+  font-size: 0.86rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.hub-auth-tab.active {
+  background: #ffffff;
+  color: var(--hub-blue);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.hub-auth-alert {
+  padding: 0.75rem 0.95rem;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  color: #b91c1c;
+  font-size: 0.84rem;
+  font-weight: 500;
+  margin-bottom: 1.1rem;
+  line-height: 1.45;
+}
+
+.hub-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+}
+
+.hub-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.hub-field label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--hub-text-main);
+}
+
+.hub-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.74rem 0.95rem;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  font-size: 0.94rem;
+  color: var(--hub-text-main);
+  background: #ffffff;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.hub-field input:focus {
+  outline: none;
+  border-color: var(--hub-blue);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.hub-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.hub-password-wrap input {
+  padding-right: 2.8rem;
+}
+
+.hub-password-toggle {
+  position: absolute;
+  right: 0.5rem;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hub-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.hub-password-toggle:hover {
+  background: #f1f5f9;
+  color: var(--hub-text-main);
+}
+
+.hub-field-hint {
+  font-size: 0.76rem;
+  color: var(--hub-text-muted);
+  line-height: 1.4;
+}
+
+.hub-submit-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.84rem 1.25rem;
+  margin-top: 0.25rem;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--hub-blue) 0%, var(--hub-blue-dark) 100%);
+  color: #ffffff;
+  font-size: 0.94rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.28);
+  transition: all 0.2s ease;
+}
+
+.hub-submit-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.38);
+}
+
+.hub-submit-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.hub-auth-switch-hint {
+  margin: 0.2rem 0 0;
+  text-align: center;
+  font-size: 0.83rem;
+  color: var(--hub-text-muted);
+}
+
+.hub-text-link {
+  border: none;
+  background: transparent;
+  color: var(--hub-blue);
+  font-weight: 700;
+  font-size: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.hub-text-link:hover {
+  color: var(--hub-blue-dark);
 }
 
 .hub-showcase {
@@ -483,6 +703,13 @@
 
 /* Responsive Layout */
 @media (max-width: 1024px) {
+  .hub-hero-split {
+    grid-template-columns: 1fr;
+  }
+  .hub-auth-card {
+    position: static;
+    order: -1;
+  }
   .hub-engines-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -492,10 +719,14 @@
   .hub-navbar {
     padding: 0.85rem 1.25rem;
   }
+  .hub-navbar__status-pill {
+    display: none;
+  }
   .hub-hero-container {
     padding: 1.5rem 1.25rem;
   }
-  .hub-engines-grid {
+  .hub-engines-grid,
+  .hub-engines-grid--two {
     grid-template-columns: 1fr;
   }
   .hub-metrics-row {

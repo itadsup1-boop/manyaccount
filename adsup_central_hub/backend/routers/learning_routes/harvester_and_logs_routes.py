@@ -8,8 +8,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from adsup_central_hub.backend.core.auth_service import (
+    assert_channel_access,
+    can_access_channel,
+    get_request_user,
+    is_admin_user,
+)
 from adsup_central_hub.backend.core.deps import PROJECT_ROOT, supabase_client
 
 router = APIRouter(tags=["learning-ai"])
@@ -20,29 +26,47 @@ router = APIRouter(tags=["learning-ai"])
 
 
 @router.get("/api/learning/knowledge/sources")
-def list_knowledge_sources(channel_id: str = "", include_global: bool = True, history_limit: int = 20):
+def list_knowledge_sources(
+    request: Request,
+    channel_id: str = "",
+    include_global: bool = True,
+    history_limit: int = 20,
+):
     """Danh sách nguồn tự học (RSS / Google Trends / URL / YouTube) và lịch sử URL đã học."""
     from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    user = get_request_user(request)
+    customer_only = user is not None and not is_admin_user(user)
+    if channel_id and channel_id != "_global":
+        assert_channel_access(user, channel_id)
 
     harvester = KnowledgeHarvester()
     harvester.ensure_default_sources()
     items = harvester.list_sources(
         channel_id=channel_id or None,
-        include_global=include_global,
+        include_global=False if customer_only else include_global,
     )
     history = harvester.list_harvest_history(
         channel_id=channel_id or None,
         limit=history_limit,
     )
+    if customer_only:
+        items = [it for it in items if can_access_channel(user, str(it.get("channel_id") or ""))]
+        history = [h for h in history if can_access_channel(user, str(h.get("channel_id") or ""))]
     return {"items": items, "history": history}
 
 
 @router.post("/api/learning/knowledge/sources")
-def add_knowledge_source(payload: dict):
+def add_knowledge_source(payload: dict, request: Request):
     """Đăng ký thêm 1 nguồn/đối thủ (TikTok / RSS / Google Trends / URL / YouTube) kèm hồ sơ thị trường P3 #16."""
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        if channel_id == "_global":
+            raise HTTPException(status_code=403, detail="Chỉ Admin mới được thêm nguồn toàn hệ thống (_global).")
+        assert_channel_access(user, channel_id)
     url = str(payload.get("url") or "").strip()
     source_type = str(payload.get("source_type") or "").strip()
     label = str(payload.get("label") or "").strip()
@@ -76,9 +100,22 @@ def add_knowledge_source(payload: dict):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _assert_harvest_source_access(source_id: int, user: dict | None) -> None:
+    if user is None or is_admin_user(user):
+        return
+    from shared.core.knowledge_harvester import KnowledgeHarvester
+
+    sources = KnowledgeHarvester().list_sources(include_global=True)
+    target = next((s for s in sources if int(s.get("id") or 0) == int(source_id)), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy nguồn học #{source_id}.")
+    assert_channel_access(user, str(target.get("channel_id") or ""))
+
+
 @router.patch("/api/learning/knowledge/sources/{source_id}")
-def update_knowledge_source(source_id: int, payload: dict):
+def update_knowledge_source(source_id: int, payload: dict, request: Request):
     """Cập nhật hồ sơ đối thủ/nguồn học: quốc gia, ngôn ngữ, chủ đề, loại kênh, ưu tiên, allowlist/blocklist."""
+    _assert_harvest_source_access(source_id, get_request_user(request))
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     try:
@@ -151,8 +188,9 @@ def seed_default_knowledge_sources():
 
 
 @router.post("/api/learning/knowledge/sources/{source_id}/toggle")
-def toggle_knowledge_source(source_id: int, payload: dict):
+def toggle_knowledge_source(source_id: int, payload: dict, request: Request):
     """Bật/tắt 1 nguồn tự học."""
+    _assert_harvest_source_access(source_id, get_request_user(request))
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     enabled = bool(payload.get("enabled", True))
@@ -164,8 +202,9 @@ def toggle_knowledge_source(source_id: int, payload: dict):
 
 
 @router.delete("/api/learning/knowledge/sources/{source_id}")
-def delete_knowledge_source(source_id: int):
+def delete_knowledge_source(source_id: int, request: Request):
     """Xóa 1 nguồn tự học."""
+    _assert_harvest_source_access(source_id, get_request_user(request))
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     deleted = KnowledgeHarvester().delete_source(source_id)
@@ -233,8 +272,9 @@ def get_knowledge_harvest_job(job_id: str):
 
 
 @router.post("/api/learning/knowledge/sources/{source_id}/run")
-def run_single_knowledge_source(source_id: int, payload: dict | None = None):
+def run_single_knowledge_source(source_id: int, request: Request, payload: dict | None = None):
     """Chạy thu hoạch ngay lập tức cho 1 nguồn TikTok / RSS / Google Trends / URL / YouTube."""
+    _assert_harvest_source_access(source_id, get_request_user(request))
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     background = bool((payload or {}).get("background", False))
@@ -253,11 +293,16 @@ def run_single_knowledge_source(source_id: int, payload: dict | None = None):
 
 
 @router.post("/api/learning/knowledge/harvest-url")
-def harvest_single_knowledge_url(payload: dict):
+def harvest_single_knowledge_url(payload: dict, request: Request):
     """Học tức thì từ link kênh TikTok đối thủ (@theanh28, @beatvn), video TikTok viral, YouTube hoặc bài web."""
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        if channel_id == "_global":
+            raise HTTPException(status_code=403, detail="Chỉ Admin mới được thu hoạch vào _global.")
+        assert_channel_access(user, channel_id)
     url = str(payload.get("url") or "").strip()
     source_label = str(payload.get("source_label") or "").strip()
     force = bool(payload.get("force", False))
@@ -291,11 +336,16 @@ def harvest_single_knowledge_url(payload: dict):
 
 
 @router.post("/api/learning/knowledge/harvest-run")
-def run_channel_knowledge_harvest(payload: dict | None = None):
+def run_channel_knowledge_harvest(request: Request, payload: dict | None = None):
     """Chạy thu hoạch toàn bộ nguồn đang bật cho 1 kênh (hoặc toàn hệ thống nếu để trống channel_id)."""
     from shared.core.knowledge_harvester import KnowledgeHarvester
 
     channel_id = str((payload or {}).get("channel_id") or "").strip() or None
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        if not channel_id:
+            raise HTTPException(status_code=400, detail="Vui lòng chọn kênh của bạn để thu hoạch.")
+        assert_channel_access(user, channel_id)
     background = bool((payload or {}).get("background", False))
     if background:
         return _start_harvest_job(
@@ -316,6 +366,7 @@ def run_channel_knowledge_harvest(payload: dict | None = None):
 
 @router.get("/api/learning/decision-logs")
 def list_video_decision_logs(
+    request: Request,
     channel_id: str = "",
     experiment_id: str = "",
     outcome_status: str = "",
@@ -326,28 +377,43 @@ def list_video_decision_logs(
     """Danh sách nhật ký quyết định cho từng video (bài báo -> prompt/RAG -> kịch bản -> media -> experiment -> kết quả)."""
     from shared.core.runtime.decision_log import VideoDecisionLogStore
 
+    user = get_request_user(request)
+    if channel_id:
+        assert_channel_access(user, channel_id)
     store = VideoDecisionLogStore()
     if auto_sync:
         try:
             store.sync_from_ledger_and_analytics(channel_id=channel_id or None, limit=limit)
         except Exception:
             pass
-    return store.list_decisions(
+    res = store.list_decisions(
         channel_id=channel_id or None,
         experiment_id=experiment_id or None,
         outcome_status=outcome_status or None,
         query=q,
         limit=limit,
     )
+    if user is not None and not is_admin_user(user) and isinstance(res, dict) and isinstance(res.get("items"), list):
+        filtered = [
+            it for it in res["items"]
+            if can_access_channel(user, str((it or {}).get("channel_id") or ""))
+        ]
+        res = {**res, "items": filtered, "total": len(filtered)}
+    return res
 
 
 @router.post("/api/learning/decision-logs/sync")
-def sync_video_decision_logs(payload: dict | None = None):
+def sync_video_decision_logs(request: Request, payload: dict | None = None):
     """Đồng bộ sổ cái sản xuất (Production Ledger), production jobs và số liệu TikTok Analytics vào Nhật Ký Quyết Định."""
     from shared.core.runtime.decision_log import VideoDecisionLogStore
 
+    user = get_request_user(request)
     body = payload or {}
     channel_id = str(body.get("channel_id") or "").strip() or None
+    if user is not None and not is_admin_user(user):
+        if not channel_id:
+            raise HTTPException(status_code=400, detail="Vui lòng chọn kênh của bạn để đồng bộ.")
+        assert_channel_access(user, channel_id)
     limit = max(1, min(300, int(body.get("limit") or 120)))
     try:
         res = VideoDecisionLogStore().sync_from_ledger_and_analytics(
@@ -360,24 +426,26 @@ def sync_video_decision_logs(payload: dict | None = None):
 
 
 @router.get("/api/learning/decision-logs/{decision_id}")
-def get_video_decision_log_detail(decision_id: str):
+def get_video_decision_log_detail(decision_id: str, request: Request):
     """Mở một video cụ thể và xem toàn bộ lịch sử sản xuất 7 phần (P5 #25)."""
     from shared.core.runtime.decision_log import VideoDecisionLogStore
 
     item = VideoDecisionLogStore().get_decision(decision_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy nhật ký quyết định '{decision_id}'.")
+    assert_channel_access(get_request_user(request), str(item.get("channel_id") or ""))
     return {"status": "success", "decision": item}
 
 
 @router.post("/api/learning/decision-logs")
-def upsert_video_decision_log(payload: dict):
+def upsert_video_decision_log(payload: dict, request: Request):
     """Ghi hoặc cập nhật nhật ký quyết định cho một video."""
     from shared.core.runtime.decision_log import VideoDecisionLogStore
 
     channel_id = str(payload.get("channel_id") or "").strip()
     if not channel_id:
         raise HTTPException(status_code=400, detail="Thiếu channel_id.")
+    assert_channel_access(get_request_user(request), channel_id)
     try:
         item = VideoDecisionLogStore().record_decision(
             channel_id=channel_id,
@@ -416,12 +484,19 @@ def upsert_video_decision_log(payload: dict):
 
 
 @router.patch("/api/learning/decision-logs/{decision_id}/metrics")
-def update_video_decision_log_metrics(decision_id: str, payload: dict):
+def update_video_decision_log_metrics(decision_id: str, payload: dict, request: Request):
     """Cập nhật kết quả thực tế sau khi đăng (views, retention, completion, shares, saves, follows) cho 1 video."""
     from shared.core.runtime.decision_log import VideoDecisionLogStore
 
+    store = VideoDecisionLogStore()
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        existing = store.get_decision(decision_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy nhật ký quyết định '{decision_id}'.")
+        assert_channel_access(user, str(existing.get("channel_id") or ""))
     try:
-        item = VideoDecisionLogStore().update_post_publish_metrics(decision_id, payload)
+        item = store.update_post_publish_metrics(decision_id, payload)
         return {"status": "success", "decision": item}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

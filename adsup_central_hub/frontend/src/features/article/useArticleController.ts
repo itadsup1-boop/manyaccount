@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { articleApi } from '../../api/articleApi';
 import { channelsApi } from '../../api/channelsApi';
+import { useAuth } from '../../context/AuthContext';
 import {
   DEFAULT_ARTICLE_CONFIG,
   normalizeContentProfile,
@@ -10,6 +11,7 @@ import {
 } from './types';
 
 export function useArticleController() {
+  const { isAdmin, user } = useAuth();
   const [activeTab, setActiveTab] = useState<ArticleTabId>('pipeline');
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>(['[Hệ thống] Sẵn sàng khởi động Tool Tin Tức...']);
@@ -23,6 +25,7 @@ export function useArticleController() {
   const [processedDuplicates, setProcessedDuplicates] = useState<any[]>([]);
 
   const [sources, setSources] = useState<any[]>([]);
+  const [sourcesLoading, setSourcesLoading] = useState<boolean>(true);
   const [uniqueChannels, setUniqueChannels] = useState<string[]>([]);
   const [newSource, setNewSource] = useState({ id_tiktok: '-- Chọn kênh --', category_url: '' });
 
@@ -32,47 +35,82 @@ export function useArticleController() {
   const [aiProvider, setAiProvider] = useState<string>('chatgpt');
 
   useEffect(() => {
+    if (!isAdmin) return;
     articleApi
       .getAiProvider()
       .then((data) => {
         if (data.provider) setAiProvider(data.provider);
       })
       .catch(() => {});
-  }, []);
+  }, [isAdmin]);
 
   const handleSetAiProvider = (provider: string) => {
+    if (!isAdmin) return;
     setAiProvider(provider);
     articleApi.setAiProvider(provider).catch(() => {});
   };
 
   const handleOpenGeminiChrome = () => {
+    if (!isAdmin) return;
     articleApi.openGeminiChrome().catch(() => {});
   };
 
-  const fetchSources = () => {
-    Promise.all([
-      articleApi.getSources().catch(() => ({ error: true })),
-      channelsApi.getRegistered().catch(() => ({ items: [] })),
-    ])
-      .then(([data, regData]) => {
+  const fetchSources = (retryCount = 0) => {
+    setSourcesLoading(true);
+    const ownedIds = (user?.owned_channels || []).filter(Boolean);
+    const defaultAdminChannels = isAdmin ? ['Adsupnews'] : [];
+
+    // Fetch article sources directly so channels/sources render immediately without waiting on getRegistered()
+    articleApi
+      .getSources()
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setSources(data);
+          setUniqueChannels((prev) =>
+            Array.from(
+              new Set([
+                ...defaultAdminChannels,
+                ...ownedIds,
+                ...prev,
+                ...data.map((item: any) => String(item.id_tiktok || '').trim()).filter(Boolean),
+              ]),
+            ),
+          );
+          setSourcesLoading(false);
+        } else if (retryCount < 1) {
+          window.setTimeout(() => fetchSources(retryCount + 1), 800);
+        } else {
+          setUniqueChannels((prev) =>
+            Array.from(new Set([...defaultAdminChannels, ...ownedIds, ...prev])),
+          );
+          setSourcesLoading(false);
+        }
+      })
+      .catch(() => {
+        if (retryCount < 1) {
+          window.setTimeout(() => fetchSources(retryCount + 1), 800);
+        } else {
+          setUniqueChannels((prev) =>
+            Array.from(new Set([...defaultAdminChannels, ...ownedIds, ...prev])),
+          );
+          setSourcesLoading(false);
+        }
+      });
+
+    // Also merge registered channels asynchronously in background
+    channelsApi
+      .getRegistered()
+      .then((regData) => {
         const registeredIds = (regData?.items || [])
           .map((item: any) => String(item.channel_id || '').trim())
           .filter(Boolean);
-        if (Array.isArray(data)) {
-          setSources(data);
-          const channels = Array.from(
-            new Set([
-              'Adsupnews',
-              ...registeredIds,
-              ...data.map((item: any) => item.id_tiktok).filter(Boolean),
-            ]),
+        if (registeredIds.length > 0 || defaultAdminChannels.length > 0 || ownedIds.length > 0) {
+          setUniqueChannels((prev) =>
+            Array.from(new Set([...defaultAdminChannels, ...ownedIds, ...prev, ...registeredIds])),
           );
-          setUniqueChannels(channels as string[]);
-        } else if (registeredIds.length > 0) {
-          setUniqueChannels(Array.from(new Set(['Adsupnews', ...registeredIds])));
         }
       })
-      .catch(console.error);
+      .catch(() => {});
 
     articleApi
       .getLibrary()
@@ -84,7 +122,7 @@ export function useArticleController() {
 
   useEffect(() => {
     fetchSources();
-  }, []);
+  }, [isAdmin, user?.username]);
 
   const handleChannelChange = (channel: string) => {
     setSelectedChannel(channel);
@@ -267,7 +305,7 @@ export function useArticleController() {
     if (activeTab === 'history') {
       fetchProcessedLinks();
     }
-    if (activeTab === 'prompt') {
+    if (activeTab === 'prompt' && isAdmin) {
       articleApi
         .getPrompt()
         .then((data) => {
@@ -275,7 +313,7 @@ export function useArticleController() {
         })
         .catch(console.error);
     }
-  }, [activeTab]);
+  }, [activeTab, isAdmin]);
 
   const handleSavePrompt = () => {
     articleApi
@@ -304,6 +342,7 @@ export function useArticleController() {
     processedLoading,
     processedDuplicates,
     sources,
+    sourcesLoading,
     uniqueChannels,
     newSource,
     setNewSource,

@@ -4,6 +4,8 @@ import { Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react';
 interface ArticlePipelineTabProps {
   uniqueChannels: string[];
   sources: any[];
+  sourcesLoading?: boolean;
+  isAdmin?: boolean;
   newSource: { id_tiktok: string; category_url: string };
   setNewSource: (next: { id_tiktok: string; category_url: string }) => void;
   isRunning: boolean;
@@ -22,6 +24,8 @@ interface ArticlePipelineTabProps {
 export function ArticlePipelineTab({
   uniqueChannels,
   sources,
+  sourcesLoading = false,
+  isAdmin = true,
   newSource,
   setNewSource,
   isRunning,
@@ -83,9 +87,15 @@ export function ArticlePipelineTab({
         </div>
 
         <div style={{ marginTop: '1rem' }}>
-          {uniqueChannels.length === 0 ? (
+          {sourcesLoading && uniqueChannels.length === 0 ? (
             <p style={{ color: 'var(--text-secondary)' }}>
-              (Chưa có dữ liệu. Hãy đảm bảo Database đã kết nối.)
+              ⏳ Đang tải danh sách kênh và nguồn tin...
+            </p>
+          ) : uniqueChannels.length === 0 ? (
+            <p style={{ color: 'var(--text-secondary)' }}>
+              {isAdmin
+                ? '(Chưa có dữ liệu. Hãy bấm Làm mới hoặc kiểm tra kết nối Database.)'
+                : 'Bạn chưa có kênh riêng nào. Hãy vào mục Đăng Ký Kênh Mới để tạo kênh đầu tiên.'}
             </p>
           ) : (
             uniqueChannels.map((channel) => (

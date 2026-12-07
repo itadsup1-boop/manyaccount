@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 
 import {
   buildSuggestedContentProfile,
@@ -13,6 +14,7 @@ import { fetchScheduleConfig, saveScheduleConfig } from './systemConfigApi';
 const AUTO_REMIX_ENABLED = false;
 
 export function useTikTokController() {
+  const { isAdmin } = useAuth();
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>(['[Matrix Bot] Sẵn sàng hoạt động...']);
@@ -56,26 +58,29 @@ export function useTikTokController() {
   };
 
   const loadSystemConfigs = () => {
+    if (!isAdmin) return;
     void reloadSchedule();
 
-    fetch(`/api/system/config/api_settings`)
-      .then(res => res.json())
-      .then(data => {
+    fetch(`/api/system/config/api_settings`, { credentials: 'same-origin' })
+      .then((res): Promise<any> => (res.ok ? res.json() : Promise.resolve({})))
+      .then((data: any) => {
         if (data.ai_studio_url !== undefined) setApiSettings(data);
-      });
+      })
+      .catch(() => {});
 
-    fetch(`/api/ai/provider`)
-      .then(res => res.json())
-      .then(data => {
+    fetch(`/api/ai/provider`, { credentials: 'same-origin' })
+      .then((res): Promise<any> => (res.ok ? res.json() : Promise.resolve({})))
+      .then((data: any) => {
         if (data.provider) setAiProvider(data.provider);
       })
       .catch(() => {});
   };
 
   const fetchTikTokLogs = () => {
-    fetch(`/api/tiktok/logs`)
-      .then(res => res.json())
-      .then(data => {
+    if (!isAdmin) return;
+    fetch(`/api/tiktok/logs`, { credentials: 'same-origin' })
+      .then((res): Promise<any> => (res.ok ? res.json() : Promise.resolve({})))
+      .then((data: any) => {
         if (data.logs) setLogs(data.logs);
         if (data.is_running !== undefined) setIsRunning(data.is_running);
       })
@@ -83,9 +88,10 @@ export function useTikTokController() {
   };
 
   const fetchCloneLogs = () => {
-    fetch(`/api/tiktok/clone/logs`)
-      .then(res => res.json())
-      .then(data => {
+    if (!isAdmin) return;
+    fetch(`/api/tiktok/clone/logs`, { credentials: 'same-origin' })
+      .then((res): Promise<any> => (res.ok ? res.json() : Promise.resolve({})))
+      .then((data: any) => {
         if (data.logs) setCloneLogs(data.logs);
         if (data.is_running !== undefined) setIsCloneRunning(data.is_running);
       })
@@ -100,6 +106,7 @@ export function useTikTokController() {
 
   useEffect(() => {
     fetchAccounts();
+    if (!isAdmin) return;
     loadSystemConfigs();
     fetchTikTokLogs();
     fetchCloneLogs();
@@ -110,7 +117,7 @@ export function useTikTokController() {
       void reloadSchedule();
     }, 15_000);
     return () => window.clearInterval(scheduleRefresh);
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!isRunning) return;

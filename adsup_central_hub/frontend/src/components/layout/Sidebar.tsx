@@ -25,12 +25,16 @@ import {
   BarChart3,
   UserPlus,
   ListChecks,
+  UserCog,
+  ShieldCheck,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 
 interface MenuSubItem {
   tabId: string;
   label: string;
   icon: React.ElementType;
+  adminOnly?: boolean;
 }
 
 interface ToolGroup {
@@ -39,6 +43,7 @@ interface ToolGroup {
   title: string;
   icon: React.ElementType;
   color: string;
+  adminOnly?: boolean;
   subItems: MenuSubItem[];
 }
 
@@ -75,7 +80,7 @@ const TOOL_GROUPS: ToolGroup[] = [
       { tabId: 'sources', label: 'Nguồn Bài Báo', icon: FileText },
       { tabId: 'content', label: 'Chỉ Đạo Nội Dung', icon: Target },
       { tabId: 'display', label: 'Chữ Trên Video', icon: Type },
-      { tabId: 'prompt', label: 'Cấu Hình Prompt', icon: BrainCircuit },
+      { tabId: 'prompt', label: 'Cấu Hình Prompt', icon: BrainCircuit, adminOnly: true },
       { tabId: 'voice', label: 'Cấu Hình Voice', icon: Mic },
     ],
   },
@@ -92,7 +97,7 @@ const TOOL_GROUPS: ToolGroup[] = [
       { tabId: 'group-review', label: 'Chờ Duyệt Group', icon: ClipboardCheck },
       { tabId: 'content', label: 'Chỉ Đạo Nội Dung', icon: Target },
       { tabId: 'display', label: 'Chữ Trên Video', icon: Type },
-      { tabId: 'voice', label: 'Cấu Hình Voice', icon: Mic },
+      { tabId: 'voice', label: 'Cấu Hình Voice', icon: Mic, adminOnly: true },
     ],
   },
   {
@@ -101,6 +106,7 @@ const TOOL_GROUPS: ToolGroup[] = [
     title: 'Video Của Nhà Báo',
     icon: PlayCircle,
     color: '#dc2626',
+    adminOnly: true,
     subItems: [
       { tabId: 'pipeline', label: 'Pipeline & Quét Thử', icon: Workflow },
       { tabId: 'config', label: 'Nguồn Báo & Phân Kênh', icon: Settings },
@@ -118,7 +124,7 @@ const TOOL_GROUPS: ToolGroup[] = [
       { tabId: 'accounts', label: 'Quản Lý Tài Khoản', icon: UsersRound },
       { tabId: 'channels', label: 'Danh Sách Kênh', icon: Rss },
       { tabId: 'content', label: 'Chỉ Đạo Nội Dung', icon: Target },
-      { tabId: 'api', label: 'Cấu Hình API & Bot', icon: Settings },
+      { tabId: 'api', label: 'Cấu Hình API & Bot', icon: Settings, adminOnly: true },
     ],
   },
   {
@@ -127,6 +133,7 @@ const TOOL_GROUPS: ToolGroup[] = [
     title: 'Tool Video Affiliate',
     icon: ShoppingBag,
     color: '#d97706',
+    adminOnly: true,
     subItems: [
       { tabId: 'media', label: 'Quản Lý Kho Media', icon: FolderOpen },
       { tabId: 'grok', label: 'Phân Tích Motion Grok', icon: BrainCircuit },
@@ -150,22 +157,50 @@ const TOOL_GROUPS: ToolGroup[] = [
     title: 'Sơ Đồ Luồng (n8n)',
     icon: Workflow,
     color: '#0891b2',
+    adminOnly: true,
     subItems: [
       { tabId: 'map', label: 'Toàn Cảnh Quy Trình', icon: Workflow },
+    ],
+  },
+  {
+    id: 'account',
+    basePath: '/account',
+    title: 'Tài Khoản & Cấu Hình',
+    icon: UserCog,
+    color: '#475569',
+    subItems: [
+      { tabId: 'profile', label: 'Hồ Sơ, Drive & Mật Khẩu', icon: UserCog },
+    ],
+  },
+  {
+    id: 'admin-users',
+    basePath: '/admin/users',
+    title: 'Quản Lý Tài Khoản',
+    icon: ShieldCheck,
+    color: '#1d4ed8',
+    adminOnly: true,
+    subItems: [
+      { tabId: 'users', label: 'User & Phân Quyền Kênh', icon: ShieldCheck },
     ],
   },
 ];
 
 export default function Sidebar() {
+  const { isAdmin } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const currentPath = location.pathname;
   const searchParams = new URLSearchParams(location.search);
   const currentTab = searchParams.get('tab');
 
-  // Open group state (expand current active tool by default)
+  const visibleGroups = TOOL_GROUPS.filter((g) => !g.adminOnly || isAdmin).map((g) => ({
+    ...g,
+    subItems: g.subItems.filter((sub) => !sub.adminOnly || isAdmin),
+  }));
+
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     stats: currentPath.includes('/stats'),
+    channels: currentPath.includes('/channels'),
     article: currentPath.includes('/article') || currentPath === '/',
     facebook: currentPath.includes('/facebook'),
     'news-videos': currentPath.includes('/news-videos') || currentPath.includes('/vnego'),
@@ -173,6 +208,8 @@ export default function Sidebar() {
     affiliate: currentPath.includes('/affiliate'),
     learning: currentPath.includes('/learning'),
     flow: currentPath.includes('/flow'),
+    account: currentPath.includes('/account'),
+    'admin-users': currentPath.includes('/admin/users'),
   });
 
   const toggleGroup = (groupId: string, basePath: string) => {
@@ -180,7 +217,6 @@ export default function Sidebar() {
       ...prev,
       [groupId]: !prev[groupId],
     }));
-    // If clicking main tool, navigate to its base route if not already there
     if (!currentPath.includes(basePath)) {
       navigate(basePath);
     }
@@ -194,7 +230,7 @@ export default function Sidebar() {
       </div>
 
       <nav className="sidebar-white__nav">
-        {TOOL_GROUPS.map((group) => {
+        {visibleGroups.map((group) => {
           const GroupIcon = group.icon;
           const isGroupActive = currentPath.includes(group.basePath);
           const isOpen = !!openGroups[group.id];
@@ -204,7 +240,6 @@ export default function Sidebar() {
               key={group.id}
               className={`tool-dropdown-group ${isOpen ? 'is-open' : ''} ${isGroupActive ? 'is-active' : ''}`}
             >
-              {/* Main Tool Button (Header) */}
               <div
                 className={`tool-dropdown-header ${isGroupActive ? 'active-header' : ''}`}
                 onClick={() => toggleGroup(group.id, group.basePath)}
@@ -233,12 +268,14 @@ export default function Sidebar() {
                 </button>
               </div>
 
-              {/* Dropdown Sub-Items */}
               {isOpen && (
                 <div className="tool-dropdown-subitems">
                   {group.subItems.map((sub) => {
                     const SubIcon = sub.icon;
-                    const subUrl = `${group.basePath}?tab=${sub.tabId}`;
+                    const subUrl =
+                      group.id === 'account' || group.id === 'admin-users'
+                        ? group.basePath
+                        : `${group.basePath}?tab=${sub.tabId}`;
                     const isSubActive =
                       isGroupActive &&
                       (currentTab === sub.tabId || (!currentTab && sub.tabId === group.subItems[0].tabId));
@@ -262,7 +299,7 @@ export default function Sidebar() {
       </nav>
 
       <div className="sidebar-white__footer">
-        <p>Adsup Hub v3.0 • Clean White UI</p>
+        <p>Adsup Hub v3.5 • {isAdmin ? 'Admin Mode' : 'Customer Workspace'}</p>
       </div>
     </aside>
   );

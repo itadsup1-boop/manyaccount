@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 
 from dotenv import load_dotenv
 
@@ -56,6 +57,23 @@ if supabase_client is None:
         print("Using shared Supabase client; set SUPABASE_KEY in .env to override it.")
     except Exception as e:
         print(f"Shared Supabase client unavailable: {e}")
+
+SUPABASE_LOCK = threading.RLock()
+
+
+def run_supabase_query(fn, *, retries: int = 2):
+    """Execute a synchronous Supabase query under a lock with automatic retry on transient HTTP drops."""
+    last_err = None
+    for attempt in range(max(1, retries)):
+        try:
+            with SUPABASE_LOCK:
+                return fn()
+        except Exception as exc:
+            last_err = exc
+            if attempt + 1 >= retries:
+                raise
+    raise last_err
+
 
 facebook_auth_manager = FacebookAuthManager(PROJECT_ROOT)
 facebook_group_review_service = FacebookGroupReviewService(
@@ -137,6 +155,8 @@ __all__ = [
     "QUALITY_LOG_PATH",
     "SUPABASE_URL",
     "SUPABASE_KEY",
+    "SUPABASE_LOCK",
+    "run_supabase_query",
     "supabase_client",
     "facebook_auth_manager",
     "facebook_group_review_service",

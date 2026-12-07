@@ -253,15 +253,21 @@ class ChannelOnboardingTests(unittest.TestCase):
     def test_channels_api_routes_respond(self):
         from fastapi.testclient import TestClient
         from adsup_central_hub.backend.main import app
+        from adsup_central_hub.backend.core.auth_service import (
+            create_session_token,
+            ensure_auth_store,
+        )
 
+        ensure_auth_store()
+        headers = {"Authorization": f"Bearer {create_session_token('admin')}"}
         client = TestClient(app)
-        opt_resp = client.get("/api/channels/onboarding/options")
+        opt_resp = client.get("/api/channels/onboarding/options", headers=headers)
         self.assertEqual(opt_resp.status_code, 200)
         opt_data = opt_resp.json()
         self.assertIn("existing_channels", opt_data)
         self.assertIn("available_fonts", opt_data)
 
-        reg_resp = client.get("/api/channels/registered")
+        reg_resp = client.get("/api/channels/registered", headers=headers)
         self.assertEqual(reg_resp.status_code, 200)
         reg_data = reg_resp.json()
         self.assertIn("items", reg_data)

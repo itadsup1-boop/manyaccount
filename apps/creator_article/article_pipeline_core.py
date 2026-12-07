@@ -393,7 +393,11 @@ class ArticlePipelineCore:
         channels_arg = None
         if "--channels" in sys.argv:
             idx = sys.argv.index("--channels")
-            channels_arg = sys.argv[idx + 1].split(",")
+            channels_arg = {
+                c.strip().lstrip("@").lower()
+                for c in sys.argv[idx + 1].split(",")
+                if c.strip()
+            }
 
         channels_map: dict[str, list[dict]] = {}
         ordered_sources = sorted(
@@ -406,7 +410,7 @@ class ArticlePipelineCore:
         )
         for source in ordered_sources:
             tid = source["id_tiktok"]
-            if channels_arg and tid not in channels_arg:
+            if channels_arg is not None and str(tid or "").strip().lstrip("@").lower() not in channels_arg:
                 continue
             channels_map.setdefault(tid, []).append(source)
 

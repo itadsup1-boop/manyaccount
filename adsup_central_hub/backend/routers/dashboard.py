@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import json
 import os
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
+from adsup_central_hub.backend.core.auth_service import (
+    allowed_channels_for_user,
+    assert_channel_access,
+    get_request_user,
+    is_admin_user,
+)
 from adsup_central_hub.backend.core.deps import (
     PERFORMANCE_DB_PATH,
     PROJECT_ROOT,
     QUALITY_LOG_PATH,
 )
-from adsup_central_hub.backend.core.process_manager import running_process_count
+from adsup_central_hub.backend.core.process_manager import (
+    running_process_count,
+    running_process_count_for_prefix,
+)
 from shared.core.performance_dashboard import (
     dashboard_compat_stats,
     load_performance_dashboard,
@@ -33,31 +42,43 @@ def _load_dashboard(**filters):
 
 @router.get("/api/dashboard/performance")
 def get_dashboard_performance(
+    request: Request,
     start_date: str = "",
     end_date: str = "",
     channel_id: str = "",
     measurement_window: str = "",
     min_samples: int = Query(default=30, ge=1, le=1000),
 ):
+    user = get_request_user(request)
+    if channel_id:
+        assert_channel_access(user, channel_id)
+    allowed = allowed_channels_for_user(user)
     return _load_dashboard(
         start_date=start_date,
         end_date=end_date,
         channel_id=channel_id,
         measurement_window=measurement_window,
         min_samples=min_samples,
+        allowed_channels=allowed,
     )
 
 
 @router.get("/api/dashboard/pipeline-errors")
 def get_dashboard_pipeline_errors(
+    request: Request,
     start_date: str = "",
     end_date: str = "",
     channel_id: str = "",
 ):
+    user = get_request_user(request)
+    if channel_id:
+        assert_channel_access(user, channel_id)
+    allowed = allowed_channels_for_user(user)
     dashboard = _load_dashboard(
         start_date=start_date,
         end_date=end_date,
         channel_id=channel_id,
+        allowed_channels=allowed,
     )
     return {
         "generated_at": dashboard["generated_at"],
@@ -67,11 +88,17 @@ def get_dashboard_pipeline_errors(
 
 
 @router.get("/api/dashboard/stats")
-def get_dashboard_stats():
-    dashboard = _load_dashboard()
+def get_dashboard_stats(request: Request):
+    user = get_request_user(request)
+    allowed = allowed_channels_for_user(user)
+    dashboard = _load_dashboard(allowed_channels=allowed)
+    if user is None or is_admin_user(user):
+        active_tools = running_process_count()
+    else:
+        active_tools = running_process_count_for_prefix(f"user:{user['username']}:")
     return dashboard_compat_stats(
         dashboard,
-        active_tools=running_process_count(),
+        active_tools=active_tools,
     )
 
 
@@ -129,8 +156,10 @@ def get_workflow_live_stats():
 
 
 @router.get("/api/stats/production")
-def get_production_stats(force: bool = False):
+def get_production_stats(request: Request, force: bool = False):
     """Thống kê sản lượng realtime (Hôm nay & Toàn thời gian) theo từng kênh và từng nguồn."""
     from shared.core.production_stats import get_live_production_stats
 
-    return get_live_production_stats(PROJECT_ROOT, force=force)
+    user = get_request_user(request)
+    allowed = allowed_channels_for_user(user)
+    return get_live_production_stats(PROJECT_ROOT, force=force, allowed_channels=allowed)

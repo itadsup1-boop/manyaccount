@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { channelsApi } from '../../api/channelsApi';
 import { facebookApi } from '../../api/facebookApi';
+import { useAuth } from '../../context/AuthContext';
 import {
   FACEBOOK_DEFAULT_CHANNEL_ID,
   FACEBOOK_PRESET_CHANNELS,
@@ -14,6 +15,7 @@ import { useFacebookChannelConfig } from './useFacebookChannelConfig';
 import { useFacebookViaAuth } from './useFacebookViaAuth';
 
 export function useFacebookController() {
+  const { isAdmin, user } = useAuth();
   const [activeTab, setActiveTab] = useState<FacebookTab>('pipeline');
   const pageLogRef = useRef<HTMLDivElement>(null);
   const groupLogRef = useRef<HTMLDivElement>(null);
@@ -32,18 +34,22 @@ export function useFacebookController() {
   const [promptContent, setPromptContent] = useState('');
   const [editingSourceId, setEditingSourceId] = useState<number | null>(null);
   const [newSource, setNewSource] = useState<FacebookNewSourceForm>({
-    id_tiktok: FACEBOOK_DEFAULT_CHANNEL_ID,
+    id_tiktok: isAdmin ? FACEBOOK_DEFAULT_CHANNEL_ID : (user?.owned_channels?.[0] || ''),
     source_name: '',
     source_url: '',
     max_video_age_hours: 48,
     delogo: '',
     hide_chrome: false,
   });
-  const [selectedPageChannels, setSelectedPageChannels] = useState<string[]>([
-    FACEBOOK_DEFAULT_CHANNEL_ID,
-  ]);
-  const [runPageChannels, setRunPageChannels] = useState<string[]>([...FACEBOOK_PRESET_CHANNELS]);
-  const [runGroupChannels, setRunGroupChannels] = useState<string[]>([...FACEBOOK_PRESET_CHANNELS]);
+  const [selectedPageChannels, setSelectedPageChannels] = useState<string[]>(
+    isAdmin ? [FACEBOOK_DEFAULT_CHANNEL_ID] : (user?.owned_channels?.[0] ? [user.owned_channels[0]] : []),
+  );
+  const [runPageChannels, setRunPageChannels] = useState<string[]>(
+    isAdmin ? [...FACEBOOK_PRESET_CHANNELS] : [...(user?.owned_channels || [])],
+  );
+  const [runGroupChannels, setRunGroupChannels] = useState<string[]>(
+    isAdmin ? [...FACEBOOK_PRESET_CHANNELS] : [...(user?.owned_channels || [])],
+  );
   const [pageRows, setPageRows] = useState<FacebookPageRow[]>([{ source_name: '', source_url: '' }]);
   const [pageFilterChannel, setPageFilterChannel] = useState<string>('ALL');
   const [articleChannels, setArticleChannels] = useState<string[]>([]);
@@ -55,7 +61,8 @@ export function useFacebookController() {
 
   const uniqueChannels = Array.from(
     new Set([
-      ...FACEBOOK_PRESET_CHANNELS,
+      ...(isAdmin ? FACEBOOK_PRESET_CHANNELS : []),
+      ...(user?.owned_channels || []).filter(Boolean),
       ...articleChannels.filter(Boolean),
       ...sources.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
       ...groupSources.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
@@ -70,7 +77,8 @@ export function useFacebookController() {
           setSources(data);
           const channels = Array.from(
             new Set([
-              FACEBOOK_DEFAULT_CHANNEL_ID,
+              ...(isAdmin ? [FACEBOOK_DEFAULT_CHANNEL_ID] : []),
+              ...(user?.owned_channels || []).filter(Boolean),
               ...data.map((source: any) => getFacebookChannelId(source)).filter(Boolean),
             ]),
           ) as string[];
@@ -80,7 +88,7 @@ export function useFacebookController() {
         }
       })
       .catch(console.error);
-  }, [handleChannelSelect, selectedChannel]);
+  }, [handleChannelSelect, isAdmin, selectedChannel, user?.owned_channels]);
 
   const fetchGroupSources = useCallback(() => {
     facebookApi
@@ -112,12 +120,14 @@ export function useFacebookController() {
       })
       .catch(() => {});
 
-    facebookApi
-      .getPrompt()
-      .then((data) => {
-        if (data.content !== undefined) setPromptContent(data.content);
-      })
-      .catch(console.error);
+    if (isAdmin) {
+      facebookApi
+        .getPrompt()
+        .then((data) => {
+          if (data.content !== undefined) setPromptContent(data.content);
+        })
+        .catch(() => {});
+    }
 
     const interval = setInterval(() => {
       facebookApi
@@ -140,7 +150,7 @@ export function useFacebookController() {
       fetchFacebookAuth();
     }, 1000);
     return () => clearInterval(interval);
-  }, [fetchFacebookAuth, fetchGroupSources, fetchSources, fetchVoiceConfig]);
+  }, [fetchFacebookAuth, fetchGroupSources, fetchSources, fetchVoiceConfig, isAdmin]);
 
   useEffect(() => {
     if (pageLogRef.current) pageLogRef.current.scrollTop = pageLogRef.current.scrollHeight;

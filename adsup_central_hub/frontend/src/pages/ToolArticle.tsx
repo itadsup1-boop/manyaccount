@@ -1,4 +1,5 @@
-import { ShieldAlert } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { PlusCircle } from 'lucide-react';
 import ImportJsonPanel from '../features/article/components/importJson/ImportJsonPanel';
 import { useAuth } from '../context/AuthContext';
 import { ArticleChromeTab } from '../features/article/components/ArticleChromeTab';
@@ -20,31 +21,35 @@ export default function ToolArticle() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '10px' }}>
         <h2 className="page-title" style={{ margin: 0 }}>Tool Video Tin Tức Tự Động</h2>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 10px' }}>
-          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>🤖 AI Engine:</span>
-          <button
-            type="button"
-            className={`btn ${ctrl.aiProvider === 'chatgpt' ? 'btn-primary' : 'btn-ghost'}`}
-            style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
-            onClick={() => ctrl.handleSetAiProvider('chatgpt')}
-          >
-            ChatGPT
-          </button>
-          <button
-            type="button"
-            className={`btn ${ctrl.aiProvider === 'gemini' ? 'btn-primary' : 'btn-ghost'}`}
-            style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
-            onClick={() => ctrl.handleSetAiProvider('gemini')}
-          >
-            Gemini (Web)
-          </button>
-        </div>
+        {isAdmin && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 10px' }}>
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>🤖 AI Engine:</span>
+            <button
+              type="button"
+              className={`btn ${ctrl.aiProvider === 'chatgpt' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
+              onClick={() => ctrl.handleSetAiProvider('chatgpt')}
+            >
+              ChatGPT
+            </button>
+            <button
+              type="button"
+              className={`btn ${ctrl.aiProvider === 'gemini' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
+              onClick={() => ctrl.handleSetAiProvider('gemini')}
+            >
+              Gemini (Web)
+            </button>
+          </div>
+        )}
       </div>
 
-      {!isAdmin && (
-        <div style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', marginBottom: '1rem', padding: '0.75rem 1rem', borderRadius: '10px', color: '#93c5fd', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <ShieldAlert size={18} />
-          <span>Bạn đang ở chế độ <strong>Người dùng (User Role)</strong>. Các thao tác điều khiển bot, đổi AI Engine hoặc sửa cấu hình chỉ dành cho Admin.</span>
+      {!isAdmin && !ctrl.sourcesLoading && ctrl.uniqueChannels.length === 0 && (
+        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '10px', color: '#1e40af', fontSize: '0.88rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+          <span>Bạn chưa có kênh riêng nào. Hãy tạo kênh đầu tiên để bắt đầu quản lý nguồn báo và tự động dựng video.</span>
+          <Link to="/channels" className="btn btn-primary" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}>
+            <PlusCircle size={15} /> Đăng Ký Kênh Mới
+          </Link>
         </div>
       )}
 
@@ -56,7 +61,9 @@ export default function ToolArticle() {
         <button className={`tab-header ${ctrl.activeTab === 'visual' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('visual')}>🎨 Căn chỉnh Text</button>
         <button className={`tab-header ${ctrl.activeTab === 'profile' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('profile')}>🎯 Chỉ đạo nội dung</button>
         <button className={`tab-header ${ctrl.activeTab === 'assets' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('assets')}>🖼️ Frame & Logo</button>
-        <button className={`tab-header ${ctrl.activeTab === 'prompt' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('prompt')}>🧠 Prompt</button>
+        {isAdmin && (
+          <button className={`tab-header ${ctrl.activeTab === 'prompt' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('prompt')}>🧠 Prompt</button>
+        )}
       </div>
 
       <div className="tabs-container">
@@ -64,13 +71,15 @@ export default function ToolArticle() {
           <ArticlePipelineTab
             uniqueChannels={ctrl.uniqueChannels}
             sources={ctrl.sources}
+            sourcesLoading={ctrl.sourcesLoading}
+            isAdmin={isAdmin}
             newSource={ctrl.newSource}
             setNewSource={ctrl.setNewSource}
             isRunning={ctrl.isRunning}
             logs={ctrl.logs}
             terminalRef={ctrl.terminalRef}
             onAddSource={ctrl.handleAddSource}
-            onRefreshSources={ctrl.fetchSources}
+            onRefreshSources={() => ctrl.fetchSources()}
             onToggleActive={ctrl.handleToggleSourceActive}
             onToggleHideChrome={ctrl.handleToggleSourceHideChrome}
             onDeleteSource={ctrl.handleDeleteSource}
@@ -135,7 +144,7 @@ export default function ToolArticle() {
           />
         )}
 
-        {ctrl.activeTab === 'prompt' && (
+        {isAdmin && ctrl.activeTab === 'prompt' && (
           <ArticlePromptTab
             promptContent={ctrl.promptContent}
             setPromptContent={ctrl.setPromptContent}

@@ -1,4 +1,5 @@
 import { Newspaper, PlayCircle, Users, Video } from 'lucide-react';
+import { useAuth } from '../../../context/AuthContext';
 import {
   classifyFacebookUrls,
   splitUrlLines,
@@ -8,6 +9,7 @@ import {
 type Props = { controller: ChannelRegisterController };
 
 export default function StepMultiSources({ controller }: Props) {
+  const { isAdmin } = useAuth();
   const { sources, setSources } = controller;
   const tiktokUrls = splitUrlLines(sources.tiktok.urls);
   const fbSplit = classifyFacebookUrls(sources.facebook.urls);
@@ -205,37 +207,39 @@ export default function StepMultiSources({ controller }: Props) {
         )}
       </article>
 
-      {/* 4. News Videos (VNE-GO / DT360 / Tuoi Tre Video) */}
-      <article className={`ch-source-card ${sources.vnego.enabled ? 'is-enabled' : ''}`}>
-        <div className="ch-source-card__head">
-          <div className="ch-source-title">
-            <span className="ch-source-icon ch-source-icon--vnego"><PlayCircle size={18} /></span>
-            <div>
-              <h3>Video Nhà Báo (VNE-GO / Dân Trí DT360 / Tuổi Trẻ Video)</h3>
-              <p>Tự động phân luồng video thời sự từ các báo lớn về kênh mới theo Luật định tuyến ở Bước 1.</p>
+      {/* 4. News Videos (VNE-GO / DT360 / Tuoi Tre Video) — Admin only */}
+      {isAdmin && (
+        <article className={`ch-source-card ${sources.vnego.enabled ? 'is-enabled' : ''}`}>
+          <div className="ch-source-card__head">
+            <div className="ch-source-title">
+              <span className="ch-source-icon ch-source-icon--vnego"><PlayCircle size={18} /></span>
+              <div>
+                <h3>Video Nhà Báo (VNE-GO / Dân Trí DT360 / Tuổi Trẻ Video)</h3>
+                <p>Tự động phân luồng video thời sự từ các báo lớn về kênh mới theo Luật định tuyến ở Bước 1.</p>
+              </div>
             </div>
+            <label className="ch-switch">
+              <input
+                type="checkbox"
+                checked={sources.vnego.enabled}
+                onChange={(e) =>
+                  setSources({ ...sources, vnego: { enabled: e.target.checked } })
+                }
+              />
+              <span>{sources.vnego.enabled ? 'Bật' : 'Tắt'}</span>
+            </label>
           </div>
-          <label className="ch-switch">
-            <input
-              type="checkbox"
-              checked={sources.vnego.enabled}
-              onChange={(e) =>
-                setSources({ ...sources, vnego: { enabled: e.target.checked } })
-              }
-            />
-            <span>{sources.vnego.enabled ? 'Bật' : 'Tắt'}</span>
-          </label>
-        </div>
 
-        {sources.vnego.enabled && (
-          <div className="ch-source-card__body">
-            <p className="ch-vnego-info">
-              Khi bấm khởi tạo, kênh này sẽ tự động được thêm vào <code>enabled_channels</code> của{' '}
-              <strong>Video Nhà Báo</strong> và nhận video khớp với danh mục / từ khóa mạnh đã khai báo ở Bước 1.3.
-            </p>
-          </div>
-        )}
-      </article>
+          {sources.vnego.enabled && (
+            <div className="ch-source-card__body">
+              <p className="ch-vnego-info">
+                Khi bấm khởi tạo, kênh này sẽ tự động được thêm vào <code>enabled_channels</code> của{' '}
+                <strong>Video Nhà Báo</strong> và nhận video khớp với danh mục / từ khóa mạnh đã khai báo ở Bước 1.3.
+              </p>
+            </div>
+          )}
+        </article>
+      )}
     </div>
   );
 }

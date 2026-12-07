@@ -14,14 +14,16 @@ const TABS = [
 type Props = {
   activeTab: string;
   onChange: (tab: TikTokTabId) => void;
+  showApiTab?: boolean;
 };
 
-export default function TikTokTabs({ activeTab, onChange }: Props) {
+export default function TikTokTabs({ activeTab, onChange, showApiTab = true }: Props) {
+  const visibleTabs = showApiTab ? TABS : TABS.filter((t) => t.id !== 'api');
   return (
     <ToolTabs
       activeTab={activeTab as TikTokTabId}
       ariaLabel="Các mục Tool TikTok"
-      tabs={TABS}
+      tabs={visibleTabs}
       onChange={onChange}
     />
   );

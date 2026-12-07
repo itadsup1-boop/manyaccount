@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { channelsApi } from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import type {
   ChannelEditorialForm,
   ChannelIdentityForm,
@@ -49,10 +50,10 @@ const INITIAL_ROUTING: ChannelRoutingForm = {
 };
 
 const INITIAL_VOICE: ChannelVoiceForm = {
-  'Tích cực': '4b20075c-323d-4534-9875-87bc3bf8d85e',
-  'Trung tính': '4b20075c-323d-4534-9875-87bc3bf8d85e',
-  'Cảnh báo': '4b20075c-323d-4534-9875-87bc3bf8d85e',
-  'Đồng cảm': '4b20075c-323d-4534-9875-87bc3bf8d85e',
+  'Tích cực': '',
+  'Trung tính': '',
+  'Cảnh báo': '',
+  'Đồng cảm': '',
 };
 
 const INITIAL_VISUAL: ChannelVisualForm = {
@@ -152,6 +153,7 @@ function normalizePrimaryGoal(value: unknown): 'retention' | 'view' | 'comment' 
 }
 
 export function useChannelRegisterController() {
+  const { refreshUser, isAdmin } = useAuth();
   const [step, setStep] = useState<WizardStepId>('identity');
   const [options, setOptions] = useState<ChannelOnboardingOptions | null>(null);
   const [registered, setRegistered] = useState<RegisteredChannelSummary[]>([]);
@@ -167,7 +169,10 @@ export function useChannelRegisterController() {
   const [voice, setVoice] = useState<ChannelVoiceForm>(INITIAL_VOICE);
   const [visual, setVisual] = useState<ChannelVisualForm>(INITIAL_VISUAL);
   const [uploads, setUploads] = useState<ChannelUploadsForm>(INITIAL_UPLOADS);
-  const [sources, setSources] = useState<MultiSourceForm>(INITIAL_SOURCES);
+  const [sources, setSources] = useState<MultiSourceForm>({
+    ...INITIAL_SOURCES,
+    vnego: { enabled: isAdmin },
+  });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -178,6 +183,14 @@ export function useChannelRegisterController() {
       ]);
       setOptions(optData);
       setRegistered(regData.items || []);
+      if (optData?.default_voice_config) {
+        setVoice((prev) => ({
+          'Tích cực': prev['Tích cực'] || optData.default_voice_config?.['Tích cực'] || '',
+          'Trung tính': prev['Trung tính'] || optData.default_voice_config?.['Trung tính'] || '',
+          'Cảnh báo': prev['Cảnh báo'] || optData.default_voice_config?.['Cảnh báo'] || '',
+          'Đồng cảm': prev['Đồng cảm'] || optData.default_voice_config?.['Đồng cảm'] || '',
+        }));
+      }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Không tải được dữ liệu cấu hình kênh.');
     } finally {
@@ -331,6 +344,7 @@ export function useChannelRegisterController() {
       });
       setResult(response);
       setStep('review');
+      await refreshUser();
       await loadAll();
     } catch (err: any) {
       setErrorMessage(err?.message || 'Đăng ký kênh thất bại.');

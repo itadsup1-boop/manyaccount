@@ -110,13 +110,60 @@ class TestDatabaseLayer(unittest.TestCase):
 
         from fastapi.testclient import TestClient
         from adsup_central_hub.backend import main
+        from adsup_central_hub.backend.core.auth_service import (
+            create_session_token,
+            ensure_auth_store,
+        )
 
+        ensure_auth_store()
+        admin_token = create_session_token("admin")
         client = TestClient(main.app)
-        resp = client.get("/api/system/storage/health")
+        resp = client.get(
+            "/api/system/storage/health",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertIn("files", body)
         self.assertIn("pipeline_events_log", body["files"])
+
+    def test_cleanup_production_job_media_preserves_json(self):
+        from shared.database.maintenance import (
+            cleanup_production_job_media,
+            cleanup_stale_production_jobs,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            job_dir = jobs_root / "prod_abc12345"
+            (job_dir / "assets").mkdir(parents=True)
+            (job_dir / "voice").mkdir(parents=True)
+            (job_dir / "job.json").write_text('{"status": "final_ready"}', encoding="utf-8")
+            (job_dir / "storyboard.json").write_text('{"beats": []}', encoding="utf-8")
+            (job_dir / "final.mp4").write_bytes(b"0" * 4096)
+            (job_dir / "assets" / "stock_001.jpg").write_bytes(b"1" * 2048)
+            (job_dir / "voice" / "voice.wav").write_bytes(b"2" * 1024)
+
+            res = cleanup_production_job_media("prod_abc12345", jobs_dir=jobs_root)
+            self.assertEqual(res["removed_files"], 3)
+            self.assertEqual(res["freed_bytes"], 7168)
+            self.assertFalse((job_dir / "final.mp4").exists())
+            self.assertFalse((job_dir / "assets").exists())
+            self.assertFalse((job_dir / "voice").exists())
+            # 100% of JSON metadata preserved!
+            self.assertTrue((job_dir / "job.json").is_file())
+            self.assertTrue((job_dir / "storyboard.json").is_file())
+
+            # Stale cleanup respects max_age_days_published=0.0
+            (job_dir / "final.mp4").write_bytes(b"9" * 1024)
+            stale_res = cleanup_stale_production_jobs(
+                jobs_dir=jobs_root,
+                max_age_days_published=0.0,
+                max_age_days_stale=3.0,
+            )
+            self.assertEqual(stale_res["jobs_cleaned"], 1)
+            self.assertFalse((job_dir / "final.mp4").exists())
+            self.assertTrue((job_dir / "job.json").is_file())
 
 
 if __name__ == "__main__":

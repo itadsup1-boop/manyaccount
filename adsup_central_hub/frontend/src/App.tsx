@@ -13,14 +13,44 @@ import ToolStats from './pages/ToolStats';
 import ToolChannelRegister from './pages/ToolChannelRegister';
 import LoginPage from './pages/LoginPage';
 import UserRolesPage from './pages/UserRolesPage';
+import AccountSettingsPage from './pages/AccountSettingsPage';
+
+function AdminOnlyRoute({ children }: { children: React.ReactElement }) {
+  const { isAdmin } = useAuth();
+  if (!isAdmin) {
+    return <Navigate to="/article" replace />;
+  }
+  return children;
+}
 
 function AppContent() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#f8fafc',
+          color: '#475569',
+          fontFamily: 'Inter, system-ui, sans-serif',
+          fontSize: '0.95rem',
+          fontWeight: 600,
+        }}
+      >
+        Đang kiểm tra phiên đăng nhập...
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return (
       <Routes>
-        <Route path="/login" element={<LoginPage />} />
+        <Route path="/login" element={<LoginPage initialMode="login" />} />
+        <Route path="/register" element={<LoginPage initialMode="register" />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
@@ -43,16 +73,49 @@ function AppContent() {
             <Route path="/" element={<Navigate to="/article" replace />} />
             <Route path="/channels" element={<ToolChannelRegister />} />
             <Route path="/article" element={<ToolArticle />} />
-            <Route path="/affiliate" element={<ToolAffiliate />} />
             <Route path="/facebook" element={<ToolFacebook />} />
-            <Route path="/news-videos" element={<ToolVneGo />} />
-            <Route path="/vnego" element={<Navigate to="/news-videos" replace />} />
             <Route path="/tiktok" element={<ToolTikTok />} />
             <Route path="/learning" element={<ToolAILearning />} />
-            <Route path="/flow" element={<ToolWorkflowMap />} />
             <Route path="/stats" element={<ToolStats />} />
-            <Route path="/admin/users" element={<UserRolesPage />} />
+            <Route path="/account" element={<AccountSettingsPage />} />
+
+            {/* Admin-only global tools & user management */}
+            <Route
+              path="/affiliate"
+              element={
+                <AdminOnlyRoute>
+                  <ToolAffiliate />
+                </AdminOnlyRoute>
+              }
+            />
+            <Route
+              path="/news-videos"
+              element={
+                <AdminOnlyRoute>
+                  <ToolVneGo />
+                </AdminOnlyRoute>
+              }
+            />
+            <Route path="/vnego" element={<Navigate to="/news-videos" replace />} />
+            <Route
+              path="/flow"
+              element={
+                <AdminOnlyRoute>
+                  <ToolWorkflowMap />
+                </AdminOnlyRoute>
+              }
+            />
+            <Route
+              path="/admin/users"
+              element={
+                <AdminOnlyRoute>
+                  <UserRolesPage />
+                </AdminOnlyRoute>
+              }
+            />
+
             <Route path="/login" element={<Navigate to="/article" replace />} />
+            <Route path="/register" element={<Navigate to="/article" replace />} />
             <Route path="*" element={<Navigate to="/article" replace />} />
           </Routes>
         </main>

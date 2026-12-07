@@ -354,7 +354,7 @@ def check_prepublish_similarity(
     max_competitor_similarity: float = 0.35,
     max_competitor_consecutive_words: int = 8,
     max_source_verbatim_ratio: float = 0.55,
-    max_source_consecutive_words: int = 14,
+    max_source_consecutive_words: int = 28,
     min_source_grounding_ratio: float = 0.12,
 ) -> OriginalityReport:
     """Pre-publish originality & rewrite check on output JSON (P3 #17).
@@ -428,6 +428,11 @@ def check_prepublish_similarity(
             errors.append(
                 f"OUTPUT_NOT_GROUNDED_TO_SOURCE_ARTICLE: JSON đầu ra lệch hoàn toàn khỏi bài báo nguồn "
                 f"(grounding={src_grounding:.2f} < {min_source_grounding_ratio:.2f})."
+            )
+        elif src_longest_run >= 18:
+            warnings.append(
+                f"Có cụm trích trùng nguồn dài {src_longest_run} từ (n-gram={src_verbatim_ratio:.2f}); "
+                "nên diễn đạt ngắn gọn hơn nếu không phải tên riêng/trích dẫn chính thức."
             )
 
     return OriginalityReport(

@@ -27,6 +27,15 @@ def running_process_count() -> int:
     )
 
 
+def running_process_count_for_prefix(prefix: str) -> int:
+    """Return the number of currently alive managed worker processes matching a key prefix."""
+    return sum(
+        proc is not None and proc.poll() is None
+        for name, proc in _ACTIVE_PROCESSES.items()
+        if name.startswith(prefix)
+    )
+
+
 def stop_process_tree(process, process_group_id=None, timeout_seconds: int = 5) -> None:
     """Stop a process and every worker it spawned.
 

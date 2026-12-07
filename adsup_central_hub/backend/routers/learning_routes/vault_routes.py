@@ -8,8 +8,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from adsup_central_hub.backend.core.auth_service import (
+    assert_channel_access,
+    can_access_channel,
+    get_request_user,
+    is_admin_user,
+)
 from adsup_central_hub.backend.core.deps import PROJECT_ROOT, supabase_client
 
 router = APIRouter(tags=["learning-ai"])
@@ -21,6 +27,7 @@ router = APIRouter(tags=["learning-ai"])
 
 @router.get("/api/learning/knowledge")
 def list_learning_knowledge(
+    request: Request,
     channel_id: str = "",
     kind: str = "",
     source: str = "",
@@ -32,6 +39,11 @@ def list_learning_knowledge(
     """Danh sách thẻ tri thức dài hạn + thống kê tổng quan Kho Tri Thức."""
     from shared.core.knowledge_vault import KnowledgeVault
 
+    user = get_request_user(request)
+    customer_only = user is not None and not is_admin_user(user)
+    if channel_id and channel_id != "_global":
+        assert_channel_access(user, channel_id)
+
     vault = KnowledgeVault()
     items = vault.list_entries(
         channel_id=channel_id or None,
@@ -39,27 +51,53 @@ def list_learning_knowledge(
         source=source or None,
         status=status or None,
         query=q,
-        include_global=include_global,
+        include_global=False if customer_only else include_global,
         limit=limit,
     )
-    stats = vault.get_stats(channel_id=channel_id or None)
+    if customer_only:
+        items = [it for it in items if can_access_channel(user, str(it.get("channel_id") or ""))]
+        stats = {
+            "total": len(items),
+            "active": sum(1 for it in items if it.get("status") == "active"),
+            "archived": sum(1 for it in items if it.get("status") == "archived"),
+        }
+    else:
+        stats = vault.get_stats(channel_id=channel_id or None)
     return {"items": items, "stats": stats}
 
 
 @router.get("/api/learning/knowledge/graph")
-def get_learning_knowledge_graph(include_archived: bool = False):
+def get_learning_knowledge_graph(request: Request, include_archived: bool = False):
     """Trả về toàn bộ dữ liệu Bản Đồ Não AI (nodes, edges, cross-channel bridges) & Ma Trận Phủ (heatmap)."""
     from shared.core.knowledge_vault import KnowledgeVault
 
-    return KnowledgeVault().build_knowledge_graph(include_archived=include_archived)
+    user = get_request_user(request)
+    graph = KnowledgeVault().build_knowledge_graph(include_archived=include_archived)
+    if user is not None and not is_admin_user(user) and isinstance(graph, dict):
+        nodes = [
+            n for n in (graph.get("nodes") or [])
+            if can_access_channel(user, str((n or {}).get("channel_id") or ""))
+        ]
+        node_ids = {n.get("id") for n in nodes}
+        edges = [
+            e for e in (graph.get("edges") or [])
+            if e.get("source") in node_ids and e.get("target") in node_ids
+        ]
+        graph = {**graph, "nodes": nodes, "edges": edges}
+    return graph
 
 
 @router.post("/api/learning/knowledge")
-def create_or_reinforce_knowledge(payload: dict):
+def create_or_reinforce_knowledge(payload: dict, request: Request):
     """Thêm 1 thẻ tri thức thủ công (hoặc củng cố thẻ trùng ý đã có)."""
     from shared.core.knowledge_vault import KnowledgeVault
 
     channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        if channel_id == "_global":
+            raise HTTPException(status_code=403, detail="Chỉ Admin mới được thêm tri thức toàn hệ thống (_global).")
+        assert_channel_access(user, channel_id)
     kind = str(payload.get("kind") or "editorial_rule").strip()
     content = str(payload.get("content") or "").strip()
     title = str(payload.get("title") or "").strip()
@@ -106,9 +144,22 @@ def create_or_reinforce_knowledge(payload: dict):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _assert_vault_entry_access(entry_id: int, user: dict | None) -> None:
+    if user is None or is_admin_user(user):
+        return
+    from shared.core.knowledge_vault import KnowledgeVault
+
+    entries = KnowledgeVault().list_entries(include_global=True, limit=2000)
+    target = next((e for e in entries if int(e.get("id") or 0) == int(entry_id)), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tri thức #{entry_id}.")
+    assert_channel_access(user, str(target.get("channel_id") or ""))
+
+
 @router.patch("/api/learning/knowledge/{entry_id}")
-def update_learning_knowledge(entry_id: int, payload: dict):
+def update_learning_knowledge(entry_id: int, payload: dict, request: Request):
     """Chỉnh sửa 1 thẻ tri thức và tự động tạo lại embedding ngữ nghĩa."""
+    _assert_vault_entry_access(entry_id, get_request_user(request))
     from shared.core.knowledge_vault import KnowledgeVault
 
     raw_tags = payload.get("tags")
@@ -162,11 +213,16 @@ def backfill_learning_embeddings(payload: dict | None = None):
 
 
 @router.post("/api/learning/knowledge/distill")
-def distill_learning_knowledge(payload: dict):
+def distill_learning_knowledge(payload: dict, request: Request):
     """Nạp tài liệu dài hoặc kịch bản đối thủ viral để AI tự bóc tách thành các thẻ tri thức."""
     from shared.core.knowledge_vault import KnowledgeVault
 
     channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        if channel_id == "_global":
+            raise HTTPException(status_code=403, detail="Chỉ Admin mới được nạp tri thức toàn hệ thống (_global).")
+        assert_channel_access(user, channel_id)
     raw_text = str(payload.get("raw_text") or "").strip()
     source_type = str(payload.get("source_type") or "operator_note").strip()
     source_label = str(payload.get("source_label") or "").strip()
@@ -226,11 +282,14 @@ def cleanup_junk_knowledge():
 
 
 @router.post("/api/learning/knowledge/search")
-def search_learning_knowledge_rag(payload: dict):
+def search_learning_knowledge_rag(payload: dict, request: Request):
     """Kiểm thử truy hồi RAG ngữ cảnh cho 1 tiêu đề / nội dung tin sắp làm."""
     from shared.core.knowledge_vault import KnowledgeVault
 
     channel_id = str(payload.get("channel_id") or "_global").strip() or "_global"
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        assert_channel_access(user, channel_id)
     query_text = str(payload.get("query_text") or "").strip()
     top_k = max(1, min(12, int(payload.get("top_k") or 6)))
     result = KnowledgeVault().retrieve_relevant(
@@ -243,8 +302,9 @@ def search_learning_knowledge_rag(payload: dict):
 
 
 @router.post("/api/learning/knowledge/{entry_id}/feedback")
-def feedback_learning_knowledge(entry_id: int, payload: dict):
+def feedback_learning_knowledge(entry_id: int, payload: dict, request: Request):
     """Tăng/giảm độ tin cậy hoặc lưu trữ/khôi phục 1 thẻ tri thức."""
+    _assert_vault_entry_access(entry_id, get_request_user(request))
     from shared.core.knowledge_vault import KnowledgeVault
 
     action = str(payload.get("action") or "").strip().lower()
@@ -256,8 +316,9 @@ def feedback_learning_knowledge(entry_id: int, payload: dict):
 
 
 @router.delete("/api/learning/knowledge/{entry_id}")
-def delete_learning_knowledge(entry_id: int):
+def delete_learning_knowledge(entry_id: int, request: Request):
     """Xóa vĩnh viễn 1 thẻ tri thức khỏi Kho Tri Thức."""
+    _assert_vault_entry_access(entry_id, get_request_user(request))
     from shared.core.knowledge_vault import KnowledgeVault
 
     deleted = KnowledgeVault().delete_entry(entry_id)

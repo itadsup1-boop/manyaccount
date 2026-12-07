@@ -389,6 +389,25 @@ class P3AIScoutTests(unittest.TestCase):
         self.assertTrue(rep_ok.rewritten_from_source)
         self.assertLess(rep_ok.competitor_max_similarity, 0.30)
 
+        # Case C2: Rewritten news script containing one 16-syllable official phrase from source -> PASSED!
+        rewritten_with_official_phrase = {
+            "title_tiktok": "Ngã Tư Sở sắp đổi luồng giờ cao điểm sáng",
+            "selected_hook": "Qua nút giao phía Tây Hà Nội mất tận 25 phút mỗi sáng, phương án mới sắp được thử nghiệm!",
+            "script_voice": (
+                "Sở Giao thông Vận tải Hà Nội vừa đề xuất phương án phân luồng lại nút giao Ngã Tư Sở "
+                "sau khi lưu lượng xe thực tế vượt xa sức chứa ban đầu gấp nhiều lần. "
+                "Thay vì để phương tiện dồn ứ kéo dài gần nửa tiếng mỗi sáng, cơ quan quản lý muốn tính lại "
+                "thời gian đèn tín hiệu và mở lối rẽ phải thông thoáng hơn để giải tỏa nhanh dòng xe."
+            ),
+        }
+        rep_phrase = check_prepublish_similarity(
+            rewritten_with_official_phrase,
+            source_article_text=source_article,
+            competitor_texts=[competitor_ref],
+        )
+        self.assertTrue(rep_phrase.passed, msg=rep_phrase.to_dict())
+        self.assertTrue(rep_phrase.rewritten_from_source)
+
         # Case D: Quality gate rejects when originality_report fails!
         fake_val_ok = mock.Mock(
             passed=True,

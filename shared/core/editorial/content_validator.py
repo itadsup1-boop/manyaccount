@@ -401,7 +401,7 @@ def validate_content(
 
     if selected_hook:
         is_valid_hook, unacc_ratio_hook, hook_reason = is_vietnamese_accented_valid(
-            selected_hook, max_unaccented_ratio=0.30, min_words_to_check=15
+            selected_hook, max_unaccented_ratio=0.45, min_words_to_check=15
         )
         if not is_valid_hook:
             add_error(

@@ -1,4 +1,5 @@
 import { type FormEvent, useMemo, useState } from 'react';
+import { useAuth } from '../../../../context/AuthContext';
 import {
   DEFAULT_CHANNEL,
   FACEBOOK_GROUP_EDIT_MODE_HOOK,
@@ -38,8 +39,11 @@ export default function FacebookGroupSourcesPanel({
   onRefreshPages,
   onLogin,
 }: Props) {
+  const { isAdmin } = useAuth();
   const [form, setForm] = useState<GroupSourceForm>(emptyGroupSourceForm());
-  const [selectedChannels, setSelectedChannels] = useState<string[]>([DEFAULT_CHANNEL]);
+  const [selectedChannels, setSelectedChannels] = useState<string[]>(
+    isAdmin ? [DEFAULT_CHANNEL] : (channels[0] ? [channels[0]] : []),
+  );
   const [customChannelInput, setCustomChannelInput] = useState<string>('');
   const [extraChannels, setExtraChannels] = useState<string[]>([]);
   const [groupRows, setGroupRows] = useState<GroupRowInput[]>([{ source_name: '', source_url: '' }]);
@@ -51,13 +55,13 @@ export default function FacebookGroupSourcesPanel({
 
   const allChannels = useMemo(() => {
     const set = new Set<string>([
-      ...KNOWN_CHANNELS,
+      ...(isAdmin ? KNOWN_CHANNELS : []),
       ...channels.filter(Boolean),
       ...extraChannels.filter(Boolean),
       ...sources.map((s) => String(s.id_tiktok || '').trim()).filter(Boolean),
     ]);
     return Array.from(set);
-  }, [channels, extraChannels, sources]);
+  }, [channels, extraChannels, isAdmin, sources]);
 
   const sourcesByChannel = useMemo(() => {
     const map: Record<string, GroupSource[]> = {};

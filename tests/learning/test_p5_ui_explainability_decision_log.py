@@ -643,16 +643,22 @@ class TestP5ApiRoutes(unittest.TestCase):
 
     def test_decision_log_and_readiness_api(self):
         from adsup_central_hub.backend.main import app
+        from adsup_central_hub.backend.core.auth_service import (
+            create_session_token,
+            ensure_auth_store,
+        )
 
+        ensure_auth_store()
+        headers = {"Authorization": f"Bearer {create_session_token('admin')}"}
         client = TestClient(app)
-        r_ready = client.get("/api/learning/system-readiness")
+        r_ready = client.get("/api/learning/system-readiness", headers=headers)
         self.assertEqual(r_ready.status_code, 200)
         body = r_ready.json()
         self.assertIn("checks", body)
         self.assertTrue(body["checks"]["no_auto_approve_unverified"]["passed"])
         self.assertTrue(body["checks"]["validated_entries_have_ab_and_videos"]["passed"])
 
-        r_list = client.get("/api/learning/decision-logs?limit=10")
+        r_list = client.get("/api/learning/decision-logs?limit=10", headers=headers)
         self.assertEqual(r_list.status_code, 200)
         self.assertIn("items", r_list.json())
 

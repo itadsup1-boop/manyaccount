@@ -277,12 +277,22 @@ def _fetch_facebook_stats(today_str: str, start_utc: str, force: bool = False) -
         }
 
 
-def get_live_production_stats(project_root: str, force: bool = False) -> dict[str, Any]:
+def get_live_production_stats(
+    project_root: str,
+    force: bool = False,
+    allowed_channels: set[str] | None = None,
+) -> dict[str, Any]:
     """Return full real-time production counts for Today (VN) and All-Time by source and channel."""
     today_str, start_utc = _today_bounds_vn()
     art = _parse_article_stats(project_root, today_str)
     tt = _parse_tiktok_stats(project_root, today_str)
     fb = _fetch_facebook_stats(today_str, start_utc, force=force)
+
+    normalized_allowed = (
+        {str(ch or "").strip().lstrip("@").lower() for ch in allowed_channels if str(ch or "").strip()}
+        if allowed_channels is not None
+        else None
+    )
 
     all_channel_ids = list(DEFAULT_CHANNELS)
     for mapping in (
@@ -294,6 +304,18 @@ def get_live_production_stats(project_root: str, force: bool = False) -> dict[st
         for ch in mapping.keys():
             if ch and ch != "unknown" and ch not in all_channel_ids:
                 all_channel_ids.append(ch)
+
+    if normalized_allowed is not None:
+        all_channel_ids = [
+            ch for ch in all_channel_ids if ch.strip().lstrip("@").lower() in normalized_allowed
+        ]
+        # Also include customer-owned channels that have 0 videos yet so they see their channels on dashboard
+        existing_norms = {ch.strip().lstrip("@").lower() for ch in all_channel_ids}
+        for raw_allowed in sorted(allowed_channels or ()):
+            clean_ch = str(raw_allowed or "").strip().lstrip("@")
+            if clean_ch and clean_ch.lower() not in existing_norms:
+                all_channel_ids.append(clean_ch)
+                existing_norms.add(clean_ch.lower())
 
     channels = []
     for ch in all_channel_ids:
@@ -355,12 +377,16 @@ def get_live_production_stats(project_root: str, force: bool = False) -> dict[st
         "today": _sum_bucket("today"),
         "all_time": _sum_bucket("all_time"),
         "channels": channels,
-        "facebook_pages": fb["pages"],
-        "facebook_group_queue": fb["group_queue"],
+        "facebook_pages": [] if normalized_allowed is not None else fb["pages"],
+        "facebook_group_queue": (
+            {"pending": 0, "approved": 0}
+            if normalized_allowed is not None
+            else fb["group_queue"]
+        ),
         "last_activity": {
-            "article": art["last_ts"],
-            "tiktok": tt["last_ts"],
-            "facebook": fb["last_ts"],
+            "article": "" if normalized_allowed is not None and not channels else art["last_ts"],
+            "tiktok": "" if normalized_allowed is not None and not channels else tt["last_ts"],
+            "facebook": "" if normalized_allowed is not None and not channels else fb["last_ts"],
         },
         "supabase_warning": fb["error"],
     }

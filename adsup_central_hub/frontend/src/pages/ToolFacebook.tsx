@@ -1,4 +1,5 @@
-import { ShieldAlert } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { PlusCircle } from 'lucide-react';
 import FacebookGroupReviewPanel from '../features/facebook/components/FacebookGroupReviewPanel';
 import FacebookGroupSourcesPanel from '../features/facebook/components/groupSources/FacebookGroupSourcesPanel';
 import ToolPageHeader from '../components/ui/ToolPageHeader';
@@ -24,6 +25,9 @@ import '../features/tiktok/tiktok.css';
 export default function ToolFacebook() {
   const { isAdmin } = useAuth();
   const ctrl = useFacebookController();
+  const visibleTabs = isAdmin
+    ? FACEBOOK_TABS
+    : FACEBOOK_TABS.filter((tab) => tab.id !== 'prompt' && tab.id !== 'voice');
 
   return (
     <div className="facebook-page">
@@ -55,17 +59,19 @@ export default function ToolFacebook() {
         />
       )}
 
-      {!isAdmin && (
-        <div style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', margin: '1rem 0', padding: '0.75rem 1rem', borderRadius: '10px', color: '#93c5fd', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <ShieldAlert size={18} />
-          <span>Bạn đang ở chế độ <strong>Người dùng (User Role)</strong>. Các thao tác điều khiển bot, đổi AI Engine hoặc sửa cấu hình chỉ dành cho Admin.</span>
+      {!isAdmin && ctrl.uniqueChannels.length === 0 && (
+        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', margin: '1rem 0', padding: '0.85rem 1rem', borderRadius: '10px', color: '#1e40af', fontSize: '0.88rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+          <span>Bạn chưa có kênh riêng nào. Hãy đăng ký kênh trước khi thêm nguồn Facebook Page/Group.</span>
+          <Link to="/channels" className="btn btn-primary" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}>
+            <PlusCircle size={15} /> Đăng Ký Kênh Mới
+          </Link>
         </div>
       )}
 
       <ToolTabs
         activeTab={ctrl.activeTab}
         ariaLabel="Các mục Tool Facebook"
-        tabs={FACEBOOK_TABS}
+        tabs={visibleTabs}
         onChange={(tab) => ctrl.setActiveTab(tab)}
       />
 

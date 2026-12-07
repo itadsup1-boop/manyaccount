@@ -322,30 +322,47 @@ def get_onboarding_options(
     supabase_client=None,
     *,
     project_root: str = PROJECT_ROOT,
+    owner_username: str | None = None,
+    is_admin: bool = True,
+    allowed_channels: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Return frames, fonts, existing channel presets, and defaults for the onboarding UI."""
-    frames = sorted(
-        set(
-            _list_asset_files(os.path.join(project_root, "assets", "frame"), (".png", ".jpg", ".jpeg", ".webp"))
-            + _list_asset_files(os.path.join(project_root, "shared", "assets", "frame"), (".png", ".jpg", ".jpeg", ".webp"))
+    """Return frames, fonts, existing channel presets, and defaults for the onboarding UI.
+
+    When `is_admin` is False (external customer):
+    - Admin's initial frames, logos, existing channels, presets, and Voicebox IDs are NOT returned.
+    - Only the customer's own private library (`assets/users/<username>/frame|logo`) and
+      the customer's own channels are exposed.
+    """
+    if is_admin:
+        frames = sorted(
+            set(
+                _list_asset_files(os.path.join(project_root, "assets", "frame"), (".png", ".jpg", ".jpeg", ".webp"))
+                + _list_asset_files(os.path.join(project_root, "shared", "assets", "frame"), (".png", ".jpg", ".jpeg", ".webp"))
+            )
         )
-    )
+        logos = sorted(
+            set(
+                _list_asset_files(os.path.join(project_root, "assets", "logo"), (".png", ".webp"))
+                + _list_asset_files(os.path.join(project_root, "shared", "assets", "logo"), (".png", ".webp"))
+            )
+        )
+    else:
+        clean_owner = re.sub(r"[^a-z0-9._-]", "", str(owner_username or "").strip().lower())
+        user_frame_dir = os.path.join(project_root, "assets", "users", clean_owner, "frame") if clean_owner else ""
+        user_logo_dir = os.path.join(project_root, "assets", "users", clean_owner, "logo") if clean_owner else ""
+        frames = _list_asset_files(user_frame_dir, (".png", ".jpg", ".jpeg", ".webp")) if user_frame_dir else []
+        logos = _list_asset_files(user_logo_dir, (".png", ".webp")) if user_logo_dir else []
+
     fonts = sorted(
         set(
             _list_asset_files(os.path.join(project_root, "assets", "font"), (".ttf", ".otf"))
             + _list_asset_files(os.path.join(project_root, "shared", "assets", "font"), (".ttf", ".otf"))
         )
     )
-    logos = sorted(
-        set(
-            _list_asset_files(os.path.join(project_root, "assets", "logo"), (".png", ".webp"))
-            + _list_asset_files(os.path.join(project_root, "shared", "assets", "logo"), (".png", ".webp"))
-        )
-    )
 
     editorials = load_channel_editorials()
     rules = get_effective_channel_rules()
-    all_channels = list(get_all_target_channels())
+    all_channels = list(get_all_target_channels()) if is_admin else []
     seen = set(all_channels)
 
     accounts_by_id: dict[str, dict[str, Any]] = {}
@@ -361,6 +378,23 @@ def get_onboarding_options(
                         seen.add(tid)
         except Exception:
             pass
+
+    if not is_admin:
+        norm_allowed = {
+            str(ch or "").strip().lstrip("@").lower()
+            for ch in (allowed_channels or set())
+            if str(ch or "").strip()
+        }
+        filtered = [ch for ch in all_channels if ch.strip().lstrip("@").lower() in norm_allowed]
+        existing_norms = {ch.strip().lstrip("@").lower() for ch in filtered}
+        for raw_ch in sorted(allowed_channels or set()):
+            clean_ch = str(raw_ch or "").strip().lstrip("@")
+            if clean_ch and clean_ch.lower() not in existing_norms:
+                filtered.append(clean_ch)
+                existing_norms.add(clean_ch.lower())
+        all_channels = filtered
+
+    empty_voice_config = {"Tích cực": "", "Trung tính": "", "Cảnh báo": "", "Đồng cảm": ""}
 
     presets: dict[str, dict[str, Any]] = {}
     for ch_id in all_channels:
@@ -380,7 +414,7 @@ def get_onboarding_options(
                             visual_cfg[k] = loaded_cfg[k]
             except Exception:
                 pass
-        voice_cfg = dict(DEFAULT_VOICE_CONFIG)
+        voice_cfg = dict(DEFAULT_VOICE_CONFIG) if is_admin else dict(empty_voice_config)
         if os.path.isfile(voice_file):
             try:
                 with open(voice_file, "r", encoding="utf-8") as fh:
@@ -413,17 +447,30 @@ def get_onboarding_options(
             "account_email": str((accounts_by_id.get(ch_id) or {}).get("email") or ""),
         }
 
+    customer_visual_defaults = dict(DEFAULT_VISUAL_CONFIG)
+    if not is_admin:
+        customer_visual_defaults.update(
+            {
+                "frame_intro_name": "",
+                "frame_content_name": "",
+                "frame_intro_disabled": True,
+                "frame_content_disabled": True,
+                "logo_name": "",
+                "logo_disabled": True,
+            }
+        )
+
     return {
         "existing_channels": all_channels,
         "channel_presets": presets,
         "available_frames": frames,
         "available_fonts": fonts or ["RobotoCondensed-Bold.ttf", "Inter_18pt-Bold.ttf"],
         "available_logos": logos,
-        "default_voice_config": dict(DEFAULT_VOICE_CONFIG),
-        "default_visual_config": dict(DEFAULT_VISUAL_CONFIG),
+        "default_voice_config": dict(DEFAULT_VOICE_CONFIG) if is_admin else dict(empty_voice_config),
+        "default_visual_config": customer_visual_defaults,
         "default_content_profile": dict(DEFAULT_CONTENT_PROFILE),
-        "vnego_sources": ALL_NEWS_SOURCES,
-        "vnego_categories": ALL_VNEGO_CATEGORIES,
+        "vnego_sources": ALL_NEWS_SOURCES if is_admin else [],
+        "vnego_categories": ALL_VNEGO_CATEGORIES if is_admin else [],
     }
 
 
@@ -526,6 +573,9 @@ def register_channel_bundle(
     routing_rules_path: str = ROUTING_RULES_PATH,
     vnego_saver=save_vnego_config,
     vnego_loader=load_vnego_config,
+    owner_username: str | None = None,
+    is_admin: bool = True,
+    allowed_template_channels: set[str] | None = None,
 ) -> dict[str, Any]:
     """Provision a channel across shared assets/editorial/router and selected sources."""
     channel_id = sanitize_channel_id(payload.get("channel_id") or payload.get("tiktok_id") or "")
@@ -549,7 +599,11 @@ def register_channel_bundle(
         merged_profile["channel_name"] = channel_id
 
     voice_raw = payload.get("voice_config") if isinstance(payload.get("voice_config"), dict) else {}
-    voice_config = dict(DEFAULT_VOICE_CONFIG)
+    voice_config = (
+        dict(DEFAULT_VOICE_CONFIG)
+        if is_admin
+        else {"Tích cực": "", "Trung tính": "", "Cảnh báo": "", "Đồng cảm": ""}
+    )
     for tone in ("Tích cực", "Trung tính", "Cảnh báo", "Đồng cảm"):
         val = str(voice_raw.get(tone) or "").strip()
         if val:
@@ -557,6 +611,10 @@ def register_channel_bundle(
 
     visual_raw = payload.get("visual_config") if isinstance(payload.get("visual_config"), dict) else {}
     visual_config = dict(DEFAULT_VISUAL_CONFIG)
+    if not is_admin:
+        visual_config["frame_intro_name"] = ""
+        visual_config["frame_content_name"] = ""
+        visual_config["logo_name"] = ""
     for key in DEFAULT_VISUAL_CONFIG:
         if key in visual_raw and visual_raw[key] is not None:
             visual_config[key] = visual_raw[key]
@@ -569,17 +627,33 @@ def register_channel_bundle(
     # ------------------------------------------------------------------
     channel_dir = os.path.join(project_root, "assets", "channels", channel_id)
     os.makedirs(channel_dir, exist_ok=True)
-    frames_dir = os.path.join(project_root, "assets", "frame")
-    shared_frames_dir = os.path.join(project_root, "shared", "assets", "frame")
-    logos_dir = os.path.join(project_root, "assets", "logo")
-    shared_logos_dir = os.path.join(project_root, "shared", "assets", "logo")
-    os.makedirs(frames_dir, exist_ok=True)
-    os.makedirs(shared_frames_dir, exist_ok=True)
-    os.makedirs(logos_dir, exist_ok=True)
-    os.makedirs(shared_logos_dir, exist_ok=True)
+    if is_admin:
+        frames_dir = os.path.join(project_root, "assets", "frame")
+        shared_frames_dir = os.path.join(project_root, "shared", "assets", "frame")
+        logos_dir = os.path.join(project_root, "assets", "logo")
+        shared_logos_dir = os.path.join(project_root, "shared", "assets", "logo")
+        lib_write_dirs_frame = (frames_dir, shared_frames_dir)
+        lib_write_dirs_logo = (logos_dir, shared_logos_dir)
+    else:
+        clean_owner = re.sub(r"[^a-z0-9._-]", "", str(owner_username or "").strip().lower()) or "customer"
+        frames_dir = os.path.join(project_root, "assets", "users", clean_owner, "frame")
+        logos_dir = os.path.join(project_root, "assets", "users", clean_owner, "logo")
+        lib_write_dirs_frame = (frames_dir,)
+        lib_write_dirs_logo = (logos_dir,)
+
+    for d in (*lib_write_dirs_frame, *lib_write_dirs_logo):
+        os.makedirs(d, exist_ok=True)
 
     uploads = payload.get("uploads") if isinstance(payload.get("uploads"), dict) else {}
     template_channel = sanitize_channel_id(payload.get("template_channel") or "")
+    if not is_admin and template_channel:
+        norm_allowed_tpl = {
+            str(ch or "").strip().lstrip("@").lower()
+            for ch in (allowed_template_channels or set())
+            if str(ch or "").strip()
+        }
+        if template_channel.lower() not in norm_allowed_tpl:
+            template_channel = ""
 
     def _provision_image(
         *,
@@ -592,8 +666,7 @@ def register_channel_bundle(
         dest_channel_file = os.path.join(channel_dir, slot_filename)
         chosen_name = os.path.basename(str(visual_config.get(chosen_name_key) or "").strip())
         raw_bytes = _decode_data_url_png(uploads.get(upload_b64_key) or "")
-        lib_primary = frames_dir if kind == "frame" else logos_dir
-        lib_shared = shared_frames_dir if kind == "frame" else shared_logos_dir
+        target_lib_dirs = lib_write_dirs_frame if kind == "frame" else lib_write_dirs_logo
 
         if raw_bytes:
             with open(dest_channel_file, "wb") as fh:
@@ -601,16 +674,20 @@ def register_channel_bundle(
             saved_lib_name = chosen_name or f"{channel_id}_{slot_filename}"
             if not saved_lib_name.lower().endswith(".png"):
                 saved_lib_name = f"{saved_lib_name}.png"
-            for target_dir in (lib_primary, lib_shared):
+            for target_dir in target_lib_dirs:
                 with open(os.path.join(target_dir, saved_lib_name), "wb") as fh:
                     fh.write(raw_bytes)
             return (not disabled), saved_lib_name
 
         if chosen_name:
-            lib_src = _find_library_asset_path(chosen_name, kind, project_root)
+            if is_admin:
+                lib_src = _find_library_asset_path(chosen_name, kind, project_root)
+            else:
+                candidate = os.path.join(target_lib_dirs[0], chosen_name)
+                lib_src = candidate if os.path.isfile(candidate) else None
             if lib_src:
                 shutil.copy2(lib_src, dest_channel_file)
-                for target_dir in (lib_primary, lib_shared):
+                for target_dir in target_lib_dirs:
                     dst = os.path.join(target_dir, chosen_name)
                     if os.path.abspath(lib_src) != os.path.abspath(dst):
                         shutil.copy2(lib_src, dst)
@@ -621,7 +698,7 @@ def register_channel_bundle(
             if os.path.isfile(tpl_src):
                 shutil.copy2(tpl_src, dest_channel_file)
                 fallback_name = chosen_name or f"{channel_id}_{slot_filename}"
-                for target_dir in (lib_primary, lib_shared):
+                for target_dir in target_lib_dirs:
                     shutil.copy2(tpl_src, os.path.join(target_dir, fallback_name))
                 return (not disabled), fallback_name
 

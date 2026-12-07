@@ -303,6 +303,7 @@ def build_performance_dashboard(
     min_samples: int = 30,
     timezone_name: str = DEFAULT_TIMEZONE,
     malformed_quality_lines: int = 0,
+    allowed_channels: set[str] | None = None,
 ) -> dict[str, Any]:
     """Return one serializable payload for the Central Hub dashboard."""
 
@@ -317,6 +318,21 @@ def build_performance_dashboard(
     parsed_end = _parse_date(end_date, "end_date")
     if parsed_start and parsed_end and parsed_end < parsed_start:
         raise ValueError("INVALID_DATE_RANGE")
+
+    if allowed_channels is not None:
+        norm_allowed = {
+            str(ch or "").strip().lstrip("@").casefold()
+            for ch in allowed_channels
+            if str(ch or "").strip()
+        }
+        records = [
+            r for r in records
+            if str(r.get("channel_id", "")).strip().lstrip("@").casefold() in norm_allowed
+        ]
+        quality_events = [
+            e for e in quality_events
+            if str(e.get("channel_id") or e.get("src") or "").strip().lstrip("@").casefold() in norm_allowed
+        ]
 
     filtered_records = _filter_records(
         records,
