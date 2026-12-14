@@ -106,6 +106,11 @@ _EDIT_MODE_ALIASES = {
     "full_ai_voiceover": EDIT_MODE_FULL_AI,
     "title_only": EDIT_MODE_HOOK_THEN_ORIGINAL,
     "hook_then_original": EDIT_MODE_HOOK_THEN_ORIGINAL,
+    "intro_frame_body_clean_ai_voice": "intro_frame_body_clean_ai_voice",
+    "article_news": "article_news",
+    "edit_title_only": EDIT_MODE_TITLE_ONLY,
+    "edit_title_script": EDIT_MODE_TITLE_SCRIPT,
+    "keep_all": EDIT_MODE_KEEP_ALL,
 }
 _ALLOWED_WRITE_FIELDS = {
     "id_tiktok",
@@ -212,8 +217,10 @@ def normalize_edit_mode(value: Any, source_type: str) -> str:
         )
     normalized = _EDIT_MODE_ALIASES.get(raw)
     if not normalized:
+        if re.match(r"^custom_[a-z0-9_-]{1,48}$", raw):
+            return raw
         raise ValueError(
-            "edit_mode chỉ nhận 'full_ai_voiceover' hoặc 'hook_then_original'."
+            "edit_mode chỉ nhận 'full_ai_voiceover', 'hook_then_original', 'intro_frame_body_clean_ai_voice' hoặc preset custom_*."
         )
     return normalized
 

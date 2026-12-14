@@ -152,6 +152,57 @@ def get_channel_config(id_tiktok: str) -> dict:
     }
     
     config.update(custom_config)
+
+    # Áp dụng tùy biến riêng từ Studio (/edit-studio) cho dạng article_news
+    # (hoặc dạng custom đặt làm mặc định nhân bản từ article_news).
+    try:
+        from shared.core.video.edit_mode_config import TEXT_AND_SUB_KEYS, resolve_effective_edit_mode
+
+        tool_modes = custom_config.get("tool_edit_modes") if isinstance(custom_config.get("tool_edit_modes"), dict) else {}
+        explicit_article_mode = str(tool_modes.get("article") or "").strip()
+        default_mode = str(custom_config.get("default_edit_mode") or "").strip()
+        requested_mode = explicit_article_mode or "article_news"
+        if not explicit_article_mode and default_mode and default_mode != "article_news":
+            custom_list = custom_config.get("custom_edit_modes")
+            if isinstance(custom_list, list):
+                for item in custom_list:
+                    if (
+                        isinstance(item, dict)
+                        and str(item.get("id") or "").strip() == default_mode
+                        and str(item.get("base_mode") or "").strip() == "article_news"
+                    ):
+                        requested_mode = default_mode
+                        break
+        mode_cfg = resolve_effective_edit_mode(
+            id_tiktok,
+            requested_mode,
+            raw_config=custom_config,
+            project_root=PROJECT_ROOT,
+        )
+        mode_has_override = bool(mode_cfg.get("has_override") or mode_cfg.get("is_custom"))
+        if mode_has_override:
+            for key in TEXT_AND_SUB_KEYS:
+                if key in mode_cfg and mode_cfg[key] is not None:
+                    config[key] = mode_cfg[key]
+            if not mode_cfg.get("intro_frame_enabled", True):
+                config["frame_intro_path"] = ""
+            if not mode_cfg.get("body_frame_enabled", True):
+                config["frame_content_path"] = ""
+            if not mode_cfg.get("body_logo_enabled", True):
+                config["logo_path"] = ""
+        config["intro_frame_enabled"] = bool(mode_cfg.get("intro_frame_enabled", True))
+        config["body_frame_enabled"] = bool(mode_cfg.get("body_frame_enabled", True))
+        config["intro_title_enabled"] = bool(mode_cfg.get("intro_title_enabled", True))
+        config["body_title_enabled"] = bool(mode_cfg.get("body_title_enabled", False))
+        config["body_subtitle_enabled"] = bool(mode_cfg.get("body_subtitle_enabled", True))
+        config["body_logo_enabled"] = bool(mode_cfg.get("body_logo_enabled", True))
+        config["bgm_enabled"] = bool(mode_cfg.get("bgm_enabled", True))
+        config["voice_speed"] = float(mode_cfg.get("voice_speed", 1.03))
+        config["edit_mode_has_override"] = mode_has_override
+        config["edit_mode_id"] = str(mode_cfg.get("mode_id") or "article_news")
+    except Exception:
+        pass
+
     return config
 
 def create_article_video(
@@ -274,6 +325,9 @@ def create_article_video(
     # ═══ TẠO SUBTITLE TỪ SCRIPT VOICE BẰNG FASTER-WHISPER (ASS KARAOKE) ═══
     ass_path = None
     try:
+        if cfg.get("body_subtitle_enabled", True) is False:
+            print("   🔇 Phụ đề Karaoke/ASS đang tắt theo cấu hình Studio của kênh.")
+            raise StopIteration("subtitle_disabled_by_studio")
         if not script_voice_path or not os.path.exists(script_voice_path) or script_dur <= 0:
             raise Exception("Không có file âm thanh script_voice để tạo phụ đề.")
         print(f"   🤖 Đang nhận diện giọng nói (Whisper) tạo Subtitle ASS...")
@@ -352,6 +406,8 @@ def create_article_video(
                 f"(margin_v={subtitle_preset['margin_v']}px, "
                 f"mode={'manual' if manual_text_position else 'safe-zone'})"
             )
+    except StopIteration:
+        ass_path = None
     except Exception as e:
         print(f"   ⚠️ Lỗi tạo phụ đề: {e}")
         ass_path = None
@@ -446,12 +502,16 @@ def create_article_video(
         curr_idx = num_imgs + 1
     
     # Chọn đúng một BGM cho toàn video, theo mood biên tập và lịch sử của kênh.
-    music = select_music(
-        music_mood,
-        tone=tone,
-        energy=music_energy,
-        is_sensitive=is_sensitive,
-        channel_id=id_tiktok,
+    music = (
+        select_music(
+            music_mood,
+            tone=tone,
+            energy=music_energy,
+            is_sensitive=is_sensitive,
+            channel_id=id_tiktok,
+        )
+        if cfg.get("bgm_enabled", True)
+        else None
     )
     if music:
         inputs.extend(["-stream_loop", "-1", "-i", music.path])
@@ -503,13 +563,12 @@ def create_article_video(
 
     out_pad = "[v_scaled]"
     
-    # ═══ THÊM KHUNG (FRAME): Chỉ xuất hiện khi voice đọc title (Hook), chuyển sang thân bài thì bỏ frame ═══
-    # Theo yêu cầu người dùng: Frame CHỈ xuất hiện khi voice đọc title (0 đến hook_dur).
-    # Khi chuyển cảnh sang thân bài đọc script thì bỏ hoàn toàn frame đi, không overlay khung nội dung.
+    # ═══ THÊM KHUNG (FRAME): Mặc định phủ Intro; nếu Studio bật body_frame_enabled thì phủ thêm frame_content cho phần thân ═══
+    mode_has_override = bool(cfg.get("edit_mode_has_override"))
     frame_to_use = ""
     if has_frame_intro and os.path.exists(cfg["frame_intro_path"]):
         frame_to_use = cfg["frame_intro_path"]
-    elif has_frame_content and os.path.exists(cfg["frame_content_path"]):
+    elif not mode_has_override and has_frame_content and os.path.exists(cfg["frame_content_path"]):
         # Dự phòng nếu kênh chỉ cấu hình 1 file frame
         frame_to_use = cfg["frame_content_path"]
 
@@ -519,6 +578,19 @@ def create_article_video(
             f"{out_pad}[{curr_idx}:v]overlay=0:0:shortest=1:enable='between(t,0,{hook_dur:.3f})'[v_frame]"
         )
         out_pad = "[v_frame]"
+        curr_idx += 1
+
+    if (
+        mode_has_override
+        and cfg.get("body_frame_enabled")
+        and has_frame_content
+        and os.path.exists(cfg["frame_content_path"])
+    ):
+        inputs.extend(["-loop", "1", "-i", cfg["frame_content_path"]])
+        filter_complex_parts.append(
+            f"{out_pad}[{curr_idx}:v]overlay=0:0:shortest=1:enable='gt(t,{hook_dur:.3f})'[v_frame_body]"
+        )
+        out_pad = "[v_frame_body]"
         curr_idx += 1
         
     # Thêm Logo nếu có
@@ -552,7 +624,7 @@ def create_article_video(
         font_path = os.path.join(PROJECT_ROOT, "assets", "font", "font.ttf")
     has_font = os.path.isfile(font_path)
     
-    if has_font and intro_title:
+    if has_font and intro_title and cfg.get("intro_title_enabled", True):
         # Giữ nguyên chính tả gốc, không viết hoa toàn bộ
         safe_font_path = font_path.replace("\\", "/").replace(":", "\\:")
         font_size = int(cfg.get("text_size", 50))

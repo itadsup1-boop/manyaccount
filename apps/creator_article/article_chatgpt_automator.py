@@ -20,7 +20,7 @@ from shared.core.prompt_builder import (
     get_content_profile,
     resolve_prompt_experiment,
 )
-from shared.core.chatgpt_logger import save_chatgpt_log
+from shared.core.chatgpt_logger import prune_chatgpt_logs, save_chatgpt_log
 
 PROMPT_FILE = os.path.join(PROJECT_ROOT, "config", "prompts", "prompt_article.txt")
 NEWS_VIDEO_STUDIO_PLUGIN_NAME = os.environ.get(
@@ -1786,6 +1786,7 @@ def analyze_article_with_chatgpt(
                             indent=2,
                         )
                     print(f"         🧪 Article reader debug: {dbg_file}")
+                    prune_chatgpt_logs()
                 except Exception:
                     pass
                 context.close()

@@ -572,7 +572,10 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
                 temp_dir,
                 tone=tone,
                 blur_background=False,
-                logo_regions=None,
+                # Keep delogo active in the rescue render. If delogo itself is
+                # invalid, the non-recursive retry fails safely instead of
+                # publishing a source watermark.
+                logo_regions=logo_regions,
                 _allow_fallback=False,
             )
         return False
@@ -646,22 +649,6 @@ def create_video_from_source_video(
             f"{timeline.total_duration:.2f}s | first frame: {title_tiktok}"
         )
         cfg = load_render_config(target_channel_url, target_tiktok_id=tiktok_id)
-        music = select_music(
-            music_mood,
-            tone=tone,
-            energy=music_energy,
-            is_sensitive=is_sensitive,
-            channel_id=tiktok_id,
-        )
-        if music:
-            print(
-                f"🎵 BGM đã chọn: {os.path.basename(music.path)} | "
-                f"mood={music.mood} | energy={music.energy} | bed={music.bed_lufs:.1f} LUFS"
-            )
-            if music.license_status != "approved":
-                print("⚠️ BGM hiện tại chưa có metadata giấy phép approved trong catalog.json")
-        else:
-            print(f"⚠️ Không có BGM phù hợp cho mood={music_mood or tone}; giữ voice-only an toàn")
 
         if override_config and isinstance(override_config, dict):
             sections = ["title_settings", "content_settings", "text_overlay_settings", "text_content_settings", "subtitle_settings", "assets"]
@@ -672,6 +659,53 @@ def create_video_from_source_video(
             if "remove_source_watermark" in override_config:
                 remove_value = override_config.get("remove_source_watermark")
                 cfg["remove_source_watermark"] = _as_bool(remove_value)
+
+        # Đồng bộ 100% tùy biến từ Studio (/edit-studio) qua assets/channels/<tiktok_id>/config.json
+        studio_mode_cfg = (
+            override_config.get("_studio_edit_mode")
+            if isinstance(override_config, dict) and isinstance(override_config.get("_studio_edit_mode"), dict)
+            else None
+        )
+        if studio_mode_cfg is None and tiktok_id:
+            try:
+                from shared.core.tiktok_pipeline.config import apply_studio_edit_mode_to_tiktok_render_settings
+
+                synced_override, studio_mode_cfg = apply_studio_edit_mode_to_tiktok_render_settings(
+                    str(tiktok_id), override_config if isinstance(override_config, dict) else {}
+                )
+                if studio_mode_cfg.get("has_override") or studio_mode_cfg.get("is_custom"):
+                    for section in ("text_overlay_settings", "text_content_settings", "subtitle_settings"):
+                        if section in synced_override:
+                            cfg.setdefault(section, {}).update(synced_override[section])
+                    if "remove_source_watermark" in synced_override:
+                        cfg["remove_source_watermark"] = _as_bool(synced_override["remove_source_watermark"])
+                    if "edit_mode" in synced_override:
+                        cfg["edit_mode"] = synced_override["edit_mode"]
+            except Exception:
+                studio_mode_cfg = {}
+        studio_mode_cfg = studio_mode_cfg or {}
+        studio_customized = bool(studio_mode_cfg.get("has_override") or studio_mode_cfg.get("is_custom"))
+
+        music = (
+            None
+            if (studio_customized and not studio_mode_cfg.get("bgm_enabled", True))
+            else select_music(
+                music_mood,
+                tone=tone,
+                energy=music_energy,
+                is_sensitive=is_sensitive,
+                channel_id=tiktok_id,
+            )
+        )
+        if music:
+            print(
+                f"🎵 BGM đã chọn: {os.path.basename(music.path)} | "
+                f"mood={music.mood} | energy={music.energy} | bed={music.bed_lufs:.1f} LUFS"
+            )
+            if music.license_status != "approved":
+                print("⚠️ BGM hiện tại chưa có metadata giấy phép approved trong catalog.json")
+        else:
+            print(f"⚠️ Không có BGM phù hợp cho mood={music_mood or tone}; giữ voice-only an toàn")
         color_grade = resolve_color_grade(
             tiktok_id or "",
             tone=tone,
@@ -730,12 +764,27 @@ def create_video_from_source_video(
                     _alt_c = os.path.join(FRAME_DIR, str(_ch_cfg["frame_content_name"]).strip())
                     if os.path.exists(_alt_c):
                         src_c_frame = _alt_c
+        if studio_customized:
+            if not studio_mode_cfg.get("intro_frame_enabled", True):
+                src_t_frame = None
+                _frame_intro_disabled = True
+            if not studio_mode_cfg.get("body_frame_enabled", True):
+                src_c_frame = None
+
         if str(title_tiktok or "").strip() and not src_t_frame and not _frame_intro_disabled:
             _err_msg = f"BLOCKED_MISSING_TITLE_FRAME: Kênh '{_clean_tid_for_frame or tiktok_id}' thiếu ảnh Frame Title — từ chối dựng video chỉ có text trơ không có frame!"
             print(f"❌ {_err_msg}")
             return {"error": _err_msg}
         src_t_logo = find_asset_src(title_logo_path, "title_logo_filename", LOGO_DIR)
         src_c_logo = find_asset_src(content_logo_path, "content_logo_filename", LOGO_DIR)
+        if studio_customized:
+            if not studio_mode_cfg.get("body_logo_enabled", True):
+                src_t_logo = None
+                src_c_logo = None
+            elif not src_c_logo and _clean_tid_for_frame:
+                _ch_logo_cand = os.path.join(os.path.dirname(PROJECT_ROOT), "assets", "channels", _clean_tid_for_frame, "logo.png")
+                if os.path.exists(_ch_logo_cand):
+                    src_c_logo = _ch_logo_cand
         src_font_name = cfg["text_content_settings"].get("font_filename", "arialbd.ttf")
 
         # B3. Copy Assets
@@ -806,8 +855,22 @@ def create_video_from_source_video(
         edit_mode = cfg.get("edit_mode", "Có Frame Full (Tiktok)")
         if override_config and "edit_mode" in override_config:
             edit_mode = override_config["edit_mode"]
-        uses_original_audio = edit_mode == "Frame Intro + Gốc (Giống FB)"
+        uses_original_audio = (
+            (studio_mode_cfg.get("body_audio") == "original")
+            if studio_customized
+            else (edit_mode == "Frame Intro + Gốc (Giống FB)")
+        )
         persistent_title = str(title_tiktok or content_text or "").strip()
+        intro_title_for_render = (
+            (title_tiktok if studio_mode_cfg.get("intro_title_enabled", True) else None)
+            if studio_customized
+            else title_tiktok
+        )
+        show_body_title = (
+            bool(studio_mode_cfg.get("body_title_enabled", False))
+            if studio_customized
+            else bool(local_c_frame_name)
+        )
 
         # Facebook-style dynamic frame handling for TikTok. A logo/watermark
         # alone is not a frame; this branch is entered only when the AI says
@@ -1005,7 +1068,7 @@ def create_video_from_source_video(
         elif uses_original_audio:
             if has_intro:
                 out = f"seg1_{unique_session_id}.mkv"
-                if render_segment_to_file(p_vid_name, p_aud_title_name, out, cfg["title_settings"], cfg["text_overlay_settings"], title_tiktok, local_t_frame_name, local_t_logo_name, title_logo_settings, working_dir, tone, logo_regions=logo_regions):
+                if render_segment_to_file(p_vid_name, p_aud_title_name, out, cfg["title_settings"], cfg["text_overlay_settings"], intro_title_for_render, local_t_frame_name, local_t_logo_name, title_logo_settings, working_dir, tone, logo_regions=logo_regions):
                     segs.append(out)
 
             # Tính thời gian đoạn gốc
@@ -1021,10 +1084,10 @@ def create_video_from_source_video(
                 out2,
                 content_settings_goc,
                 cfg["text_content_settings"],
-                None,
-                None,
-                None,
-                {},
+                persistent_title if (studio_customized and show_body_title) else None,
+                local_c_frame_name if (studio_customized and studio_mode_cfg.get("body_frame_enabled")) else None,
+                local_c_logo_name if (studio_customized and studio_mode_cfg.get("body_logo_enabled")) else None,
+                content_logo_settings if (studio_customized and studio_mode_cfg.get("body_logo_enabled")) else {},
                 working_dir,
                 tone,
                 blur_background=True,
@@ -1036,7 +1099,7 @@ def create_video_from_source_video(
         else:
             if has_intro:
                 out = f"seg1_{unique_session_id}.mkv"
-                if render_segment_to_file(p_vid_name, p_aud_title_name, out, cfg["title_settings"], cfg["text_overlay_settings"], title_tiktok, local_t_frame_name, local_t_logo_name, title_logo_settings, working_dir, tone, logo_regions=logo_regions):
+                if render_segment_to_file(p_vid_name, p_aud_title_name, out, cfg["title_settings"], cfg["text_overlay_settings"], intro_title_for_render, local_t_frame_name, local_t_logo_name, title_logo_settings, working_dir, tone, logo_regions=logo_regions):
                     segs.append(out)
             if not os.path.exists(p_aud_main_name): raise Exception("Mất file aud_main.mp3")
             base_source_start = float(cfg["content_settings"].get("source_start", 0) or 0)
@@ -1062,7 +1125,7 @@ def create_video_from_source_video(
                     "transition": segment.transition,
                 })
                 out2 = f"seg_body_{beat_index}_{unique_session_id}.mkv"
-                body_title_text = persistent_title if local_c_frame_name else None
+                body_title_text = persistent_title if show_body_title else None
                 if render_segment_to_file(
                     p_vid_name,
                     p_aud_main_name,
@@ -1147,10 +1210,12 @@ def create_video_from_source_video(
             cfg.get("subtitle_settings", {}).get("enabled"),
             default=False,
         )
-        # Karaoke của nguồn TikTok bị khóa tắt ở renderer. Cấu hình cũ trên
-        # Supabase có enabled=true cũng không được phép ghi đè chính sách này.
-        subtitle_enabled = _tiktok_karaoke_enabled(
-            cfg.get("subtitle_settings", {})
+        # Karaoke của nguồn TikTok mặc định khóa tắt ở renderer; nhưng khi người dùng
+        # chủ động bật Phụ đề ASS trong Studio (/edit-studio) thì tôn trọng lựa chọn đó.
+        subtitle_enabled = (
+            bool(studio_mode_cfg.get("body_subtitle_enabled", False))
+            if studio_customized
+            else _tiktok_karaoke_enabled(cfg.get("subtitle_settings", {}))
         )
         if requested_subtitle_enabled and not subtitle_enabled:
             print(
@@ -1209,6 +1274,9 @@ def create_video_from_source_video(
                 adaptive_long_caption=bool(
                     subtitle_preset.get("adaptive_long_caption", False)
                 ),
+                outline=subtitle_preset.get("outline", 4),
+                outline_color=subtitle_preset.get("outline_color", "#000000"),
+                text_align=subtitle_preset.get("text_align", "center"),
             )
             if not subtitle_path:
                 subtitle_path = generate_word_ass(
@@ -1342,11 +1410,21 @@ def create_video_from_source_video(
             print(f"✅ DONE: {final_path}")
 
             watermark_still_present = False
+            watermark_details = {
+                "source_regions": [list(region) for region in logo_regions],
+                "delogo_requested": bool(logo_regions),
+                "delogo_applied": bool(logo_regions),
+                "legacy_static_overlap": False,
+            }
             if logo_regions:
                 from shared.modules.logo_detector import verify_watermark_removed
-                watermark_still_present = not verify_watermark_removed(final_path, logo_regions)
-                if watermark_still_present:
-                    print("⚠️ Vẫn phát hiện vùng watermark sau khi blur.")
+                legacy_removed = verify_watermark_removed(final_path, logo_regions)
+                watermark_details["legacy_static_overlap"] = not legacy_removed
+                if not legacy_removed:
+                    print(
+                        "⚠️ Vùng delogo vẫn tĩnh sau render; lưu cảnh báo để kiểm tra, "
+                        "không coi đây là bằng chứng watermark còn sót."
+                    )
 
             persisted_subtitle_path = ""
             if subtitle_path and os.path.exists(subtitle_path):
@@ -1359,6 +1437,8 @@ def create_video_from_source_video(
             return {
                 "final_path": final_path,
                 "watermark_detected": watermark_still_present,
+                "watermark_details": watermark_details,
+                "intentional_static_video": bool(frame_only_mode),
                 "subtitle_ass_path": persisted_subtitle_path,
             }
 

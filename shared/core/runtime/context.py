@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+import shutil
 import sys
 
 
@@ -122,7 +123,15 @@ class AccountContext:
         self.save_pending_results(results)
 
     def cleanup_temp(self):
-        # Chỉ xóa file trong folder temp của nick này
-        for f in os.listdir(self.temp_dir):
-            try: os.remove(os.path.join(self.temp_dir, f))
-            except: pass
+        # Chỉ dọn bên trong temp của nick này, gồm cả thư mục render/remix con.
+        if not os.path.isdir(self.temp_dir):
+            return
+        for name in os.listdir(self.temp_dir):
+            path = os.path.join(self.temp_dir, name)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except OSError as cleanup_error:
+                self.logger.warning(f"⚠️ Không dọn được file tạm {path}: {cleanup_error}")

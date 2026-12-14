@@ -1,7 +1,15 @@
 import { Save, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
+import { articleApi } from '../../../api/articleApi';
 import TitlePositionEditor from '../../../components/editors/TitlePositionEditor';
+import EditModePreviewStudio from '../../../components/editors/EditModePreviewStudio';
+import {
+  mapTikTokEditModeToCatalogId,
+  type CustomEditModeRecord,
+  type EditModeId,
+  type EditModeOverrides,
+} from '../../../components/editors/editModesCatalog';
 import {
   DEFAULT_CONTENT_TEXT_SETTINGS,
   DEFAULT_TITLE_TEXT_SETTINGS,
@@ -18,6 +26,8 @@ function channelLabel(url: string) {
 export default function TikTokChannelsTab({ controller }: Props) {
   const [selectedChannelIndex, setSelectedChannelIndex] = useState(0);
   const [activeFrameTab, setActiveFrameTab] = useState<'intro' | 'content'>('intro');
+  const [studioOverrides, setStudioOverrides] = useState<Record<string, EditModeOverrides>>({});
+  const [studioCustomModes, setStudioCustomModes] = useState<CustomEditModeRecord[]>([]);
   const account = useMemo(
     () => controller.accounts.find((item) => item.tiktok_id === controller.selectedAccountId),
     [controller.accounts, controller.selectedAccountId],
@@ -25,7 +35,34 @@ export default function TikTokChannelsTab({ controller }: Props) {
   const channels = account?.channels || [];
   const channel = channels[selectedChannelIndex];
 
-  useEffect(() => setSelectedChannelIndex(0), [controller.selectedAccountId]);
+  useEffect(() => {
+    setSelectedChannelIndex(0);
+    if (!controller.selectedAccountId) {
+      setStudioOverrides({});
+      setStudioCustomModes([]);
+      return;
+    }
+    let active = true;
+    articleApi
+      .getConfig(controller.selectedAccountId)
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        setStudioOverrides(
+          cfg.edit_mode_overrides && typeof cfg.edit_mode_overrides === 'object'
+            ? cfg.edit_mode_overrides
+            : {},
+        );
+        setStudioCustomModes(Array.isArray(cfg.custom_edit_modes) ? cfg.custom_edit_modes : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setStudioOverrides({});
+        setStudioCustomModes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [controller.selectedAccountId]);
   useEffect(() => {
     if (selectedChannelIndex >= channels.length) setSelectedChannelIndex(Math.max(0, channels.length - 1));
   }, [channels.length, selectedChannelIndex]);
@@ -76,8 +113,48 @@ export default function TikTokChannelsTab({ controller }: Props) {
           {channel && (
             <article className="tiktok-card channel-editor">
               <div className="tiktok-card__header channel-editor__header">
-                <div><h3>Chỉnh bố cục Frame Intro & Frame Content</h3><p>{channelLabel(channel.url)}</p></div>
+                <div><h3>Chỉnh dạng Edit & bố cục Frame Intro / Frame Content</h3><p>{channelLabel(channel.url)}</p></div>
                 <button className="icon-action is-danger" type="button" onClick={() => controller.handleDeleteChannel(selectedChannelIndex)} aria-label="Xóa kênh đang chọn"><Trash2 size={17} /></button>
+              </div>
+
+              <div style={{ marginBottom: 16 }}>
+                <EditModePreviewStudio
+                  selectedMode={mapTikTokEditModeToCatalogId(channel.render_settings?.edit_mode)}
+                  onSelectMode={(modeId: EditModeId) => {
+                    const nextTikTokMode =
+                      modeId === 'hook_then_original'
+                        ? 'Frame Intro + Gốc (Giống FB)'
+                        : 'Có Frame Full (Tiktok)';
+                    controller.handleChannelEditMode(selectedChannelIndex, nextTikTokMode);
+                    if (modeId === 'hook_then_original') {
+                      setActiveFrameTab('intro');
+                    }
+                  }}
+                  channelId={controller.selectedAccountId}
+                  introFrameUrlOverride={
+                    channel.render_settings?.assets?.title_frame_filename
+                      ? `/api/tiktok/frame-image/${encodeURIComponent(channel.render_settings.assets.title_frame_filename)}`
+                      : undefined
+                  }
+                  contentFrameUrlOverride={
+                    contentFrameFilename
+                      ? `/api/tiktok/frame-image/${encodeURIComponent(contentFrameFilename)}`
+                      : contentFallbackUrl || undefined
+                  }
+                  config={{
+                    text_y1: Number(titleSettings.box_y_start),
+                    text_y_content: Number(contentSettings.box_y_start),
+                    text_w: Number(titleSettings.box_width_percentage),
+                    text_size: Number(titleSettings.font_size),
+                    text_color: String(titleSettings.text_color || '#ffffff'),
+                    text_align: (titleSettings.text_align as 'left' | 'center' | 'right') || 'left',
+                  }}
+                  allowedModes={['full_ai_voiceover', 'hook_then_original']}
+                  modeOverrides={studioOverrides}
+                  customModes={studioCustomModes}
+                  compact
+                  savedDefaultMode={mapTikTokEditModeToCatalogId(channel.render_settings?.edit_mode)}
+                />
               </div>
 
               <div

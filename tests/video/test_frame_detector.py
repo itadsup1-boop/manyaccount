@@ -1,6 +1,7 @@
 """Unit tests for OpenCV Zero-Shot Competitor Frame Detector."""
 
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -13,6 +14,7 @@ from shared.core.frame_detector import (
     detect_competitor_frame_timeline,
     resolve_frame_end_sec,
 )
+from shared.core.ffmpeg_utils import ffmpeg_command
 
 
 def _make_test_video(path: str, mode: str, dur: int = 12, fps: int = 20) -> None:
@@ -55,6 +57,34 @@ def _make_test_video(path: str, mode: str, dur: int = 12, fps: int = 20) -> None
 
 
 class TestFrameDetector(unittest.TestCase):
+    def test_interlaced_source_is_normalized_before_bgr_sampling(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "interlaced.mp4")
+            command = ffmpeg_command(
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=360x640:rate=20:duration=3",
+                "-vf",
+                "tinterlace=mode=interleave_top",
+                "-flags",
+                "+ilme+ildct",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-y",
+                path,
+            )
+            subprocess.run(command, check=True, capture_output=True, timeout=30)
+
+            result = detect_competitor_frame_timeline(path)
+
+            self.assertGreater(result.duration_sec, 2.5)
+            self.assertNotEqual(result.reason, "Video quá ngắn để phân tích frame")
+
     def test_intro_frame_with_persistent_corner_logo(self):
         with tempfile.TemporaryDirectory() as td:
             p = os.path.join(td, "intro_5s.mp4")
@@ -105,6 +135,18 @@ class TestFrameDetector(unittest.TestCase):
             self.assertTrue(hf2)
             self.assertIsNone(end_sec2)
             self.assertEqual(tag2, "agreed_true")
+
+            # Case 2b: A full-duration static-looking result is ambiguous. If
+            # AI/Vision says no frame, OpenCV must not create a false positive.
+            hf2b, end_sec2b, cv2b, tag2b = cross_check_have_frame(
+                p_full,
+                ai_have_frame=False,
+                ai_frame_end_sec=None,
+            )
+            self.assertTrue(cv2b.full_frame_mode)
+            self.assertFalse(hf2b)
+            self.assertIsNone(end_sec2b)
+            self.assertEqual(tag2b, "kept_ai_full_duration_unconfirmed")
 
             # Case 3: Logo-only video where AI says False -> both agree False
             p_logo = os.path.join(td, "logo_only.mp4")

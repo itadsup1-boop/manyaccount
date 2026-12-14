@@ -46,6 +46,7 @@ def edit_video_frame_only(
     music_energy=2,
     is_sensitive=False,
     channel_id=None,
+    edit_mode_id: str = "",
 ):
     """Dựng nhánh frame xuyên suốt khi frame đối thủ kéo tới cuối video."""
     final_path = os.path.join(work_dir, f"final_{job_id}.mp4")
@@ -102,7 +103,7 @@ def edit_video_frame_only(
     if not font_path or not os.path.exists(font_path):
         font_path = os.path.join(PROJECT_ROOT, "assets", "font", "RobotoCondensed-Bold.ttf")
     safe_font_path = str(font_path or "").replace("\\", "/").replace(":", "\\:")
-    text_cfg = resolve_text_settings(source, channel_id)
+    text_cfg = resolve_text_settings(source, channel_id, edit_mode=edit_mode_id)
     try:
         font_size = int(text_cfg.get("text_size", 65))
     except (TypeError, ValueError):
@@ -213,6 +214,15 @@ def edit_video_with_frame(
     script_text="",
     subtitle_style="keyword_highlight",
     frame_end_sec=None,
+    enable_subtitles: bool | None = None,
+    disable_music: bool | None = None,
+    show_intro_title: bool | None = None,
+    show_body_title: bool | None = None,
+    enable_intro_frame: bool | None = None,
+    enable_body_frame: bool | None = None,
+    enable_delogo: bool | None = None,
+    enable_logo: bool | None = None,
+    edit_mode_id: str = "",
 ):
     """Mode 1 (CÓ FRAME): 1-pass FFmpeg with OpenCV frame-end check, logo blur, BGM & SFX."""
     cv_detected = False
@@ -269,6 +279,7 @@ def edit_video_with_frame(
                     music_energy=music_energy,
                     is_sensitive=is_sensitive,
                     channel_id=channel_id,
+                    edit_mode_id=edit_mode_id,
                 )
             if source_duration > 0 and cut_time < source_duration:
                 same_voice = False
@@ -340,15 +351,33 @@ def edit_video_with_frame(
 
     raw_logo = source.get("logo_path")
     logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
+    if not (logo_path and os.path.exists(logo_path)):
+        _ch_logo = os.path.join(
+            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "logo.png"
+        )
+        if os.path.exists(_ch_logo):
+            logo_path = _ch_logo
 
-    has_title_frame = bool(title_frame_path and os.path.exists(title_frame_path))
-    has_content_frame = bool(content_frame_path and os.path.exists(content_frame_path))
-    if str(hook_text or title or "").strip() and not has_title_frame:
+    has_title_frame = (
+        False
+        if enable_intro_frame is False
+        else bool(title_frame_path and os.path.exists(title_frame_path))
+    )
+    has_content_frame = (
+        False
+        if enable_body_frame is False
+        else bool(content_frame_path and os.path.exists(content_frame_path))
+    )
+    if (
+        enable_intro_frame is not False
+        and str(hook_text or title or "").strip()
+        and not has_title_frame
+    ):
         print(
             f"      ❌ BLOCKED_MISSING_TITLE_FRAME: Thiếu ảnh Frame Title cho kênh '{channel_id}' — từ chối dựng video chỉ có text trơ!"
         )
         return None
-    has_logo = False
+    has_logo = bool(enable_logo is True and logo_path and os.path.exists(logo_path))
 
     inputs: list[str] = []
     input_idx = 0
@@ -420,7 +449,11 @@ def edit_video_with_frame(
     eq_filter = f",{build_color_filter(color_grade)}"
     print(f"      🎨 Color grade: {color_grade.name}")
 
-    logo_regions = detect_source_logo_regions(source_video, source)
+    logo_regions = (
+        []
+        if enable_delogo is False
+        else detect_source_logo_regions(source_video, source)
+    )
     bg_init = "[bg_pre]" if logo_regions else "[bg]"
 
     if is_horiz:
@@ -465,7 +498,7 @@ def edit_video_with_frame(
     has_font = bool(font_path and os.path.exists(font_path))
     safe_font_path = str(font_path or "").replace("\\", "/").replace(":", "\\:")
 
-    text_cfg = resolve_text_settings(source, channel_id)
+    text_cfg = resolve_text_settings(source, channel_id, edit_mode=edit_mode_id)
     try:
         font_size = int(text_cfg.get("text_size", 65))
     except (TypeError, ValueError):
@@ -495,10 +528,11 @@ def edit_video_with_frame(
         if text_align_val not in {"left", "center", "right"}:
             text_align_val = "left"
 
-        title_phases = [
-            ("title", title_y, f"between(t,0,{hook_duration:.3f})"),
-            ("content", content_y, f"gt(t,{hook_duration:.3f})"),
-        ]
+        title_phases = []
+        if show_intro_title is not False:
+            title_phases.append(("title", title_y, f"between(t,0,{hook_duration:.3f})"))
+        if show_body_title is not False:
+            title_phases.append(("content", content_y, f"gt(t,{hook_duration:.3f})"))
         for phase_name, phase_y, enable_expr in title_phases:
             phase_layout = plan_text_layout(
                 safe_text,
@@ -553,20 +587,37 @@ def edit_video_with_frame(
     video_map = "[vout]"
 
     ass_path = None
-    if not FACEBOOK_KARAOKE_SUBTITLES_ENABLED:
+    subs_enabled = (
+        FACEBOOK_KARAOKE_SUBTITLES_ENABLED
+        if enable_subtitles is None
+        else bool(enable_subtitles)
+    )
+    if not subs_enabled:
         print("      🔇 Subtitle karaoke đã tắt cho video nguồn Facebook.")
     if (
-        FACEBOOK_KARAOKE_SUBTITLES_ENABLED
+        subs_enabled
         and script_voice_path
         and os.path.exists(script_voice_path)
         and script_text
     ):
-        subtitle_preset = get_subtitle_preset(channel_id)
+        sub_overrides = {
+            "font_size": text_cfg.get("sub_font_size"),
+            "margin_v": text_cfg.get("sub_margin_v"),
+            "margin_l": text_cfg.get("sub_margin_l"),
+            "margin_r": text_cfg.get("sub_margin_r"),
+            "hex_color": text_cfg.get("sub_color"),
+            "highlight_color": text_cfg.get("sub_highlight_color"),
+            "outline": text_cfg.get("sub_stroke"),
+            "outline_color": text_cfg.get("sub_stroke_color"),
+            "text_align": text_cfg.get("sub_align"),
+        }
+        subtitle_preset = get_subtitle_preset(channel_id, sub_overrides)
         keywords = [
             value for segment in timeline.segments for value in segment.must_show if value
         ]
         if subtitle_style == "normal":
             keywords = []
+        manual_sub = str(text_cfg.get("text_position_mode", "manual")).strip().lower() == "manual"
         ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
         ass_path = generate_word_ass(
             script_voice_path,
@@ -581,6 +632,10 @@ def edit_video_with_frame(
             font_name=subtitle_preset["font_name"],
             margin_l=subtitle_preset["margin_l"],
             margin_r=subtitle_preset["margin_r"],
+            clamp_to_safe_zone=not manual_sub,
+            outline=subtitle_preset.get("outline", 4),
+            outline_color=subtitle_preset.get("outline_color", "#000000"),
+            text_align=subtitle_preset.get("text_align", "center"),
         )
         if not ass_path:
             ass_path = generate_text_ass(
@@ -597,6 +652,10 @@ def edit_video_with_frame(
                 font_name=subtitle_preset["font_name"],
                 margin_l=subtitle_preset["margin_l"],
                 margin_r=subtitle_preset["margin_r"],
+                clamp_to_safe_zone=not manual_sub,
+                outline=subtitle_preset.get("outline", 4),
+                outline_color=subtitle_preset.get("outline_color", "#000000"),
+                text_align=subtitle_preset.get("text_align", "center"),
             )
     if ass_path and os.path.exists(ass_path):
         safe_ass_path = ass_path.replace("\\", "/").replace(":", "\\:")
@@ -604,7 +663,7 @@ def edit_video_with_frame(
         filters.append(f"{video_map}subtitles='{safe_ass_path}':fontsdir='{fonts_dir}'[vsub]")
         video_map = "[vsub]"
 
-    music = select_music(
+    music = None if disable_music else select_music(
         music_mood, tone=tone, energy=music_energy, is_sensitive=is_sensitive, channel_id=channel_id
     )
     has_audio = False

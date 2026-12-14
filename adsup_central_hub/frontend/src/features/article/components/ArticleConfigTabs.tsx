@@ -1,5 +1,9 @@
-import { Save, Trash2, Upload } from 'lucide-react';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Save, Sliders, Trash2, Upload } from 'lucide-react';
 import VisualTextEditor from '../../../components/editors/VisualTextEditor';
+import EditModePreviewStudio from '../../../components/editors/EditModePreviewStudio';
+import type { EditModeId } from '../../../components/editors/editModesCatalog';
 import type { ArticleConfig, ArticleLibrary } from '../types';
 
 interface ArticleVisualTabProps {
@@ -19,9 +23,11 @@ export function ArticleVisualTab({
   onConfigUpdate,
   onSaveConfig,
 }: ArticleVisualTabProps) {
+  const [previewMode, setPreviewMode] = useState<EditModeId>('article_news');
+
   return (
-    <div>
-      <div className="channel-select-bar">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+      <div className="channel-select-bar" style={{ flexWrap: 'wrap', gap: '0.65rem' }}>
         <label>🎯 Chọn kênh:</label>
         <select className="form-select" value={selectedChannel} onChange={(e) => onChannelChange(e.target.value)}>
           <option>-- Chọn kênh --</option>
@@ -34,7 +40,29 @@ export function ArticleVisualTab({
         <button className="btn btn-success" onClick={onSaveConfig} disabled={selectedChannel === '-- Chọn kênh --'}>
           <Save size={18} /> Lưu Cấu Hình
         </button>
+        <Link
+          to="/edit-studio"
+          className="btn btn-ghost"
+          style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+        >
+          <Sliders size={15} /> Mở Studio tất cả dạng Edit
+        </Link>
       </div>
+
+      <EditModePreviewStudio
+        selectedMode={previewMode}
+        onSelectMode={(modeId) => {
+          setPreviewMode(modeId);
+          onConfigUpdate({ default_edit_mode: modeId });
+        }}
+        channelId={selectedChannel}
+        config={config}
+        modeOverrides={(config as any)?.edit_mode_overrides}
+        customModes={(config as any)?.custom_edit_modes}
+        allowedModes={['article_news', 'full_ai_voiceover', 'intro_frame_body_clean_ai_voice']}
+        compact
+        savedDefaultMode={(config as any)?.default_edit_mode || 'article_news'}
+      />
 
       <div className="visual-editors-grid">
         <VisualTextEditor

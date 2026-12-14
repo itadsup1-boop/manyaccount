@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import time
 from typing import Any
 
@@ -19,9 +21,83 @@ from shared.core.tiktok_pipeline.config import (
     FRAME_DIR,
     LOGO_DIR,
     TEMP_VOICE_DIR,
+    WORKSPACE_ROOT,
+    apply_studio_edit_mode_to_tiktok_render_settings,
     resolve_rerouted_channel_bundle,
     resolve_tone_voice_id,
 )
+
+
+def _preserve_qa_failure(ctx, final_path: str, qa_result, vid_url: str) -> str:
+    """Keep a bounded MP4 + JSON evidence bundle for failed QA runs."""
+    if not final_path or not os.path.exists(final_path):
+        return ""
+    failure_dir = os.path.join(ctx.root_data, "qa_failures")
+    os.makedirs(failure_dir, exist_ok=True)
+    stamp = int(time.time())
+    base_name = f"qa_failed_{stamp}_{os.path.basename(final_path)}"
+    saved_video = os.path.join(failure_dir, base_name)
+    try:
+        shutil.copy2(final_path, saved_video)
+        with open(saved_video + ".json", "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "source_url": vid_url,
+                    "saved_at": stamp,
+                    "qa": qa_result.to_dict(),
+                },
+                handle,
+                ensure_ascii=False,
+                indent=2,
+            )
+        videos = sorted(
+            (
+                os.path.join(failure_dir, name)
+                for name in os.listdir(failure_dir)
+                if name.endswith(".mp4")
+            ),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        for stale_video in videos[10:]:
+            for stale_path in (stale_video, stale_video + ".json"):
+                try:
+                    os.remove(stale_path)
+                except OSError:
+                    pass
+        return saved_video
+    except OSError as exc:
+        ctx.logger.warning(f"   ⚠️ Không lưu được bằng chứng QA: {exc}")
+        return ""
+
+
+def _record_qa_failure_to_sheet(
+    ctx,
+    *,
+    sheet_url: str,
+    target_sheet_name: str,
+    row: int,
+    error_text: str,
+) -> None:
+    """Make a pre-created Sheet row explicit instead of leaving a blank link."""
+    try:
+        if target_sheet_name == "facebook":
+            from services.sheet_api import update_fb_drive_link, update_fb_status
+
+            update_fb_drive_link(row, error_text)
+            update_fb_status(row, "qa_failed")
+        else:
+            from services.sheet_api import update_final_result
+
+            update_final_result(
+                sheet_url,
+                row,
+                error_text,
+                pipeline_status="qa_failed",
+                pipeline_stage="qa_passed",
+            )
+    except Exception as exc:
+        ctx.logger.warning(f"   ⚠️ Không cập nhật được trạng thái QA lên Sheet: {exc}")
 
 
 def handle_tts_and_update_sheet(
@@ -99,13 +175,31 @@ def voice_render_and_qa(
 ) -> dict[str, Any]:
     """Synthesize Voice TTS, resolve frame/logo/font assets, render video, and run VideoQA."""
     tone = row_data.get("tone", "Trung tính")
-    selected_voice_id = resolve_tone_voice_id(target_tid, tone, target_voice_id)
-    channel_voice_speed = get_channel_voice_speed(
-        target_tid,
-        story_type=ai_result.get("story_type", ""),
-        tone=ai_result.get("tone", ""),
-        is_sensitive=bool(ai_result.get("is_sensitive", False)),
+    target_render_settings, studio_mode_cfg = apply_studio_edit_mode_to_tiktok_render_settings(
+        target_tid, target_render_settings
     )
+    studio_customized = bool(
+        studio_mode_cfg.get("has_override") or studio_mode_cfg.get("is_custom")
+    )
+    selected_voice_id = resolve_tone_voice_id(target_tid, tone, target_voice_id)
+    channel_voice_speed = (
+        float(studio_mode_cfg["voice_speed"])
+        if studio_customized and studio_mode_cfg.get("voice_speed")
+        else get_channel_voice_speed(
+            target_tid,
+            story_type=ai_result.get("story_type", ""),
+            tone=ai_result.get("tone", ""),
+            is_sensitive=bool(ai_result.get("is_sensitive", False)),
+        )
+    )
+    if studio_customized:
+        ctx.logger.info(
+            f"   🎛️ Đồng bộ Studio Edit Mode ({studio_mode_cfg.get('mode_id')}) cho TikTok kênh {target_tid}: "
+            f"intro_frame={studio_mode_cfg.get('intro_frame_enabled')} | "
+            f"body_frame={studio_mode_cfg.get('body_frame_enabled')} | "
+            f"sub={studio_mode_cfg.get('body_subtitle_enabled')} | "
+            f"bgm={studio_mode_cfg.get('bgm_enabled')} | speed={channel_voice_speed}"
+        )
     ctx.logger.info(
         f"   🎵 Tone: {tone} -> Voice ID: {selected_voice_id} | Speed: {channel_voice_speed} | Kênh: {target_tid}"
     )
@@ -188,6 +282,19 @@ def voice_render_and_qa(
             target_render_settings = default_bundle["render_settings"]
             font_name = target_render_settings.get("text_overlay_settings", {}).get("font_filename") or font_name
 
+    if studio_customized:
+        if not studio_mode_cfg.get("intro_frame_enabled", True):
+            title_frame_full_path = None
+        if not studio_mode_cfg.get("body_frame_enabled", True):
+            content_frame_full_path = None
+        if not studio_mode_cfg.get("body_logo_enabled", True):
+            title_logo_full_path = None
+            content_logo_full_path = None
+        elif not content_logo_full_path:
+            ch_logo = os.path.join(WORKSPACE_ROOT, "assets", "channels", str(target_tid or "").lstrip("@"), "logo.png")
+            if os.path.exists(ch_logo):
+                content_logo_full_path = ch_logo
+
     download_if_missing("font", FONT_DIR, font_name)
 
     final_have_frame = bool(ai_result.get("have_frame"))
@@ -200,7 +307,11 @@ def voice_render_and_qa(
             ai_have_frame=final_have_frame,
             ai_frame_end_sec=final_frame_end,
         )
-        if tag in ("cv_override_to_true", "cv_override_to_false"):
+        if tag in (
+            "cv_override_to_true",
+            "cv_override_to_false",
+            "kept_ai_full_duration_unconfirmed",
+        ):
             ctx.logger.info(
                 f"   🔄 TikTok kiểm chéo 2 chiều (ChatGPT={bool(ai_result.get('have_frame'))} → "
                 f"OpenCV={final_have_frame}, tag={tag}, conf={cv_res.confidence:.2f})"
@@ -253,10 +364,22 @@ def voice_render_and_qa(
     render_watermark_detected = (
         bool(render_result.get("watermark_detected")) if isinstance(render_result, dict) else False
     )
+    watermark_details = (
+        dict(render_result.get("watermark_details") or {})
+        if isinstance(render_result, dict)
+        else {}
+    )
+    intentional_static_video = (
+        bool(render_result.get("intentional_static_video"))
+        if isinstance(render_result, dict)
+        else False
+    )
     qa_result = run_video_qa(
         final_path,
         subtitle_ass_path=render_subtitle_path or "",
         watermark_detected=render_watermark_detected,
+        watermark_details=watermark_details,
+        intentional_static_video=intentional_static_video,
     )
     if render_subtitle_path and os.path.exists(render_subtitle_path):
         try:
@@ -264,11 +387,31 @@ def voice_render_and_qa(
         except OSError:
             pass
     if not qa_result.passed:
-        raise PipelineStageError(
+        evidence_path = _preserve_qa_failure(ctx, final_path, qa_result, vid_url)
+        error_text = "LỖI QA: " + ", ".join(qa_result.blocking_errors)
+        _record_qa_failure_to_sheet(
+            ctx,
+            sheet_url=sheet_url,
+            target_sheet_name=target_sheet_name,
+            row=row_data["row"],
+            error_text=error_text,
+        )
+        ctx.logger.error(
+            "   🧪 QA chi tiết: "
+            f"freeze={qa_result.max_freeze_seconds:.3f}s "
+            f"intervals={list(qa_result.freeze_intervals)} "
+            f"intentional_static={qa_result.intentional_static_video} "
+            f"watermark={qa_result.watermark_details or {}} "
+            f"evidence={evidence_path or 'không lưu được'}"
+        )
+        qa_error = PipelineStageError(
             "qa_passed",
             qa_result.error_code or "VIDEO_QA_FAILED",
             "VideoQA chặn upload: " + ", ".join(qa_result.blocking_errors),
         )
+        qa_error.qa_result = qa_result
+        qa_error.evidence_path = evidence_path
+        raise qa_error
     lifecycle.advance("qa_passed")
     append_quality_event(
         "tiktok_matrix",

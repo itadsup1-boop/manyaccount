@@ -72,7 +72,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 sys.path.insert(0, PROJECT_ROOT)
 from shared.core.experiment_manager import apply_experiment_metadata
 from shared.core.prompt_builder import build_prompt, resolve_prompt_experiment
-from shared.core.chatgpt_logger import save_chatgpt_log
+from shared.core.chatgpt_logger import prune_chatgpt_logs, save_chatgpt_log
 from apps.creator_facebook.facebook_pipeline.hook_mode import (
     build_hook_prompt,
     build_low_data_fallback_prompt_note,
@@ -1372,6 +1372,7 @@ def save_chatgpt_reader_debug(page, profile_id: str | None, attempt: int, reason
         with open(os.path.join(debug_dir, filename), "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         print(f"         🧪 Reader debug: {os.path.join(debug_dir, filename)}")
+        prune_chatgpt_logs()
     except Exception as debug_error:
         print(f"         ⚠️ Không lưu được reader debug: {debug_error}")
 

@@ -68,16 +68,21 @@ def _record_vectors_and_ledger(
             )
         from shared.core.production_ledger import record_production_item
 
+        raw_st = str(source.get("source_type") or "").strip().lower()
         source_type_val = override_source_type or (
             "telegram"
             if source.get("is_telegram_bot")
             else (
-                "vnego"
-                if str(source.get("source_type") or "").strip().lower() == "vnego"
+                "youtube"
+                if raw_st == "youtube"
                 else (
-                    "facebook_group"
-                    if source.get("source_type") == SOURCE_TYPE_GROUP
-                    else "facebook_page"
+                    "vnego"
+                    if raw_st == "vnego"
+                    else (
+                        "facebook_group"
+                        if source.get("source_type") == SOURCE_TYPE_GROUP
+                        else "facebook_page"
+                    )
                 )
             )
         )
@@ -167,7 +172,11 @@ def publish_or_stage_fb_video(
         try:
             if os.path.exists(work_dir):
                 shutil.rmtree(work_dir)
-            if dl.get("path") and os.path.exists(dl["path"]):
+            if (
+                not video.get("_caller_owns_download")
+                and dl.get("path")
+                and os.path.exists(dl["path"])
+            ):
                 os.remove(dl["path"])
             print("      ✅ Đã dọn file nguồn/tạm; giữ lại 1 MP4 chờ duyệt.")
         except Exception as cleanup_error:
@@ -318,7 +327,12 @@ def publish_or_stage_fb_video(
     try:
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir)
-        if dl and dl.get("path") and os.path.exists(dl["path"]):
+        if (
+            not video.get("_caller_owns_download")
+            and dl
+            and dl.get("path")
+            and os.path.exists(dl["path"])
+        ):
             os.remove(dl["path"])
         print(f"      ✅ Đã giải phóng bộ nhớ cho job {job_id}")
     except Exception as exc:

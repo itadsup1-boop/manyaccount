@@ -44,6 +44,50 @@ def _word_count(text: Any) -> int:
     return len(re.findall(r"[0-9A-Za-zÀ-ỹĐđ]+", str(text or "")))
 
 
+def _resolve_active_prompt_state(channel_id: str, data_dir: Path) -> tuple[int, int, bool]:
+    """Resolve active Hermes playbook_version, prompt_directive_version, and enabled state."""
+    clean_norm = _clean_channel_id(channel_id).lower()
+    if not clean_norm:
+        return 0, 0, False
+
+    pb_version = 0
+    pb_enabled = False
+    pb_path = data_dir / "ai_learning_playbooks.json"
+    if pb_path.is_file():
+        try:
+            raw = json.loads(pb_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw, Mapping):
+                for key, st in raw.items():
+                    if not isinstance(st, Mapping):
+                        continue
+                    st_norm = _clean_channel_id(st.get("channel_id") or key).lower()
+                    if st_norm == clean_norm:
+                        pb_version = int(st.get("active_version") or 0)
+                        pb_enabled = bool(st.get("enabled", False)) and bool(st.get("active_playbook"))
+                        break
+        except Exception:
+            pass
+
+    dir_version = 0
+    dir_path = data_dir / "ai_prompt_directives.json"
+    if dir_path.is_file():
+        try:
+            raw_d = json.loads(dir_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw_d, Mapping):
+                for key, st in raw_d.items():
+                    if not isinstance(st, Mapping):
+                        continue
+                    st_norm = _clean_channel_id(st.get("channel_id") or key).lower()
+                    if st_norm == clean_norm:
+                        if str(st.get("active_directive") or "").strip():
+                            dir_version = int(st.get("active_version") or 0)
+                        break
+        except Exception:
+            pass
+
+    return pb_version, dir_version, pb_enabled
+
+
 _TOPIC_CLUSTER_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("finance_economy", ("giá vàng", "chứng khoán", "lãi suất", "ngân hàng", "tỷ giá", "lạm phát", "bất động sản", "thuế", "gdp", "cổ phiếu", "bitcoin", "tài chính")),
     ("automotive", ("ô tô", "xe điện", "vinfast", "toyota", "honda", "bmw", "mercedes", "xe máy", "động cơ", "lái xe", "cao tốc", "giao thông")),
@@ -194,6 +238,7 @@ def record_production_item(
     drive_link: str = "",
     sheet_row: int | None = None,
     playbook_version: int = 0,
+    prompt_directive_version: int = 0,
     experiment_id: str = "",
     experiment_variant: str = "",
     content_id: str = "",
@@ -210,6 +255,12 @@ def record_production_item(
     clean_title = str(title_tiktok or "").strip()
     clean_hook = str(hook or "").strip()
     clean_script = str(script_voice or "").strip()
+    target = Path(path)
+    auto_pb_ver, auto_dir_ver, auto_pb_enabled = _resolve_active_prompt_state(
+        clean_channel, target.parent
+    )
+    resolved_pb_ver = int(playbook_version or 0) or (auto_pb_ver if auto_pb_enabled else 0)
+    resolved_dir_ver = int(prompt_directive_version or 0) or auto_dir_ver
     inferred_tags = extract_content_tags(
         title_tiktok=clean_title,
         hook=clean_hook,
@@ -252,13 +303,14 @@ def record_production_item(
         "editorial_rubric_score": int(editorial_rubric_score) if editorial_rubric_score is not None else None,
         "drive_link": str(drive_link or "").strip(),
         "sheet_row": int(sheet_row) if sheet_row not in (None, "") else None,
-        "playbook_version": int(playbook_version or 0),
+        "playbook_version": resolved_pb_ver,
+        "prompt_directive_version": resolved_dir_ver,
+        "hermes_prompt_active": bool(auto_pb_enabled or resolved_pb_ver > 0 or resolved_dir_ver > 0),
         "experiment_id": str(experiment_id or "").strip(),
         "experiment_variant": str(experiment_variant or "").strip(),
         "created_at": str(created_at or "").strip() or _utc_now(),
     }
 
-    target = Path(path)
     with _LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as handle:

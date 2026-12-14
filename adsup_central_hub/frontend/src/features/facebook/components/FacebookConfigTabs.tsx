@@ -1,5 +1,8 @@
-import { Save } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Save, Sliders } from 'lucide-react';
 import TitlePositionEditor from '../../../components/editors/TitlePositionEditor';
+import EditModePreviewStudio from '../../../components/editors/EditModePreviewStudio';
+import { buildResolvedModeSpec, type EditModeId } from '../../../components/editors/editModesCatalog';
 
 interface FacebookContentTabProps {
   selectedChannel: string;
@@ -153,10 +156,30 @@ export function FacebookDisplayTab({
   const facebookTitleXOffset = Number.isFinite(rawTitleX) ? rawTitleX : 0;
   const rawTitleSize = Number(channelConfig.text_size ?? 50);
   const facebookTitleSize = Number.isFinite(rawTitleSize) ? rawTitleSize : 50;
+  const fbCustomIds = Array.isArray(channelConfig.custom_edit_modes)
+    ? channelConfig.custom_edit_modes.map((m: any) => String(m?.id || ''))
+    : [];
+  const savedFbMode = String(channelConfig.default_edit_mode || '');
+  const activeFbMode = (
+    [
+      'full_ai_voiceover',
+      'hook_then_original',
+      'intro_frame_body_clean_ai_voice',
+      'edit_title_script',
+      ...fbCustomIds,
+    ].includes(savedFbMode)
+      ? savedFbMode
+      : 'full_ai_voiceover'
+  ) as EditModeId;
+  const activeFbSpec = buildResolvedModeSpec(
+    activeFbMode,
+    channelConfig.edit_mode_overrides,
+    channelConfig.custom_edit_modes,
+  );
 
   return (
-    <div>
-      <div className="channel-select-bar">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+      <div className="channel-select-bar" style={{ flexWrap: 'wrap', gap: '0.65rem' }}>
         <label>🎯 Chọn kênh:</label>
         <select className="form-select" value={selectedChannel} onChange={(e) => onChannelSelect(e.target.value)}>
           <option value="">-- Chọn kênh --</option>
@@ -169,72 +192,119 @@ export function FacebookDisplayTab({
         <button className="btn btn-success" onClick={onSaveProfile} disabled={!selectedChannel}>
           <Save size={18} /> Lưu Cấu Hình
         </button>
+        <Link
+          to="/edit-studio"
+          className="btn btn-ghost"
+          style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+        >
+          <Sliders size={15} /> Studio tất cả dạng Edit
+        </Link>
       </div>
 
       {!selectedChannel ? (
         <div className="card">
           <p style={{ color: 'var(--text-secondary)', margin: 0 }}>
-            👆 Hãy chọn kênh để căn chỉnh chữ trên video Facebook.
+            👆 Hãy chọn kênh để xem trực quan các dạng edit và căn chỉnh chữ trên video Facebook.
           </p>
         </div>
       ) : (
-        <div className="visual-editors-grid">
-          <TitlePositionEditor
+        <>
+          <EditModePreviewStudio
+            selectedMode={activeFbMode}
+            onSelectMode={(next) => onConfigField('default_edit_mode', next)}
             channelId={selectedChannel}
-            label="🎬 Frame Title — Căn text Tiêu đề (Mở đầu)"
-            frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_intro.png`}
-            sampleText="Tiêu đề Facebook mẫu nhiều dòng để căn chỉnh đẹp"
-            yStart={facebookIntroY}
-            yEnd={Number(channelConfig.text_y2 || facebookIntroY + 0.14)}
-            xOffset={facebookTitleXOffset}
-            boxWidth={facebookTitleWidth}
-            fontSize={facebookTitleSize}
-            color={String(channelConfig.text_color || '#ffffff')}
-            strokeWidth={Number(channelConfig.text_stroke ?? 0)}
-            strokeColor={String(channelConfig.text_stroke_color || '#000000')}
-            textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
-            fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
-            onChange={(updates) => onTitleEditorChange(updates, 'intro')}
+            config={channelConfig}
+            modeOverrides={channelConfig.edit_mode_overrides}
+            customModes={channelConfig.custom_edit_modes}
+            allowedModes={[
+              'full_ai_voiceover',
+              'hook_then_original',
+              'intro_frame_body_clean_ai_voice',
+              'edit_title_script',
+            ]}
+            compact
+            savedDefaultMode={String(channelConfig.default_edit_mode || '')}
           />
 
-          <TitlePositionEditor
-            channelId={selectedChannel}
-            label="📝 Frame Content — Căn text Tiêu đề (Nội dung)"
-            frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_content.png`}
-            sampleText="Tiêu đề Facebook mẫu hiển thị ở phần nội dung"
-            yStart={facebookContentY}
-            xOffset={facebookTitleXOffset}
-            boxWidth={facebookTitleWidth}
-            fontSize={facebookTitleSize}
-            color={String(channelConfig.text_color || '#ffffff')}
-            strokeWidth={Number(channelConfig.text_stroke ?? 0)}
-            strokeColor={String(channelConfig.text_stroke_color || '#000000')}
-            textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
-            fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
-            extraHeaderAction={
-              rawContentY > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => onConfigField('text_y_content', 0)}
-                  title="Đặt lại vị trí Y Frame Content về tự động (thấp hơn Frame Title)"
-                  style={{
-                    padding: '3px 8px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    border: '1px solid #cbd5e1',
-                    background: '#ffffff',
-                    color: '#334155',
-                    cursor: 'pointer',
-                  }}
-                >
-                  ↺ Tự động Y
-                </button>
-              ) : null
-            }
-            onChange={(updates) => onTitleEditorChange(updates, 'content')}
-          />
-        </div>
+          <div className="visual-editors-grid">
+            <TitlePositionEditor
+              channelId={selectedChannel}
+              label="🎬 Frame Title — Căn text Tiêu đề (Mở đầu)"
+              frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_intro.png`}
+              sampleText="Tiêu đề Facebook mẫu nhiều dòng để căn chỉnh đẹp"
+              yStart={facebookIntroY}
+              yEnd={Number(channelConfig.text_y2 || facebookIntroY + 0.14)}
+              xOffset={facebookTitleXOffset}
+              boxWidth={facebookTitleWidth}
+              fontSize={facebookTitleSize}
+              color={String(channelConfig.text_color || '#ffffff')}
+              strokeWidth={Number(channelConfig.text_stroke ?? 0)}
+              strokeColor={String(channelConfig.text_stroke_color || '#000000')}
+              textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
+              fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
+              onChange={(updates) => onTitleEditorChange(updates, 'intro')}
+            />
+
+            {activeFbSpec.body.hasFrame ? (
+              <TitlePositionEditor
+                channelId={selectedChannel}
+                label="📝 Frame Content — Căn text Tiêu đề (Nội dung)"
+                frameUrl={`/api/article/channel-image/${encodeURIComponent(selectedChannel)}/frame_content.png`}
+                sampleText="Tiêu đề Facebook mẫu hiển thị ở phần nội dung"
+                yStart={facebookContentY}
+                xOffset={facebookTitleXOffset}
+                boxWidth={facebookTitleWidth}
+                fontSize={facebookTitleSize}
+                color={String(channelConfig.text_color || '#ffffff')}
+                strokeWidth={Number(channelConfig.text_stroke ?? 0)}
+                strokeColor={String(channelConfig.text_stroke_color || '#000000')}
+                textAlign={(channelConfig.text_align as 'left' | 'center' | 'right') || 'center'}
+                fontFilename={String(channelConfig.text_font || 'RobotoCondensed-Bold.ttf')}
+                extraHeaderAction={
+                  rawContentY > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => onConfigField('text_y_content', 0)}
+                      title="Đặt lại vị trí Y Frame Content về tự động (thấp hơn Frame Title)"
+                      style={{
+                        padding: '3px 8px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        border: '1px solid #cbd5e1',
+                        background: '#ffffff',
+                        color: '#334155',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ↺ Tự động Y
+                    </button>
+                  ) : null
+                }
+                onChange={(updates) => onTitleEditorChange(updates, 'content')}
+              />
+            ) : (
+              <div
+                className="card"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                  gap: '0.6rem',
+                  background: '#f8fafc',
+                  border: '1px dashed #cbd5e1',
+                }}
+              >
+                <strong style={{ color: '#0f172a' }}>
+                  Phần Thân Video ở dạng "{activeFbSpec.shortName}" không dùng Frame Content
+                </strong>
+                <p style={{ margin: 0, fontSize: '0.86rem', color: '#475569', lineHeight: 1.5 }}>
+                  {activeFbSpec.body.description}. Bạn chỉ cần căn chỉnh chữ ở khung <strong>Frame Title (Mở đầu)</strong> bên cạnh rồi bấm <strong>Lưu Cấu Hình</strong>.
+                </p>
+              </div>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

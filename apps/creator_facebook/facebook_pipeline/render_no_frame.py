@@ -23,6 +23,11 @@ from shared.core.channel_editorial import TARGET_VIDEO_DURATION_SECONDS
 from shared.core.ffmpeg_utils import ffprobe_command
 from shared.core.safe_zone import plan_text_layout
 from shared.core.video_encoding import build_color_filter, final_output_args, resolve_color_grade
+from shared.modules.subtitle_renderer import (
+    generate_text_ass,
+    generate_word_ass,
+    get_subtitle_preset,
+)
 from shared.services.music_selector import build_ducked_mix_filter, select_music
 
 
@@ -47,6 +52,14 @@ def edit_video_no_frame(
     disable_music=False,
     body_frame_path="",
     body_voice_path="",
+    enable_subtitles: bool | None = None,
+    show_intro_title: bool | None = None,
+    show_body_title: bool | None = None,
+    enable_intro_frame: bool | None = None,
+    enable_delogo: bool | None = None,
+    enable_logo: bool | None = None,
+    script_text: str = "",
+    edit_mode_id: str = "",
 ):
     """Mode 2: Intro (frame + hook voice/text) -> Body (source video or clean AI voice) -> Concat."""
     final_path = os.path.join(work_dir, f"final_{job_id}.mp4")
@@ -97,6 +110,12 @@ def edit_video_no_frame(
     is_tele_bot = source.get("is_telegram_bot", False)
     raw_logo = source.get("logo_path")
     logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
+    if not (logo_path and os.path.exists(logo_path)):
+        _ch_logo = os.path.join(
+            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "logo.png"
+        )
+        if os.path.exists(_ch_logo):
+            logo_path = _ch_logo
 
     raw_title_frame = source.get("title_frame_path")
     title_frame_path = (
@@ -112,20 +131,32 @@ def edit_video_no_frame(
             title_frame_path = _ch_intro
         elif os.path.exists(FRAME_PATH):
             title_frame_path = FRAME_PATH
-    has_intro_frame = bool(title_frame_path and os.path.exists(title_frame_path))
-    if str(intro_text or title_text or "").strip() and not has_intro_frame:
+    has_intro_frame = (
+        False
+        if enable_intro_frame is False
+        else bool(title_frame_path and os.path.exists(title_frame_path))
+    )
+    if (
+        enable_intro_frame is not False
+        and str(intro_text or title_text or "").strip()
+        and not has_intro_frame
+    ):
         print(
             f"      ❌ BLOCKED_MISSING_TITLE_FRAME: Thiếu ảnh Frame Intro cho kênh '{channel_id}' — từ chối dựng video chỉ có text trơ!"
         )
         return None
-    has_logo = False
+    has_logo = bool(enable_logo is True and logo_path and os.path.exists(logo_path))
     is_horiz = is_horizontal_video(source_video)
 
     color_grade = resolve_color_grade(channel_id or "", tone=tone, is_sensitive=is_sensitive)
     eq_filter = f",{build_color_filter(color_grade)}"
     print(f"      🎨 Color grade: {color_grade.name}")
 
-    logo_regions = detect_source_logo_regions(source_video, source)
+    logo_regions = (
+        []
+        if enable_delogo is False
+        else detect_source_logo_regions(source_video, source)
+    )
     bg_init = "[bg_pre]" if logo_regions else "[bg]"
     common_output = final_output_args()
 
@@ -209,7 +240,7 @@ def edit_video_no_frame(
     no_frame_align = "center"
     no_frame_max_w = 810
     border_part = "bordercolor=black:borderw=3:"
-    text_cfg = resolve_text_settings(source, channel_id)
+    text_cfg = resolve_text_settings(source, channel_id, edit_mode=edit_mode_id)
     title_manual_position = str(text_cfg.get("text_position_mode", "manual")).lower() == "manual"
     title_color = str(text_cfg.get("text_color") or "white").strip() or "white"
 
@@ -238,7 +269,7 @@ def edit_video_no_frame(
             int(1920 * content_ratio) if content_ratio > 0 else min(1920 - 120, title_intro_y + 220)
         )
 
-    if title_overlay_text:
+    if title_overlay_text and show_intro_title is not False:
         try:
             no_frame_stroke_w = max(0, int(text_cfg.get("text_stroke", 3)))
         except (TypeError, ValueError):
@@ -380,7 +411,12 @@ def edit_video_no_frame(
         body_filters.append(f"[{logo_idx}:v]scale=1080:1920[logo];{curr_body}[logo]overlay=0:0[v_l]")
         curr_body = "[v_l]"
 
-    if title_overlay_text and (title_on_body or has_body_frame):
+    draw_body_title = (
+        bool(show_body_title)
+        if show_body_title is not None
+        else bool(title_on_body or has_body_frame)
+    )
+    if title_overlay_text and draw_body_title:
         body_title_layout = plan_text_layout(
             title_overlay_text,
             font_size=title_font_size,
@@ -405,6 +441,65 @@ def edit_video_no_frame(
                 f"x={x_expr}:y={line_y}[vbtitle{line_index}]"
             )
             curr_body = f"[vbtitle{line_index}]"
+
+    if enable_subtitles is True and (script_text or has_body_voice):
+        sub_overrides = {
+            "font_size": text_cfg.get("sub_font_size"),
+            "margin_v": text_cfg.get("sub_margin_v"),
+            "margin_l": text_cfg.get("sub_margin_l"),
+            "margin_r": text_cfg.get("sub_margin_r"),
+            "hex_color": text_cfg.get("sub_color"),
+            "highlight_color": text_cfg.get("sub_highlight_color"),
+            "outline": text_cfg.get("sub_stroke"),
+            "outline_color": text_cfg.get("sub_stroke_color"),
+            "text_align": text_cfg.get("sub_align"),
+        }
+        subtitle_preset = get_subtitle_preset(channel_id, sub_overrides)
+        manual_sub = str(text_cfg.get("text_position_mode", "manual")).strip().lower() == "manual"
+        body_ass_target = os.path.join(work_dir, f"subtitle_{job_id}.ass")
+        body_ass_path = None
+        if script_text:
+            body_ass_path = generate_text_ass(
+                script_text,
+                body_ass_target,
+                duration=max(body_duration, 1.0),
+                time_offset=0.0,
+                words_per_line=subtitle_preset["max_words"],
+                font_size=subtitle_preset["font_size"],
+                margin_v=subtitle_preset["margin_v"],
+                hex_color=subtitle_preset["hex_color"],
+                highlight_color=subtitle_preset["highlight_color"],
+                font_name=subtitle_preset["font_name"],
+                margin_l=subtitle_preset["margin_l"],
+                margin_r=subtitle_preset["margin_r"],
+                clamp_to_safe_zone=not manual_sub,
+                outline=subtitle_preset.get("outline", 4),
+                outline_color=subtitle_preset.get("outline_color", "#000000"),
+                text_align=subtitle_preset.get("text_align", "center"),
+            )
+        elif has_body_voice:
+            body_ass_path = generate_word_ass(
+                body_voice_path,
+                body_ass_target,
+                time_offset=0.0,
+                words_per_line=subtitle_preset["max_words"],
+                font_size=subtitle_preset["font_size"],
+                margin_v=subtitle_preset["margin_v"],
+                hex_color=subtitle_preset["hex_color"],
+                highlight_color=subtitle_preset["highlight_color"],
+                font_name=subtitle_preset["font_name"],
+                margin_l=subtitle_preset["margin_l"],
+                margin_r=subtitle_preset["margin_r"],
+                clamp_to_safe_zone=not manual_sub,
+                outline=subtitle_preset.get("outline", 4),
+                outline_color=subtitle_preset.get("outline_color", "#000000"),
+                text_align=subtitle_preset.get("text_align", "center"),
+            )
+        if body_ass_path and os.path.exists(body_ass_path):
+            safe_ass = body_ass_path.replace("\\", "/").replace(":", "\\:")
+            fonts_dir = os.path.join(PROJECT_ROOT, "assets", "font").replace("\\", "/").replace(":", "\\:")
+            body_filters.append(f"{curr_body}subtitles='{safe_ass}':fontsdir='{fonts_dir}'[vbsub]")
+            curr_body = "[vbsub]"
 
     body_filters.append(f"{curr_body}null[vout]")
     audio_map = f"{body_audio_idx}:a"

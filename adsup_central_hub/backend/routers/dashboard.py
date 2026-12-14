@@ -163,3 +163,41 @@ def get_production_stats(request: Request, force: bool = False):
     user = get_request_user(request)
     allowed = allowed_channels_for_user(user)
     return get_live_production_stats(PROJECT_ROOT, force=force, allowed_channels=allowed)
+
+
+@router.get("/api/stats/hermes-prompt-impact")
+def get_hermes_prompt_impact_stats(
+    request: Request,
+    mode: str = Query(default="last_content_change"),
+    window: str = Query(default="3d"),
+    channel_id: str = Query(default=""),
+    overrides: str = Query(default=""),
+):
+    """So sánh sản lượng & hiệu quả video trước và sau khi Hermes tự học đổi Prompt."""
+    from shared.core.hermes_prompt_impact import get_hermes_prompt_impact
+
+    user = get_request_user(request)
+    if channel_id:
+        assert_channel_access(user, channel_id)
+    allowed = allowed_channels_for_user(user)
+
+    channel_change_ids: dict[str, str] = {}
+    if overrides:
+        # Format: "Adsupnews=playbook:v7:20261203T040554Z,showbiz124h=..."
+        for chunk in overrides.split(","):
+            if "=" not in chunk:
+                continue
+            ch_part, cid_part = chunk.split("=", 1)
+            ch_part = ch_part.strip()
+            cid_part = cid_part.strip()
+            if ch_part and cid_part:
+                channel_change_ids[ch_part] = cid_part
+
+    return get_hermes_prompt_impact(
+        PROJECT_ROOT,
+        mode=mode,
+        window=window,
+        channel_id=channel_id,
+        channel_change_ids=channel_change_ids,
+        allowed_channels=allowed,
+    )

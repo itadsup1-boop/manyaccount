@@ -388,6 +388,175 @@ class AISelfLearningTests(unittest.TestCase):
             self.assertEqual(bundle["prompt_lessons"], [])
             self.assertEqual(bundle["winning_hooks"], [])
 
+    def test_owner_biased_topic_filter_preserves_real_videos_and_drops_true_off_topic(self):
+        from shared.core.learning.self_learning_critic import _filter_on_topic_videos
+
+        # 1. Adsupnews keeps #1 viral video with 1 "ô tô" mention, but drops pure sports
+        adsup_kept, adsup_dropped = _filter_on_topic_videos(
+            "Adsupnews",
+            [
+                {"video_id": "a1", "title": "Cuộc thương lượng giá ngay bên cửa ô tô", "views": 182400},
+                {"video_id": "a2", "title": "Rooney tắt điện thoại, Manchester United lại khiến cầu thủ và fan bóng đá thất vọng", "views": 342},
+            ],
+            topic_cache={},
+            enrich_scripts=False,
+            allow_min_fallback=False,
+        )
+        self.assertEqual([v["video_id"] for v in adsup_kept], ["a1"])
+        self.assertEqual(adsup_dropped, 1)
+
+        # 2. gbn.car.24h keeps Fortuner/Colorado/tài xế Đức, drops legal cases & general YT Shorts
+        car_kept, car_dropped = _filter_on_topic_videos(
+            "gbn.car.24h",
+            [
+                {"video_id": "c1", "title": "Xe bán tải Colorado cày nát đồi cỏ hồng", "views": 1600, "source_type": "tiktok"},
+                {"video_id": "c2", "title": "Tài xế Đức trên cao tốc nhập làn cực chuẩn", "views": 1200, "source_type": "tiktok"},
+                {"video_id": "c3", "title": "Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế", "views": 643, "source_type": "youtube"},
+                {"video_id": "c4", "title": "Chủ quán Rubik phải đổi luật vì màn giải đố 13 giây", "views": 826, "source_type": "youtube"},
+            ],
+            topic_cache={},
+            enrich_scripts=False,
+            allow_min_fallback=False,
+        )
+        self.assertEqual([v["video_id"] for v in car_kept], ["c1", "c2"])
+        self.assertEqual(car_dropped, 2)
+
+        # 3. showbiz124h keeps Hollywood/Chris Hemsworth tie-break, drops legal arrest cases
+        sb_kept, sb_dropped = _filter_on_topic_videos(
+            "showbiz124h",
+            [
+                {"video_id": "s1", "title": "Chris Hemsworth hé lộ bí mật hậu trường phim Hollywood", "views": 699, "source_type": "tiktok"},
+                {"video_id": "s2", "title": "Khởi tố, bắt tạm giam giám đốc lừa đảo hàng trăm tỷ đồng", "views": 500, "source_type": "tiktok"},
+            ],
+            topic_cache={},
+            enrich_scripts=False,
+            allow_min_fallback=False,
+        )
+        self.assertEqual([v["video_id"] for v in sb_kept], ["s1"])
+        self.assertEqual(sb_dropped, 1)
+
+        # 4. tintucthammy24h keeps own dermatology/haircare & 0-score fallback articles, drops general YT Shorts
+        tm_kept, tm_dropped = _filter_on_topic_videos(
+            "tintucthammy24h",
+            [
+                {"video_id": "t1", "title": "Gội đầu cách ngày tóc vẫn bết dính vì sao?", "views": 950, "source_type": "article"},
+                {"video_id": "t2", "title": "Mảng đỏ trên da mặt xuất hiện sau khi đổi sữa rửa mặt", "views": 800, "source_type": "article"},
+                {"video_id": "t3", "title": "Thói quen nhỏ mỗi tối giúp chị em tự tin hơn", "views": 400, "source_type": "article"},
+                {"video_id": "t4", "title": "Khi xe thu gom rác lại làm rác vương vãi trên phố", "views": 3226, "source_type": "youtube"},
+            ],
+            topic_cache={},
+            enrich_scripts=False,
+            allow_min_fallback=False,
+        )
+        self.assertEqual([v["video_id"] for v in tm_kept], ["t1", "t2", "t3"])
+        self.assertEqual(tm_dropped, 1)
+
+    def test_batch_gemini_topic_cache_and_two_tier_critic_prompt(self):
+        from shared.core.learning.self_learning_critic import (
+            _filter_on_topic_videos,
+            build_critic_prompt,
+            classify_ambiguous_videos_batch_gemini,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "topic_classification_cache.json"
+            videos = [
+                {
+                    "video_id": "tm_on_1",
+                    "title": "Bác sĩ da liễu cảnh báo biến chứng tiêm filler nâng mũi",
+                    "views": 1800,
+                    "performance_score": 68.0,
+                    "source_type": "article",
+                },
+                {
+                    "video_id": "tm_on_2",
+                    "title": "Cách chọn serum phục hồi da nhạy cảm",
+                    "views": 300,
+                    "performance_score": 25.0,
+                    "source_type": "article",
+                },
+                {
+                    "video_id": "tm_ambig_1",
+                    "title": "Bí quyết giữ nét trẻ trung ở tuổi 40",
+                    "views": 1200,
+                    "performance_score": 58.0,
+                    "source_type": "article",
+                },
+                {
+                    "video_id": "tm_yt_off",
+                    "title": "Khi xe thu gom rác lại làm rác vương vãi",
+                    "views": 3226,
+                    "performance_score": 74.0,
+                    "source_type": "youtube",
+                },
+            ]
+
+            call_count = {"n": 0}
+
+            def fake_gemini(prompt: str):
+                call_count["n"] += 1
+                self.assertIn("tm_ambig_1", prompt)
+                return (
+                    {
+                        "items": [
+                            {"id": "tm_ambig_1", "on_topic": False, "reason": "Không chuyên sâu thẩm mỹ"},
+                        ]
+                    },
+                    "gemini-2.5-flash",
+                )
+
+            # 1st call: classifies ambiguous item in 1 batched call and persists cache
+            cache1 = classify_ambiguous_videos_batch_gemini(
+                "tintucthammy24h",
+                videos,
+                gemini_fn=fake_gemini,
+                cache_path=cache_path,
+            )
+            self.assertEqual(call_count["n"], 1)
+            self.assertTrue(cache_path.is_file())
+            self.assertIn("tm_ambig_1", cache1)
+            self.assertFalse(cache1["tm_ambig_1"]["on_topic"])
+
+            # 2nd call: cache hit -> 0 Gemini calls!
+            cache2 = classify_ambiguous_videos_batch_gemini(
+                "tintucthammy24h",
+                videos,
+                gemini_fn=fake_gemini,
+                cache_path=cache_path,
+            )
+            self.assertEqual(call_count["n"], 1)
+            self.assertEqual(cache2["tm_ambig_1"]["on_topic"], False)
+
+            # Cached verdict overrides deterministic fallback
+            kept, dropped = _filter_on_topic_videos(
+                "tintucthammy24h",
+                videos,
+                topic_cache=cache2,
+                enrich_scripts=False,
+                allow_min_fallback=False,
+            )
+            self.assertEqual([v["video_id"] for v in kept], ["tm_on_1", "tm_on_2"])
+            self.assertEqual(dropped, 2)
+
+            # Two-tier critic prompt puts high-view YouTube off-topic video in Tier 1 Craft, NOT Tier 2 On-Topic
+            prompt_text = build_critic_prompt(
+                "tintucthammy24h",
+                {
+                    "display_name": "Thẩm mỹ 24h",
+                    "total_videos": len(videos),
+                    "matched_videos": len(videos),
+                    "median_views": 1200.0,
+                    "median_score": 55.0,
+                    "videos": videos,
+                },
+                topic_cache=cache2,
+            )
+            self.assertIn("TÍN HIỆU KỸ THUẬT HOOK/NHỊP KỂ", prompt_text)
+            self.assertIn("Khi xe thu gom rác", prompt_text)
+            top_section = prompt_text.split("TOP VIDEO HIỆU SUẤT THẤP")[0]
+            self.assertIn("biến chứng tiêm filler", top_section)
+            self.assertNotIn("Khi xe thu gom rác", top_section)
+
 
 if __name__ == "__main__":
     unittest.main()

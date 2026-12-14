@@ -446,6 +446,28 @@ def render_legacy_slideshow_video(
     except Exception:
         pass
     channel_voice_speed = TARGET_VOICE_SPEED
+    try:
+        from shared.core.video.edit_mode_config import load_channel_config_raw, resolve_effective_edit_mode
+
+        raw_ch_cfg = load_channel_config_raw(id_tiktok, project_root=PROJECT_ROOT)
+        default_m = str(raw_ch_cfg.get("default_edit_mode") or "").strip()
+        req_m = "article_news"
+        if default_m and default_m != "article_news":
+            for item in (raw_ch_cfg.get("custom_edit_modes") or []):
+                if (
+                    isinstance(item, dict)
+                    and str(item.get("id") or "").strip() == default_m
+                    and str(item.get("base_mode") or "").strip() == "article_news"
+                ):
+                    req_m = default_m
+                    break
+        resolved_art_mode = resolve_effective_edit_mode(
+            id_tiktok, req_m, raw_config=raw_ch_cfg, project_root=PROJECT_ROOT
+        )
+        if resolved_art_mode.get("has_override") or resolved_art_mode.get("is_custom"):
+            channel_voice_speed = float(resolved_art_mode.get("voice_speed") or TARGET_VOICE_SPEED)
+    except Exception:
+        pass
     print(f"   [KÊNH {id_tiktok}] 🎵 Tone: {tone} -> Voice ID: {channel_voice_id} | Speed: {channel_voice_speed}")
 
     combined_voice_text = f"{hook_text} {script_text}".strip()

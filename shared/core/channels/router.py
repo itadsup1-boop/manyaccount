@@ -50,15 +50,18 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "cầu thủ", "thủ môn", "tiền đạo", "trọng tài", "ghi bàn", "bàn thắng",
             "thẻ đỏ", "penalty", "vô địch", "chung kết", "bán kết", "tứ kết",
             "ronaldo", "messi", "mbappe", "haaland", "arsenal", "liverpool",
-            "man city", "man utd", "real madrid", "barcelona", "chelsea",
-            "tottenham", "juventus", "cầu lông", "pickleball", "tennis",
-            "bóng chuyền", "bóng rổ", "bơi lội", "điền kinh", "olympic",
+            "man city", "man utd", "manchester united", "real madrid", "barcelona",
+            "barca", "chelsea", "tottenham", "juventus", "cầu lông", "pickleball",
+            "tennis", "bóng chuyền", "bóng rổ", "bơi lội", "điền kinh", "olympic",
             "vận động viên", "sân vận động", "cúp c1", "trận đấu", "tỷ số",
             "hiệp 1", "hiệp 2", "pha cứu thua", "đại hội thể thao",
+            "quả bóng vàng", "võ tổng hợp", "ufc", "mma", "aerobic", "huy chương vàng",
+            "özil", "ozil", "đình bắc", "bật nhả", "dứt điểm",
         ),
         "medium_keywords": (
             "giải đấu", "đội tuyển", "huy chương", "bảng xếp hạng", "chuyển nhượng",
             "marathon", "võ sĩ", "boxing", "golf", "nba", "sân cỏ", "bình luận viên",
+            "cổ động viên", "chấn thương", "vff",
         ),
     },
     "gbn.car.24h": {
@@ -69,14 +72,19 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "vinfast", "toyota", "hyundai", "honda", "kia", "mazda", "ford",
             "mercedes", "bmw", "audi", "porsche", "lexus", "tesla", "byd",
             "mitsubishi", "suzuki", "subaru", "peugeot", "volvo", "mg",
+            "lamborghini", "ferrari", "bugatti", "rolls-royce", "fortuner",
+            "colorado", "xpander", "camry", "vios", "raptor", "vf3", "vf5",
+            "vf6", "vf7", "vf8", "vf9", "jetson one", "máy bay điện",
             "suv", "sedan", "mpv", "hatchback", "crossover", "siêu xe",
             "giá xe", "ra mắt xe", "lái thử", "đánh giá xe", "trạm sạc",
             "pin xe điện", "động cơ", "mã lực", "xe máy điện", "xe tự lái",
             "triển lãm ô tô", "thị trường ô tô", "lệ phí trước bạ ô tô",
+            "độ xe", "chủ xe", "xe bán tải",
         ),
         "medium_keywords": (
             "xe máy", "mô tô", "bằng lái", "đăng kiểm", "lốp xe",
             "phanh xe", "túi khí", "nội thất xe", "ngoại thất xe",
+            "tài xế", "cao tốc", "nhập làn", "vượt xe", "tay lái", "phạt nguội",
         ),
     },
     "showbiz124h": {
@@ -90,7 +98,9 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "idol", "nhóm nhạc", "rapper", "nhạc sĩ", "đạo diễn",
             "concert", "liveshow", "mv mới", "album mới", "ca khúc",
             "phim chiếu rạp", "phim điện ảnh", "phim truyền hình", "doanh thu phòng vé",
-            "lễ trao giải", "oscar", "cannes",
+            "lễ trao giải", "oscar", "cannes", "hollywood", "marvel", "netflix",
+            "ngôi sao", "diễn xuất", "vai diễn", "cảnh nóng", "gameshow",
+            "chris hemsworth", "david harbour", "kim entertainment",
             "seventeen", "hoshi", "bts", "blackpink",
             "trấn thành", "sơn tùng", "mỹ tâm", "hồ ngọc hà", "hòa minzy",
             "tăng thanh hà", "trường giang", "lê dương bảo lâm", "ninh dương lan ngọc",
@@ -100,7 +110,8 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "2 ngày 1 đêm", "#28showbiz",
         ),
         "medium_keywords": (
-            "đám cưới sao", "fan hâm mộ", "bộ phim", "bài hát", "album", "thảm đỏ", "đêm nhạc",
+            "đám cưới sao", "fan hâm mộ", "bộ phim", "bài hát", "album", "thảm đỏ",
+            "đêm nhạc", "hậu trường", "phòng vé", "cảnh quay", "phóng viên",
         ),
     },
     "taichinh24444h": {
@@ -127,7 +138,7 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
     },
     "tintucthammy24h": {
         "label": "Thẩm mỹ 24h",
-        "categories": ("làm đẹp", "thẩm mỹ", "lam dep", "tham my"),
+        "categories": ("làm đẹp", "thẩm mỹ", "lam dep", "tham my", "sức khỏe"),
         "strong_keywords": (
             "thẩm mỹ", "phẫu thuật thẩm mỹ", "dao kéo", "nâng mũi", "cắt mí",
             "nâng ngực", "hút mỡ", "gọt hàm", "căng da", "tiêm filler", "filler",
@@ -136,10 +147,14 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "kem chống nắng", "mỹ phẩm", "spa", "thẩm mỹ viện", "biến chứng thẩm mỹ",
             "nha khoa", "niềng răng", "bọc răng sứ", "tẩy trắng răng",
             "giảm cân", "giảm mỡ", "rụng tóc", "cấy tóc", "da liễu",
+            "gội đầu", "tóc bết", "dưỡng tóc", "mảng đỏ", "da mặt", "viêm da",
+            "dị ứng da", "lỗ chân lông", "tẩy tế bào chết", "tẩy da chết",
+            "mụn trứng cá", "sẹo rỗ", "thâm mụn", "serum", "toner", "trắng da",
+            "chống lão hóa", "phun xăm", "chân mày", "mí mắt", "sửa mũi",
         ),
         "medium_keywords": (
             "nhan sắc", "ngoại hình", "vóc dáng", "dưỡng da", "làn da",
-            "son môi", "trang điểm", "makeup", "tóc đẹp", "dáng đẹp",
+            "son môi", "trang điểm", "makeup", "tóc đẹp", "dáng đẹp", "bác sĩ da liễu",
         ),
     },
     "Adsupnews": {
@@ -153,9 +168,11 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
             "hầu tòa", "ra tòa", "tạm giam", "phiên tòa", "tòa án", "tand",
             "bị cáo", "bị hại", "xét xử", "khởi tố", "bắt tạm giam", "lừa đảo",
             "chiếm đoạt tài sản", "nhận hối lộ", "pháp luật", "công an", "cảnh sát",
-            "shark thủy", "egroup",
+            "shark thủy", "egroup", "phạm nhân", "trại giam", "trốn trại", "tội phạm",
             "thông xe", "cầu mai lĩnh", "metro", "thi công", "giao thông", "phân luồng",
-            "cứu hộ", "lũ lụt", "bão", "cháy", "tai nạn", "thủy lôi", "bắt cóc",
+            "cứu hộ", "lũ lụt", "bão", "thiên tai", "động đất", "sạt lở", "cháy",
+            "tai nạn", "thủy lôi", "bắt cóc", "chiến tranh", "quân sự", "ông trump",
+            "tổng thống", "xe thu gom rác", "diễn tập",
             "giáo dục", "học sinh", "y tế", "bệnh viện", "thời tiết",
             "quốc hội", "chính phủ", "ngoại giao", "công nghệ ai", "trí tuệ nhân tạo",
             "khoa học", "không gian", "môi trường", "đời sống", "xã hội",
@@ -178,6 +195,8 @@ SHOWBIZ_PERSON_REQUIRED_KEYWORDS = (
     "sao việt", "sao hàn", "sao hoa ngữ", "k-pop", "kpop", "vbiz", "cbiz",
     "concert", "liveshow", "mv mới", "album mới", "phim chiếu rạp",
     "phim điện ảnh", "phim truyền hình", "doanh thu phòng vé",
+    "hollywood", "marvel", "netflix", "ngôi sao", "vai diễn", "cảnh nóng",
+    "gameshow", "chris hemsworth", "david harbour", "kim entertainment",
     "seventeen", "hoshi", "bts", "blackpink", "trấn thành", "sơn tùng",
     "mỹ tâm", "hồ ngọc hà", "hòa minzy", "tăng thanh hà", "trường giang",
     "lê dương bảo lâm", "ninh dương lan ngọc", "duy mạnh", "đàm vĩnh hưng",
@@ -415,7 +434,8 @@ def route_vnego_video(
     if "showbiz124h" in scores and not has_showbiz_person:
         scores["showbiz124h"] = 0.0
 
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    # On exact score tie, prefer the specific niche channel over catch-all Adsupnews
+    ranked = sorted(scores.items(), key=lambda kv: (kv[1], 0 if kv[0] == "Adsupnews" else 1), reverse=True)
     best_ch, best_score = ranked[0]
     second_score = ranked[1][1] if len(ranked) > 1 else 0.0
 
@@ -438,10 +458,12 @@ def route_vnego_video(
                 ai_decision["channel_id"] = "Adsupnews"
                 ai_decision["reason"] = "Không có nhân vật ca sĩ/diễn viên/nghệ sĩ rõ ràng → chuyển về Adsupnews."
             ai_decision["scores"] = {k: round(v, 2) for k, v in scores.items()}
+            ai_decision["is_default_fallback"] = False
             return ai_decision
 
     effective_rules = get_effective_channel_rules(routing_rules_path=routing_rules_path)
-    if best_score < 1.5 and "Adsupnews" in allowed:
+    is_default_fallback = best_score < 1.5 and "Adsupnews" in allowed
+    if is_default_fallback:
         chosen = "Adsupnews"
         reason = f"Tin tổng hợp ({category or 'Thời sự'}) → xếp về kênh tin nhanh mặc định Adsupnews."
         conf = 0.72
@@ -459,6 +481,7 @@ def route_vnego_video(
         "method": "rule_scored",
         "reason": reason,
         "scores": {k: round(v, 2) for k, v in scores.items()},
+        "is_default_fallback": is_default_fallback,
     }
 
 

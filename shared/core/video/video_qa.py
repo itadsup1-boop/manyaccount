@@ -39,6 +39,9 @@ class VideoQAResult:
     max_black_seconds: float = 0.0
     max_freeze_seconds: float = 0.0
     max_silence_seconds: float = 0.0
+    freeze_intervals: tuple[dict[str, float], ...] = ()
+    intentional_static_video: bool = False
+    watermark_details: dict[str, Any] | None = None
 
     @property
     def error_code(self) -> str:
@@ -79,6 +82,51 @@ def _integrated_loudness(log: str) -> float | None:
     return None
 
 
+def _freeze_intervals(
+    log: str,
+    media_duration: float = 0.0,
+) -> tuple[dict[str, float], ...]:
+    """Extract ordered freezedetect intervals from FFmpeg output."""
+    tokens = list(
+        re.finditer(
+            r"freeze_(start|end|duration)\s*:\s*([0-9.]+)",
+            log or "",
+        )
+    )
+    intervals: list[dict[str, float]] = []
+    current: dict[str, float] | None = None
+    for token in tokens:
+        kind = token.group(1)
+        value = _float(token.group(2))
+        if kind == "start":
+            if current:
+                intervals.append(current)
+            current = {"start_sec": value}
+            continue
+        if current is None:
+            current = {}
+        if kind == "end":
+            current["end_sec"] = value
+        else:
+            current["duration_sec"] = value
+        if "end_sec" in current and "start_sec" in current:
+            current.setdefault(
+                "duration_sec",
+                max(0.0, current["end_sec"] - current["start_sec"]),
+            )
+            intervals.append(current)
+            current = None
+    if current and "start_sec" in current and media_duration > current["start_sec"]:
+        current["end_sec"] = media_duration
+        current.setdefault(
+            "duration_sec",
+            max(0.0, media_duration - current["start_sec"]),
+        )
+    if current:
+        intervals.append(current)
+    return tuple(intervals)
+
+
 def evaluate_video_qa(
     probe: Mapping[str, Any],
     *,
@@ -87,6 +135,8 @@ def evaluate_video_qa(
     subtitle_ass_path: str = "",
     text_boxes: Mapping[str, Mapping[str, Any]] | None = None,
     watermark_detected: bool = False,
+    watermark_details: Mapping[str, Any] | None = None,
+    intentional_static_video: bool = False,
 ) -> VideoQAResult:
     streams = probe.get("streams", []) if isinstance(probe, Mapping) else []
     video = next((item for item in streams if item.get("codec_type") == "video"), {})
@@ -149,7 +199,14 @@ def evaluate_video_qa(
     warnings.extend(safe_warnings)
 
     max_black = _max_metric(analysis_log, "black_duration")
-    max_freeze = _max_metric(analysis_log, "freeze_duration")
+    freeze_intervals = _freeze_intervals(analysis_log, duration)
+    max_freeze = max(
+        _max_metric(analysis_log, "freeze_duration"),
+        max(
+            (_float(item.get("duration_sec")) for item in freeze_intervals),
+            default=0.0,
+        ),
+    )
     max_silence = _max_metric(analysis_log, "silence_duration")
     integrated_lufs = _integrated_loudness(analysis_log)
     black_frame_ok = max_black < 1.0
@@ -160,7 +217,10 @@ def evaluate_video_qa(
 
     if not black_frame_ok:
         blocking.append("BLACK_FRAME_DETECTED")
-    if not freeze_frame_ok:
+    if not freeze_frame_ok and intentional_static_video:
+        warnings.append("INTENTIONAL_STATIC_VIDEO")
+        freeze_frame_ok = True
+    elif not freeze_frame_ok:
         blocking.append("FREEZE_FRAME_DETECTED")
     elif max_freeze >= 3.0:
         warnings.append("FREEZE_FRAME_WARNING")
@@ -178,6 +238,10 @@ def evaluate_video_qa(
     watermark_ok = not bool(watermark_detected)
     if not watermark_ok:
         blocking.append("WATERMARK_DETECTED")
+    elif watermark_details and watermark_details.get("legacy_static_overlap"):
+        # Static pixels can remain after delogo because the repaired patch is
+        # itself static. Keep the evidence, but do not mislabel it as a logo.
+        warnings.append("WATERMARK_STATIC_OVERLAP_UNCERTAIN")
 
     blocking = list(dict.fromkeys(blocking))
     warnings = list(dict.fromkeys(warnings))
@@ -206,6 +270,9 @@ def evaluate_video_qa(
         max_black_seconds=round(max_black, 3),
         max_freeze_seconds=round(max_freeze, 3),
         max_silence_seconds=round(max_silence, 3),
+        freeze_intervals=freeze_intervals,
+        intentional_static_video=bool(intentional_static_video),
+        watermark_details=dict(watermark_details or {}),
     )
 
 
@@ -215,6 +282,8 @@ def run_video_qa(
     subtitle_ass_path: str = "",
     text_boxes: Mapping[str, Mapping[str, Any]] | None = None,
     watermark_detected: bool = False,
+    watermark_details: Mapping[str, Any] | None = None,
+    intentional_static_video: bool = False,
     timeout: int = 300,
 ) -> VideoQAResult:
     if not video_path or not os.path.exists(video_path):
@@ -251,4 +320,6 @@ def run_video_qa(
         subtitle_ass_path=subtitle_ass_path,
         text_boxes=text_boxes,
         watermark_detected=watermark_detected,
+        watermark_details=watermark_details,
+        intentional_static_video=intentional_static_video,
     )

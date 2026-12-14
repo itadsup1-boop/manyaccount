@@ -357,10 +357,20 @@ class AutoCloneWorkerPage:
                 bool(render_result.get("watermark_detected"))
                 if isinstance(render_result, dict) else False
             )
+            watermark_details = (
+                dict(render_result.get("watermark_details") or {})
+                if isinstance(render_result, dict) else {}
+            )
+            intentional_static_video = (
+                bool(render_result.get("intentional_static_video"))
+                if isinstance(render_result, dict) else False
+            )
             qa_result = run_video_qa(
                 final_path,
                 subtitle_ass_path=render_subtitle_path or "",
                 watermark_detected=render_watermark_detected,
+                watermark_details=watermark_details,
+                intentional_static_video=intentional_static_video,
             )
             if render_subtitle_path and os.path.exists(render_subtitle_path):
                 try:
@@ -368,12 +378,14 @@ class AutoCloneWorkerPage:
                 except OSError:
                     pass
             if not qa_result.passed:
-                raise PipelineStageError(
+                qa_error = PipelineStageError(
                     "qa_passed",
                     qa_result.error_code or "VIDEO_QA_FAILED",
                     "VideoQA chặn upload: "
                     + ", ".join(qa_result.blocking_errors),
                 )
+                qa_error.qa_result = qa_result
+                raise qa_error
             lifecycle.advance("qa_passed")
             append_quality_event(
                 "tiktok_auto_clone", clean_tid, 0, "qa_passed",
@@ -414,6 +426,9 @@ class AutoCloneWorkerPage:
 
         except Exception as e:
             failure = lifecycle.fail_from_exception(e)
+            exception_qa = getattr(e, "qa_result", None)
+            if exception_qa is not None:
+                qa_result = exception_qa
             append_quality_event(
                 "tiktok_auto_clone", str(tiktok_id or ""), 0, "failed",
                 stage=failure.stage, item_id=str(task_id or vid_url),

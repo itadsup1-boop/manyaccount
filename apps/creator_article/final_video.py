@@ -41,6 +41,7 @@ from apps.creator_article.video_renderer import (
 from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_text
 from shared.core.safe_zone import plan_text_layout
 from shared.core.channel_editorial import TARGET_VOICE_SPEED
+from shared.core.video.edit_mode_config import TEXT_AND_SUB_KEYS, resolve_effective_edit_mode
 from shared.core.video_encoding import CLEAN_METADATA_ARGS, FINAL_AUDIO_ARGS
 from shared.core.video_qa import run_video_qa
 from shared.modules.subtitle_renderer import (
@@ -86,6 +87,34 @@ def resolve_voice_profile(id_tiktok: str, tone: str = "") -> str:
     return DEFAULT_PROFILE_ID
 
 
+def _resolve_article_edit_mode(
+    channel_id: str,
+    raw_config: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve effective edit mode for Article News pipeline (honoring per-tool & custom article presets)."""
+    tool_modes = raw_config.get("tool_edit_modes") if isinstance(raw_config.get("tool_edit_modes"), dict) else {}
+    explicit_article_mode = str(tool_modes.get("article") or "").strip()
+    default_mode = str(raw_config.get("default_edit_mode") or "").strip()
+    requested = explicit_article_mode or "article_news"
+    if not explicit_article_mode and default_mode and default_mode != "article_news":
+        custom_list = raw_config.get("custom_edit_modes")
+        if isinstance(custom_list, list):
+            for item in custom_list:
+                if (
+                    isinstance(item, dict)
+                    and str(item.get("id") or "").strip() == default_mode
+                    and str(item.get("base_mode") or "").strip() == "article_news"
+                ):
+                    requested = default_mode
+                    break
+    return resolve_effective_edit_mode(
+        channel_id,
+        requested,
+        raw_config=raw_config,
+        project_root=PROJECT_ROOT,
+    )
+
+
 def resolve_channel_overlay_config(id_tiktok: str) -> dict[str, Any]:
     """Đọc cấu hình frame_intro, frame_content, logo của kênh (nếu có trên đĩa)."""
 
@@ -121,10 +150,18 @@ def resolve_channel_overlay_config(id_tiktok: str) -> dict[str, Any]:
         except Exception:
             pass
 
+    mode_cfg = _resolve_article_edit_mode(channel_id, custom_config)
+    mode_has_override = bool(mode_cfg.get("has_override") or mode_cfg.get("is_custom"))
+    if mode_has_override:
+        for key in TEXT_AND_SUB_KEYS:
+            if key in mode_cfg and mode_cfg[key] is not None:
+                custom_config[key] = mode_cfg[key]
+
     # Xác định frame_intro: nếu bị disable thì luôn là rỗng
     is_intro_disabled = (
         custom_config.get("frame_intro_disabled") is True
         or custom_config.get("has_frame_intro") is False
+        or (mode_has_override and not bool(mode_cfg.get("intro_frame_enabled", True)))
     )
     frame_intro = ""
     if not is_intro_disabled:
@@ -140,6 +177,7 @@ def resolve_channel_overlay_config(id_tiktok: str) -> dict[str, Any]:
     is_content_disabled = (
         custom_config.get("frame_content_disabled") is True
         or custom_config.get("has_frame_content") is False
+        or (mode_has_override and not bool(mode_cfg.get("body_frame_enabled", True)))
     )
     frame_content = ""
     if not is_content_disabled:
@@ -155,6 +193,7 @@ def resolve_channel_overlay_config(id_tiktok: str) -> dict[str, Any]:
     is_logo_disabled = (
         custom_config.get("logo_disabled") is True
         or custom_config.get("has_logo") is False
+        or (mode_has_override and not bool(mode_cfg.get("body_logo_enabled", True)))
     )
     logo_path = ""
     if not is_logo_disabled:
@@ -192,9 +231,30 @@ def resolve_channel_overlay_config(id_tiktok: str) -> dict[str, Any]:
         "text_size": int(custom_config.get("text_size", 50) if custom_config.get("text_size") is not None else 50),
         "text_color": str(custom_config.get("text_color") or "#ffffff").strip() or "#ffffff",
         "text_stroke": int(custom_config.get("text_stroke", 0) if custom_config.get("text_stroke") is not None else 0),
+        "text_stroke_color": str(custom_config.get("text_stroke_color") or "#000000").strip() or "#000000",
+        "text_align": str(custom_config.get("text_align") or "center").strip().lower() or "center",
         "text_font": str(custom_config.get("text_font") or "RobotoCondensed-Bold.ttf").strip() or "RobotoCondensed-Bold.ttf",
         "text_position_mode": str(custom_config.get("text_position_mode") or "manual").strip(),
+        "sub_margin_v": custom_config.get("sub_margin_v"),
+        "sub_margin_l": custom_config.get("sub_margin_l"),
+        "sub_margin_r": custom_config.get("sub_margin_r"),
+        "sub_font_size": custom_config.get("sub_font_size"),
+        "sub_color": custom_config.get("sub_color"),
+        "sub_highlight_color": custom_config.get("sub_highlight_color"),
+        "sub_stroke": custom_config.get("sub_stroke"),
+        "sub_stroke_color": custom_config.get("sub_stroke_color"),
+        "sub_align": custom_config.get("sub_align"),
         "has_frame_intro": bool(frame_intro),
+        "intro_frame_enabled": bool(mode_cfg.get("intro_frame_enabled", True)),
+        "body_frame_enabled": bool(mode_cfg.get("body_frame_enabled", True)),
+        "intro_title_enabled": bool(mode_cfg.get("intro_title_enabled", True)),
+        "body_title_enabled": bool(mode_cfg.get("body_title_enabled", False)),
+        "body_subtitle_enabled": bool(mode_cfg.get("body_subtitle_enabled", True)),
+        "body_logo_enabled": bool(mode_cfg.get("body_logo_enabled", True)),
+        "bgm_enabled": bool(mode_cfg.get("bgm_enabled", True)),
+        "voice_speed": float(mode_cfg.get("voice_speed", TARGET_VOICE_SPEED)),
+        "edit_mode_has_override": mode_has_override,
+        "edit_mode_id": str(mode_cfg.get("mode_id") or "article_news"),
     }
 
 
@@ -205,6 +265,7 @@ def produce_voice(
     id_tiktok: str,
     *,
     tone: str = "",
+    voice_speed: float | None = None,
     tts_fn: Callable[..., str | None] | None = None,
 ) -> dict[str, Any]:
     """Sinh (hoặc tái dùng) hook/script voice trong ``job/voice``; đo duration thật."""
@@ -213,6 +274,7 @@ def produce_voice(
     voice_dir = os.path.join(directory, "voice")
     os.makedirs(voice_dir, exist_ok=True)
     profile_id = resolve_voice_profile(id_tiktok, tone)
+    effective_speed = float(voice_speed) if voice_speed is not None else TARGET_VOICE_SPEED
 
     result: dict[str, Any] = {}
     for name, text in (("hook_voice.wav", hook_text), ("script_voice.wav", script_text)):
@@ -227,7 +289,7 @@ def produce_voice(
             )
             if not is_valid_acc:
                 raise ValueError(f"TTS_FAILED: Tiếng Việt không đạt chuẩn có dấu ({acc_reason}).")
-            path = tts_fn(text, voice_dir, name, profile_id, speed=TARGET_VOICE_SPEED)
+            path = tts_fn(text, voice_dir, name, profile_id, speed=effective_speed)
             duration = probe_audio_duration(path) if path else 0.0
         if not path or duration <= 0:
             raise ValueError(f"TTS_FAILED: không tạo được {name} từ voice.adsup.vn.")
@@ -266,13 +328,32 @@ def build_subtitle(
     script_duration: float,
     keywords: list[str],
     id_tiktok: str,
+    overlay_cfg: dict[str, Any] | None = None,
 ) -> tuple[str | None, str]:
     """Sinh ASS phụ đề ưu tiên trực tiếp từ script_text của JSON để chuẩn chính tả 100%;
     chỉ dùng Whisper dự phòng khi không có script_text.
     """
 
-    preset = get_subtitle_preset(id_tiktok, {})
+    sub_overrides: dict[str, Any] = {}
+    if isinstance(overlay_cfg, dict) and overlay_cfg.get("edit_mode_has_override"):
+        sub_overrides = {
+            "font_size": overlay_cfg.get("sub_font_size"),
+            "margin_v": overlay_cfg.get("sub_margin_v"),
+            "margin_l": overlay_cfg.get("sub_margin_l"),
+            "margin_r": overlay_cfg.get("sub_margin_r"),
+            "hex_color": overlay_cfg.get("sub_color"),
+            "highlight_color": overlay_cfg.get("sub_highlight_color"),
+            "outline": overlay_cfg.get("sub_stroke"),
+            "outline_color": overlay_cfg.get("sub_stroke_color"),
+            "text_align": overlay_cfg.get("sub_align"),
+        }
+    preset = get_subtitle_preset(id_tiktok, sub_overrides)
     ass_out = os.path.join(directory, "subs.ass")
+    manual_sub_position = bool(
+        isinstance(overlay_cfg, dict)
+        and overlay_cfg.get("edit_mode_has_override")
+        and str(overlay_cfg.get("text_position_mode") or "manual").strip().lower() == "manual"
+    )
     common = dict(
         time_offset=hook_duration,
         words_per_line=preset["max_words"],
@@ -284,7 +365,10 @@ def build_subtitle(
         font_name=preset["font_name"],
         margin_l=preset["margin_l"],
         margin_r=preset["margin_r"],
-        clamp_to_safe_zone=True,
+        outline=preset.get("outline", 4),
+        outline_color=preset.get("outline_color", "#000000"),
+        text_align=preset.get("text_align", "center"),
+        clamp_to_safe_zone=not manual_sub_position,
     )
     path = None
     engine = "none"
@@ -401,6 +485,8 @@ def render_final_video(
     is_sensitive = bool(music_cfg.get("is_sensitive", False))
 
     warnings: list[str] = []
+    overlay_cfg = resolve_channel_overlay_config(id_tiktok)
+    mode_has_override = bool(overlay_cfg.get("edit_mode_has_override"))
 
     # 1) Voice thật + thời lượng thật
     voice = produce_voice(
@@ -409,6 +495,7 @@ def render_final_video(
         str(storyboard.get("script_voice") or ""),
         id_tiktok,
         tone=tone,
+        voice_speed=overlay_cfg.get("voice_speed") if mode_has_override else None,
     )
     total_duration = float(voice["total_duration"])
 
@@ -450,25 +537,33 @@ def render_final_video(
 
     # 4) Phụ đề
     keywords = [value for segment in segments for value in (segment.get("must_show") or []) if value]
-    subtitle_path, subtitle_engine = build_subtitle(
-        directory,
-        script_voice_path=voice["script_path"],
-        script_text=str(storyboard.get("script_voice") or ""),
-        hook_duration=float(voice["hook_duration"]),
-        script_duration=float(voice["script_duration"]),
-        keywords=keywords,
-        id_tiktok=id_tiktok,
-    )
-    if subtitle_path is None:
-        warnings.append("Không tạo được phụ đề — xuất video không có subtitle.")
+    if overlay_cfg.get("body_subtitle_enabled", True):
+        subtitle_path, subtitle_engine = build_subtitle(
+            directory,
+            script_voice_path=voice["script_path"],
+            script_text=str(storyboard.get("script_voice") or ""),
+            hook_duration=float(voice["hook_duration"]),
+            script_duration=float(voice["script_duration"]),
+            keywords=keywords,
+            id_tiktok=id_tiktok,
+            overlay_cfg=overlay_cfg,
+        )
+        if subtitle_path is None:
+            warnings.append("Không tạo được phụ đề — xuất video không có subtitle.")
+    else:
+        subtitle_path, subtitle_engine = None, "disabled"
 
     # 5) BGM (chỉ license approved) + SFX
-    selection = select_music(
-        mood,
-        tone=tone or None,
-        energy=energy,
-        is_sensitive=is_sensitive,
-        channel_id=id_tiktok,
+    selection = (
+        select_music(
+            mood,
+            tone=tone or None,
+            energy=energy,
+            is_sensitive=is_sensitive,
+            channel_id=id_tiktok,
+        )
+        if overlay_cfg.get("bgm_enabled", True)
+        else None
     )
     if selection and selection.license_status != "approved":
         warnings.append(
@@ -504,15 +599,14 @@ def render_final_video(
         args += ["-i", str(cue.asset_path)]
 
     next_input_idx = (4 if selection else 3) + len(sfx_cues)
-    overlay_cfg = resolve_channel_overlay_config(id_tiktok)
     frame_intro_path = overlay_cfg.get("frame_intro_path") or ""
     frame_content_path = overlay_cfg.get("frame_content_path") or ""
     logo_path = overlay_cfg.get("logo_path") or ""
     hook_dur = float(voice["hook_duration"])
     cur_v = "0:v"
 
-    # ── Frame: Chỉ xuất hiện khi voice đọc title (Hook), chuyển sang thân bài thì bỏ frame ──
-    frame_to_use = frame_intro_path or frame_content_path
+    # ── Frame: Mặc định phủ lúc Intro; nếu người dùng tùy biến bật body_frame_enabled thì phủ thêm frame_content cho phần thân ──
+    frame_to_use = frame_intro_path or ("" if mode_has_override else frame_content_path)
     if frame_to_use and hook_dur > 0:
         tf_idx = next_input_idx
         next_input_idx += 1
@@ -521,6 +615,15 @@ def render_final_video(
             f"[{cur_v}][{tf_idx}:v]overlay=0:0:shortest=1:enable='between(t,0,{hook_dur:.3f})'[v_tf]"
         )
         cur_v = "v_tf"
+
+    if mode_has_override and overlay_cfg.get("body_frame_enabled") and frame_content_path:
+        cf_idx = next_input_idx
+        next_input_idx += 1
+        args += ["-loop", "1", "-t", f"{total_duration:.3f}", "-i", frame_content_path]
+        filter_parts.append(
+            f"[{cur_v}][{cf_idx}:v]overlay=0:0:shortest=1:enable='gt(t,{hook_dur:.3f})'[v_cf]"
+        )
+        cur_v = "v_cf"
 
     if logo_path:
         logo_idx = next_input_idx
@@ -538,8 +641,13 @@ def render_final_video(
     if not intro_title:
         intro_title = hook_text_raw or title_raw
 
-    # Chỉ vẽ title khi có frame intro và hook_dur > 0
-    if intro_title and hook_dur > 0 and frame_intro_path:
+    # Chỉ vẽ title khi intro_title_enabled=True, có frame intro và hook_dur > 0
+    if (
+        overlay_cfg.get("intro_title_enabled", True)
+        and intro_title
+        and hook_dur > 0
+        and (frame_intro_path or mode_has_override)
+    ):
         font_name = overlay_cfg.get("text_font", "RobotoCondensed-Bold.ttf")
         font_path = os.path.join(PROJECT_ROOT, "assets", "font", font_name)
         if not os.path.isfile(font_path):
@@ -556,6 +664,8 @@ def render_final_video(
             preferred_y = int(1920 * float(overlay_cfg.get("text_y1", 0.73)))
             text_color = str(overlay_cfg.get("text_color") or "#ffffff").strip() or "#ffffff"
             stroke = int(overlay_cfg.get("text_stroke", 0))
+            stroke_color = str(overlay_cfg.get("text_stroke_color") or "black").strip() or "black"
+            text_align = str(overlay_cfg.get("text_align") or "center").strip().lower()
 
             clamp_to_safe_zone = (
                 str(overlay_cfg.get("text_position_mode", "manual")).lower() != "manual"
@@ -601,9 +711,14 @@ def render_final_video(
                     .replace("%", "\\%")
                 )
                 y_pos = start_y + (i * layout.line_spacing)
-                stroke_part = f":bordercolor=black:borderw={stroke}" if stroke > 0 else ":borderw=0"
+                stroke_part = f":bordercolor={stroke_color}:borderw={stroke}" if stroke > 0 else ":borderw=0"
                 shadow_part = ":shadowcolor=black@0.6:shadowx=2:shadowy=2"
-                x_expr = f"{preferred_x}+({max_width_px}-text_w)/2"
+                if text_align == "left":
+                    x_expr = str(preferred_x)
+                elif text_align == "right":
+                    x_expr = f"{preferred_x}+{max_width_px}-text_w"
+                else:
+                    x_expr = f"{preferred_x}+({max_width_px}-text_w)/2"
                 draw_filter = (
                     f"drawtext=fontfile='{safe_font_path}':text='{escaped_line}':"
                     f"fontsize={layout.font_size}:fontcolor={text_color}{stroke_part}{shadow_part}:"

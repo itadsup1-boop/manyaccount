@@ -12,6 +12,7 @@ Stage implementations live in ``apps/creator_facebook/facebook_pipeline/``:
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import time
 import uuid
@@ -42,6 +43,7 @@ from facebook_pipeline.config import (  # noqa: E402
     is_horizontal_video as _is_horizontal,
     load_channel_text_config,
     read_env as _env,
+    resolve_channel_edit_mode,
     resolve_text_settings,
     resolve_title_layout_box,
 )
@@ -238,23 +240,28 @@ class FBNewsPipeline:
         lifecycle = PipelineLifecycle("facebook", video.get("url", ""))
         quality_score = 0
         qa_result = None
+        downloaded_path = ""
+        caller_owns_download = bool(video.get("_caller_owns_download"))
 
         try:
-            is_vnego_source = str(source.get("source_type") or "").strip().lower() == "vnego"
-            if record_id is None and not source.get("is_telegram_bot") and not is_vnego_source:
+            is_external_source = str(source.get("source_type") or "").strip().lower() in ("vnego", "youtube")
+            if record_id is None and not source.get("is_telegram_bot") and not is_external_source:
                 record_id = self._claim_video_record(source, video)
                 if not record_id:
                     print("      ⏭️ Video đã được claim/xử lý trước đó → bỏ qua.")
                     return "duplicate"
 
             edit_mode = source.get("edit_mode", "")
+            resolved_mode_cfg = resolve_channel_edit_mode(source, _get_source_target_channel(source))
             dl_out = download_dedup_and_transcribe_fb(
                 video,
                 source,
-                is_vnego_source=is_vnego_source,
-                keep_all=(edit_mode == EDIT_MODE_KEEP_ALL),
+                is_vnego_source=is_external_source,
+                keep_all=(resolved_mode_cfg.get("base_mode") == EDIT_MODE_KEEP_ALL),
                 check_hash_exists_fn=self._check_hash_exists,
             )
+            if isinstance(dl_out.get("dl"), dict):
+                downloaded_path = str(dl_out["dl"].get("path") or "")
             if dl_out["status"] != "ok":
                 return dl_out["status"]
 
@@ -271,6 +278,7 @@ class FBNewsPipeline:
                 return script_out["status"]
 
             quality_score = script_out["quality_score"]
+            effective_mode_cfg = script_out.get("edit_mode_cfg") or resolved_mode_cfg
             hook_voice_path, script_voice_path, tone = synthesize_fb_voices(
                 lifecycle=lifecycle,
                 ai_result=script_out["ai_result"],
@@ -285,6 +293,7 @@ class FBNewsPipeline:
                 intro_frame_clean_ai=script_out["intro_frame_clean_ai"],
                 hook_then_original=script_out["hook_then_original"],
                 title_only=script_out["title_only"],
+                mode_cfg=effective_mode_cfg,
             )
 
             render_out = dispatch_fb_render_and_qa(
@@ -314,6 +323,7 @@ class FBNewsPipeline:
                 title_only=script_out["title_only"],
                 edit_with_frame_fn=self._edit_video_with_frame,
                 edit_no_frame_fn=self._edit_video_no_frame,
+                mode_cfg=effective_mode_cfg,
             )
             qa_result = render_out["qa_result"]
 
@@ -360,6 +370,18 @@ class FBNewsPipeline:
             if on_error:
                 on_error(f"{failure.error_code} ({failure.stage}): {failure.message}")
             return False
+        finally:
+            # Mỗi job phải tự dọn render/voice tạm ở mọi đường thoát. Nguồn đã
+            # tải sẵn (YouTube/VNE-GO) do pipeline gọi sở hữu để hỗ trợ broadcast.
+            if os.path.isdir(work_dir):
+                shutil.rmtree(work_dir, ignore_errors=True)
+            runtime_download_path = str(video.pop("_runtime_download_path", "") or "")
+            cleanup_download_path = downloaded_path or runtime_download_path
+            if cleanup_download_path and not caller_owns_download and os.path.isfile(cleanup_download_path):
+                try:
+                    os.remove(cleanup_download_path)
+                except OSError as cleanup_error:
+                    print(f"      ⚠️ Không xóa được video nguồn tạm: {cleanup_error}")
 
     # ── Render Delegates (preserved for direct callers & tests) ──
     def _edit_video_with_frame(self, *args, **kwargs):

@@ -316,6 +316,11 @@ class TestAuthAndMultiTenancy(unittest.TestCase):
         )
         self.assertEqual(clone_attempt.status_code, 403)
 
+        # 6) Channel config exposes default_edit_mode for Edit Studio
+        adm_cfg = self.client.get("/api/article/config/Adsupnews", headers=admin_headers)
+        self.assertEqual(adm_cfg.status_code, 200)
+        self.assertIn("default_edit_mode", adm_cfg.json())
+
 
 if __name__ == "__main__":
     unittest.main()

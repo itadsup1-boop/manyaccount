@@ -39,6 +39,7 @@ DOMAIN_MODULES: dict[str, tuple[str, ...]] = {
     "learning": (
         "channel_learning",
         "experiment_manager",
+        "hermes_prompt_impact",
         "knowledge_harvester",
         "knowledge_vault",
         "metrics_collector",

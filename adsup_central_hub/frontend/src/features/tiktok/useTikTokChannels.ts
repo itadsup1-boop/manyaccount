@@ -169,6 +169,26 @@ export function useTikTokChannels({
     }));
   };
 
+  const handleChannelEditMode = (
+    channelIdx: number,
+    editMode: 'Có Frame Full (Tiktok)' | 'Frame Intro + Gốc (Giống FB)',
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            edit_mode: editMode,
+          },
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
   const handleChannelSubtitlePosition = (channelIdx: number, marginV: number) => {
     handleChannelSubtitleSettings(channelIdx, { margin_v: marginV });
   };
@@ -291,6 +311,7 @@ export function useTikTokChannels({
   return {
     handleAddChannel,
     handleDeleteChannel,
+    handleChannelEditMode,
     handleChannelSubtitlePosition,
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,

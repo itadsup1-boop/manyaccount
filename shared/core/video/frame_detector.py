@@ -125,21 +125,48 @@ def _sample_frames_via_ffmpeg(
     target_w: int = 180,
     target_h: int = 320,
 ) -> tuple[list[np.ndarray], list[float]]:
-    """Fallback software frame sampler via FFmpeg (decodes AV1/VP9/HEVC when OpenCV fails)."""
+    """Sample progressive BGR frames with the system FFmpeg.
+
+    ``bwdif`` is intentional even for streams declared progressive.  Some news
+    providers publish H.264 streams whose container says progressive while a
+    subset of decoded frames is flagged interlaced.  OpenCV's bundled swscale
+    rejects that transition when converting directly to BGR and can return a
+    partial, misleading sample.  Deinterlacing here normalizes both cases.
+    """
     fps_val = max(1.0, float(sample_fps))
-    cmd = ffmpeg_command(
-        "-v", "error",
-        "-i", video_path,
-        "-vf", f"fps={fps_val:.3f},scale={target_w}:{target_h}",
-        "-f", "rawvideo",
-        "-pix_fmt", "bgr24",
-        "pipe:1",
+    filters = (
+        (
+            "bwdif=mode=send_frame:parity=auto:deint=all,"
+            f"fps={fps_val:.3f},scale={target_w}:{target_h},format=bgr24"
+        ),
+        f"fps={fps_val:.3f},scale={target_w}:{target_h},format=bgr24",
     )
-    try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=45)
-        if proc.returncode != 0 or not proc.stdout:
-            return [], []
-    except Exception:
+    proc = None
+    for video_filter in filters:
+        cmd = ffmpeg_command(
+            "-v",
+            "error",
+            "-i",
+            video_path,
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            video_filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "pipe:1",
+        )
+        try:
+            candidate = subprocess.run(cmd, capture_output=True, timeout=60)
+        except Exception:
+            continue
+        if candidate.returncode == 0 and candidate.stdout:
+            proc = candidate
+            break
+    if proc is None:
         return [], []
 
     frame_bytes = target_w * target_h * 3
@@ -176,52 +203,48 @@ def detect_competitor_frame_timeline(
     if not video_path or not os.path.exists(video_path):
         return FrameDetectionResult(reason="Video path không tồn tại")
 
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        return FrameDetectionResult(reason="Không mở được video bằng OpenCV")
+    step_sec = 1.0 / max(1.0, sample_fps)
+    frames_bgr, times = _sample_frames_via_ffmpeg(
+        video_path,
+        sample_fps=sample_fps,
+        target_w=target_w,
+        target_h=target_h,
+    )
+    duration = times[-1] + step_sec if times else 0.0
 
-    try:
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if fps <= 0:
-            fps = 30.0
-        duration = (total_frames / fps) if total_frames > 0 else 0.0
-
-        step_sec = 1.0 / max(1.0, sample_fps)
-        step_frames = max(1, int(round(fps * step_sec)))
-
-        frames_bgr: list[np.ndarray] = []
-        times: list[float] = []
-
-        frame_idx = 0
-        while True:
-            ok = cap.grab()
-            if not ok:
-                break
-            if frame_idx % step_frames == 0:
-                ok_ret, frame = cap.retrieve()
-                if not ok_ret or frame is None:
-                    break
-                small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
-                frames_bgr.append(small)
-                times.append(frame_idx / fps)
-            frame_idx += 1
-
-        if duration <= 0 and times:
-            duration = times[-1] + step_sec
-    finally:
-        cap.release()
-
+    # Last-resort compatibility path for environments without a usable FFmpeg
+    # executable.  It is deliberately not the primary decoder because OpenCV's
+    # bundled swscale can reject mixed interlaced/progressive frame flags.
     if len(frames_bgr) < 4:
-        # Fallback FFmpeg software decoder (giải mã được AV1/VP9/HEVC khi OpenCV lỗi)
-        fb_frames, fb_times = _sample_frames_via_ffmpeg(
-            video_path, sample_fps=sample_fps, target_w=target_w, target_h=target_h
-        )
-        if len(fb_frames) >= 4:
-            frames_bgr = fb_frames
-            times = fb_times
-            if duration <= 0 and times:
-                duration = times[-1] + (1.0 / max(1.0, sample_fps))
+        frames_bgr = []
+        times = []
+        cap = cv2.VideoCapture(video_path)
+        if cap.isOpened():
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            step_frames = max(1, int(round(fps * step_sec)))
+            frame_idx = 0
+            try:
+                while True:
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        break
+                    if frame_idx % step_frames == 0:
+                        frames_bgr.append(
+                            cv2.resize(
+                                frame,
+                                (target_w, target_h),
+                                interpolation=cv2.INTER_AREA,
+                            )
+                        )
+                        times.append(frame_idx / fps)
+                    frame_idx += 1
+                if total_frames > 0:
+                    duration = total_frames / fps
+                elif times:
+                    duration = times[-1] + step_sec
+            finally:
+                cap.release()
 
     if len(frames_bgr) < 4:
         return FrameDetectionResult(duration_sec=duration, reason="Video quá ngắn để phân tích frame")
@@ -415,6 +438,13 @@ def cross_check_have_frame(
 
     if (not ai_have_frame) and (not cv_res.has_frame):
         return False, None, cv_res, "agreed_false"
+
+    # A full-duration "frame" without a visible transition is also the shape
+    # produced by static real-world footage (stages, walls, roads, formations).
+    # In that ambiguous case AI/Vision remains the authority; OpenCV may still
+    # confirm an AI=True decision but must not flip AI=False to True.
+    if (not ai_have_frame) and cv_res.has_frame and cv_res.full_frame_mode:
+        return False, None, cv_res, "kept_ai_full_duration_unconfirmed"
 
     if (not ai_have_frame) and cv_res.has_frame and cv_res.confidence >= override_true_conf:
         return True, cv_end, cv_res, "cv_override_to_true"

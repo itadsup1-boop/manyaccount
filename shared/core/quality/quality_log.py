@@ -66,6 +66,7 @@ def append_quality_event(
     retryable: bool | None = None,
     message: str = "",
     qa: Mapping[str, Any] | None = None,
+    evidence_path: str = "",
     source_url: str = "",
     content_hash: str = "",
     editorial_score: int | None = None,
@@ -101,6 +102,8 @@ def append_quality_event(
         entry["message"] = str(message)
     if qa is not None:
         entry["qa"] = dict(qa)
+    if evidence_path:
+        entry["evidence_path"] = str(evidence_path)
     if source_url:
         entry["source_url"] = str(source_url)
     if content_hash:

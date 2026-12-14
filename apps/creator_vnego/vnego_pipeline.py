@@ -320,6 +320,7 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
                 "pre_downloaded": dl,
                 "pre_transcript": transcript,
                 "source_platform": "vnego",
+                "_caller_owns_download": True,
             }
             captured_result: dict[str, Any] = {}
 
@@ -370,8 +371,8 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
             if dl.get("path") and os.path.exists(dl["path"]):
                 try:
                     os.remove(dl["path"])
-                except OSError:
-                    pass
+                except OSError as cleanup_error:
+                    print(f"   ⚠️ [VNE-GO] Không xóa được video nguồn tạm: {cleanup_error}")
 
     print(
         f"\n🏁 [VNE-GO] KẾT THÚC LƯỢT: tìm={stats['found']} | thành công={stats['success']} "

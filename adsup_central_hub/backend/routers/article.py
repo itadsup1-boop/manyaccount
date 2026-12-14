@@ -872,6 +872,12 @@ def get_channel_config(channel_id: str, request: Request):
         # Vị trí title khi video đã chuyển sang frame content (tỷ lệ 0-1 theo
         # chiều cao khung). 0 = tự tính thấp hơn vị trí ở frame title.
         "text_y_content": 0,
+        "default_edit_mode": "full_ai_voiceover",
+        "voice_speed": 1.03,
+        "edit_mode_overrides": {},
+        "custom_edit_modes": [],
+        "tool_edit_modes": {},
+        "source_edit_modes": {},
         "content_profile": dict(DEFAULT_CONTENT_PROFILE),
     }
     custom_config = {}
@@ -914,6 +920,22 @@ async def save_channel_config(channel_id: str, request: Request):
     os.makedirs(os.path.dirname(config_path), exist_ok=True)
     try:
         data = await request.json()
+        # Preserve existing per-tool / per-source mode assignments if caller omitted them
+        if os.path.exists(config_path) and isinstance(data, dict):
+            try:
+                with open(config_path, "r", encoding="utf-8") as existing_fh:
+                    existing_cfg = json.load(existing_fh)
+                if isinstance(existing_cfg, dict):
+                    for preserve_key in ("tool_edit_modes", "source_edit_modes"):
+                        if preserve_key not in data or data.get(preserve_key) is None:
+                            if isinstance(existing_cfg.get(preserve_key), dict):
+                                data[preserve_key] = existing_cfg[preserve_key]
+            except Exception:
+                pass
+
+        from shared.core.video.edit_mode_config import sanitize_edit_mode_config_payload
+
+        sanitize_edit_mode_config_payload(data)
         content_profile = data.get("content_profile")
         if content_profile is not None and str(channel_id or "").strip():
             data["content_profile"] = extract_operator_overrides(
@@ -958,6 +980,1250 @@ async def save_channel_config(channel_id: str, request: Request):
         return {"status": "success", "saved_path": config_path}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/article/edit-mode-usage/{channel_id}")
+def get_edit_mode_usage(channel_id: str, request: Request):
+    """Return real mapping of which tools & sources on `channel_id` are currently using each edit mode."""
+    user = get_request_user(request)
+    assert_channel_access(user, channel_id)
+    is_admin = bool((user or {}).get("role") == "admin")
+
+    import json
+    from shared.core.video.edit_mode_config import load_channel_config_raw
+
+    clean_ch = str(channel_id or "").strip().lstrip("@")
+    clean_ch_lower = clean_ch.lower()
+    ch_cfg = load_channel_config_raw(clean_ch, project_root=PROJECT_ROOT)
+    default_mode = str(ch_cfg.get("default_edit_mode") or "full_ai_voiceover").strip() or "full_ai_voiceover"
+    custom_modes = ch_cfg.get("custom_edit_modes") if isinstance(ch_cfg.get("custom_edit_modes"), list) else []
+    tool_modes = ch_cfg.get("tool_edit_modes") if isinstance(ch_cfg.get("tool_edit_modes"), dict) else {}
+    source_modes = ch_cfg.get("source_edit_modes") if isinstance(ch_cfg.get("source_edit_modes"), dict) else {}
+
+    # Determine effective mode for Article News pipeline (honors tool_edit_modes["article"])
+    article_override = str(tool_modes.get("article") or "").strip()
+    if article_override:
+        article_effective_mode = article_override
+    else:
+        article_effective_mode = "article_news"
+        if default_mode != "article_news":
+            for item in custom_modes:
+                if (
+                    isinstance(item, dict)
+                    and str(item.get("id") or "").strip() == default_mode
+                    and str(item.get("base_mode") or "").strip() == "article_news"
+                ):
+                    article_effective_mode = default_mode
+                    break
+
+    # Determine effective fallback mode for Facebook Page sources
+    fb_page_tool_mode = str(tool_modes.get("facebook_page") or "").strip()
+    fb_page_effective_mode = (
+        fb_page_tool_mode
+        or (default_mode if (default_mode and default_mode != "article_news") else "full_ai_voiceover")
+    )
+    fb_group_tool_mode = str(tool_modes.get("facebook_group") or "").strip()
+    tiktok_tool_mode = str(tool_modes.get("tiktok") or "").strip()
+    vnego_tool_mode = str(tool_modes.get("vnego") or "").strip()
+
+    by_tool: list[dict] = []
+    by_mode: dict[str, list[dict]] = {}
+
+    def _register(
+        tool_id: str,
+        tool_label: str,
+        sources: list[dict],
+        *,
+        can_assign: bool = True,
+        per_source_assign: bool = False,
+        can_add: bool = False,
+        available_sources: list[dict] | None = None,
+        available_portals: list[dict] | None = None,
+    ):
+        active_modes: list[str] = []
+        mode_buckets: dict[str, list[str]] = {}
+        for src in sources:
+            mid = str(src.get("mode_id") or "").strip()
+            if not mid:
+                continue
+            if mid not in active_modes:
+                active_modes.append(mid)
+            mode_buckets.setdefault(mid, []).append(str(src.get("name") or ""))
+
+        entry: dict = {
+            "tool_id": tool_id,
+            "tool_label": tool_label,
+            "count": len(sources),
+            "active_modes": active_modes,
+            "can_assign": can_assign,
+            "per_source_assign": per_source_assign,
+            "can_add": can_add,
+            "available_sources": (available_sources or [])[:80],
+            "sources": sources[:50],
+        }
+        if available_portals is not None:
+            entry["available_portals"] = available_portals
+        by_tool.append(entry)
+        for mid, names in mode_buckets.items():
+            by_mode.setdefault(mid, []).append(
+                {
+                    "tool_id": tool_id,
+                    "tool_label": tool_label,
+                    "count": len(names),
+                    "examples": [n for n in names if n][:4],
+                }
+            )
+
+    def _norm_url_key(raw: str) -> str:
+        return str(raw or "").strip().split("?")[0].rstrip("/").lower()
+
+    # 1. Tool Bài Báo AI (article_sources)
+    article_sources_list: list[dict] = []
+    article_existing_urls: set[str] = set()
+    article_pool: list[dict] = []
+    if supabase_client:
+        try:
+            res = run_supabase_query(
+                lambda: supabase_client.table("article_sources").select("*").execute()
+            )
+            for idx, row in enumerate(res.data or []):
+                row_ch_raw = str(row.get("id_tiktok") or "").strip().lstrip("@")
+                row_ch = row_ch_raw.lower()
+                url = str(row.get("category_url") or "").strip()
+                ukey = _norm_url_key(url)
+                sid = str(row.get("id") if row.get("id") not in (None, "") else idx)
+                label = url.replace("https://", "").replace("http://", "").rstrip("/") or f"Nguồn #{sid}"
+                if row_ch == clean_ch_lower:
+                    if ukey:
+                        article_existing_urls.add(ukey)
+                    article_sources_list.append(
+                        {
+                            "source_id": sid,
+                            "name": label,
+                            "mode_id": article_effective_mode,
+                            "active": bool(row.get("is_active", True)),
+                        }
+                    )
+                elif ukey and can_access_channel(user, row_ch_raw):
+                    article_pool.append(
+                        {
+                            "key": ukey,
+                            "name": label,
+                            "url": url,
+                            "from_channel": row_ch_raw or "Hệ thống",
+                        }
+                    )
+        except Exception:
+            pass
+    article_available: list[dict] = []
+    seen_art_avail: set[str] = set()
+    for cand in article_pool:
+        k = cand["key"]
+        if k not in article_existing_urls and k not in seen_art_avail:
+            seen_art_avail.add(k)
+            article_available.append(cand)
+    _register(
+        "article",
+        "Tool Bài Báo AI",
+        article_sources_list,
+        can_assign=True,
+        per_source_assign=False,
+        can_add=True,
+        available_sources=article_available,
+    )
+
+    # 2. Facebook Page (facebook_sources)
+    fb_page_sources: list[dict] = []
+    fb_page_existing_urls: set[str] = set()
+    fb_page_pool: list[dict] = []
+    if supabase_client:
+        try:
+            from apps.creator_facebook.facebook_pipeline.source_config import get_page_source_channel_override
+
+            res = run_supabase_query(
+                lambda: supabase_client.table("facebook_sources").select("*").execute()
+            )
+            for idx, row in enumerate(res.data or []):
+                override = get_page_source_channel_override(row)
+                row_ch_raw = str(row.get("id_tiktok") or override.get("id_tiktok") or "").strip().lstrip("@")
+                row_ch = row_ch_raw.lower()
+                src_url = str(row.get("source_url") or "").strip()
+                ukey = _norm_url_key(src_url)
+                src_name = str(row.get("source_name") or src_url or "FB Page").strip()
+                if row_ch == clean_ch_lower:
+                    if ukey:
+                        fb_page_existing_urls.add(ukey)
+                    sid = str(row.get("id") if row.get("id") not in (None, "") else idx)
+                    per_src_mode = str(source_modes.get(f"facebook_page:{sid}") or "").strip()
+                    fb_page_sources.append(
+                        {
+                            "source_id": sid,
+                            "name": src_name,
+                            "mode_id": per_src_mode or fb_page_effective_mode,
+                            "active": bool(row.get("is_active", True)),
+                        }
+                    )
+                elif ukey and can_access_channel(user, row_ch_raw):
+                    fb_page_pool.append(
+                        {
+                            "key": ukey,
+                            "name": src_name,
+                            "url": src_url,
+                            "from_channel": row_ch_raw or "Hệ thống",
+                        }
+                    )
+        except Exception:
+            pass
+    fb_page_available: list[dict] = []
+    seen_fbp_avail: set[str] = set()
+    for cand in fb_page_pool:
+        k = cand["key"]
+        if k not in fb_page_existing_urls and k not in seen_fbp_avail:
+            seen_fbp_avail.add(k)
+            fb_page_available.append(cand)
+    _register(
+        "facebook_page",
+        "Facebook Page",
+        fb_page_sources,
+        can_assign=True,
+        per_source_assign=True,
+        can_add=True,
+        available_sources=fb_page_available,
+    )
+
+    # 3. Facebook Group (facebook_group_sources)
+    fb_group_sources: list[dict] = []
+    fb_group_existing_urls: set[str] = set()
+    fb_group_pool: list[dict] = []
+    if supabase_client:
+        try:
+            res = run_supabase_query(
+                lambda: supabase_client.table("facebook_group_sources").select("*").execute()
+            )
+            for idx, row in enumerate(res.data or []):
+                row_ch_raw = str(row.get("id_tiktok") or "").strip().lstrip("@")
+                row_ch = row_ch_raw.lower()
+                src_url = str(row.get("source_url") or "").strip()
+                ukey = _norm_url_key(src_url)
+                src_name = str(row.get("source_name") or src_url or "FB Group").strip()
+                if row_ch == clean_ch_lower:
+                    if ukey:
+                        fb_group_existing_urls.add(ukey)
+                    sid = str(row.get("id") if row.get("id") not in (None, "") else idx)
+                    per_src_mode = str(source_modes.get(f"facebook_group:{sid}") or "").strip()
+                    raw_em = str(row.get("edit_mode") or "").strip()
+                    resolved_grp = per_src_mode or raw_em or fb_group_tool_mode or "hook_then_original"
+                    fb_group_sources.append(
+                        {
+                            "source_id": sid,
+                            "name": src_name,
+                            "mode_id": resolved_grp,
+                            "active": bool(row.get("is_active", True)),
+                        }
+                    )
+                elif ukey and can_access_channel(user, row_ch_raw):
+                    fb_group_pool.append(
+                        {
+                            "key": ukey,
+                            "name": src_name,
+                            "url": src_url,
+                            "from_channel": row_ch_raw or "Hệ thống",
+                        }
+                    )
+        except Exception:
+            pass
+    fb_group_available: list[dict] = []
+    seen_fbg_avail: set[str] = set()
+    for cand in fb_group_pool:
+        k = cand["key"]
+        if k not in fb_group_existing_urls and k not in seen_fbg_avail:
+            seen_fbg_avail.add(k)
+            fb_group_available.append(cand)
+    _register(
+        "facebook_group",
+        "Facebook Group",
+        fb_group_sources,
+        can_assign=True,
+        per_source_assign=True,
+        can_add=True,
+        available_sources=fb_group_available,
+    )
+
+    # 4. Video Của Nhà Báo (VNE-GO / DT360 / Tuổi Trẻ) — admin system pipeline
+    vnego_sources: list[dict] = []
+    vnego_available_portals: list[dict] = []
+    if is_admin:
+        try:
+            from apps.creator_vnego.config import ALL_NEWS_SOURCES, load_vnego_config
+
+            vcfg = load_vnego_config()
+            enabled_channels = [str(c).strip().lstrip("@").lower() for c in (vcfg.get("enabled_channels") or [])]
+            enabled_portals = set(vcfg.get("enabled_sources") or [])
+            channel_enabled = clean_ch_lower in enabled_channels
+            if channel_enabled:
+                if vnego_tool_mode:
+                    resolved_vm = vnego_tool_mode
+                else:
+                    raw_vm = str(vcfg.get("edit_mode") or "intro_frame_body_clean_ai_voice").strip()
+                    if raw_vm == "auto" or not raw_vm:
+                        resolved_vm = fb_page_effective_mode
+                    else:
+                        resolved_vm = raw_vm
+                for portal in ALL_NEWS_SOURCES:
+                    if not enabled_portals or portal["id"] in enabled_portals:
+                        vnego_sources.append(
+                            {
+                                "source_id": str(portal["id"]),
+                                "name": portal["label"],
+                                "mode_id": resolved_vm,
+                                "active": True,
+                            }
+                        )
+                    else:
+                        vnego_available_portals.append(
+                            {"id": str(portal["id"]), "label": portal["label"], "url": portal.get("url", "")}
+                        )
+            else:
+                vnego_available_portals = [
+                    {"id": str(p["id"]), "label": p["label"], "url": p.get("url", "")}
+                    for p in ALL_NEWS_SOURCES
+                ]
+        except Exception:
+            pass
+    vnego_available_sources = [
+        {
+            "key": p["id"],
+            "portal_id": p["id"],
+            "name": p["label"],
+            "url": p.get("url", ""),
+            "from_channel": "Báo chính thống",
+        }
+        for p in vnego_available_portals
+    ]
+    _register(
+        "vnego",
+        "Video Nhà Báo",
+        vnego_sources,
+        can_assign=is_admin,
+        per_source_assign=False,
+        can_add=bool(is_admin and len(vnego_available_portals) > 0),
+        available_sources=vnego_available_sources if is_admin else [],
+        available_portals=vnego_available_portals if is_admin else None,
+    )
+
+    # 5. Tool TikTok Matrix (accounts table)
+    tiktok_sources: list[dict] = []
+    tiktok_existing_urls: set[str] = set()
+    tiktok_pool: list[dict] = []
+    if supabase_client:
+        try:
+            res = run_supabase_query(
+                lambda: supabase_client.table("accounts").select("*").execute()
+            )
+            for acc in (res.data or []):
+                acc_ch_raw = str(acc.get("tiktok_id") or "").strip().lstrip("@")
+                acc_ch = acc_ch_raw.lower()
+                if acc_ch == clean_ch_lower:
+                    for ch_idx, ch_item in enumerate(acc.get("channels") or []):
+                        if not isinstance(ch_item, dict):
+                            continue
+                        rs = ch_item.get("render_settings") if isinstance(ch_item.get("render_settings"), dict) else {}
+                        explicit_studio = str(rs.get("studio_edit_mode") or "").strip()
+                        per_src_tt = str(source_modes.get(f"tiktok:{ch_idx}") or "").strip()
+                        tt_em = str(rs.get("edit_mode") or "").strip()
+                        if explicit_studio:
+                            mapped_mode = explicit_studio
+                        elif per_src_tt:
+                            mapped_mode = per_src_tt
+                        elif tiktok_tool_mode:
+                            mapped_mode = tiktok_tool_mode
+                        elif tt_em == "Frame Intro + Gốc (Giống FB)":
+                            mapped_mode = "hook_then_original"
+                        elif default_mode and default_mode != "article_news":
+                            mapped_mode = default_mode
+                        else:
+                            mapped_mode = "full_ai_voiceover"
+                        raw_url = str(ch_item.get("url") or "").strip()
+                        ukey = _norm_url_key(raw_url)
+                        if ukey:
+                            tiktok_existing_urls.add(ukey)
+                        short_name = raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url or f"Nguồn TikTok #{ch_idx + 1}"
+                        tiktok_sources.append(
+                            {
+                                "source_id": str(ch_idx),
+                                "name": short_name,
+                                "mode_id": mapped_mode,
+                                "active": True,
+                            }
+                        )
+                elif can_access_channel(user, acc_ch_raw):
+                    for ch_item in (acc.get("channels") or []):
+                        if not isinstance(ch_item, dict):
+                            continue
+                        raw_url = str(ch_item.get("url") or "").strip()
+                        ukey = _norm_url_key(raw_url)
+                        if not ukey:
+                            continue
+                        short_name = raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url
+                        tiktok_pool.append(
+                            {
+                                "key": ukey,
+                                "name": short_name,
+                                "url": raw_url,
+                                "from_channel": acc_ch_raw or "TikTok Matrix",
+                            }
+                        )
+        except Exception:
+            pass
+    tiktok_available: list[dict] = []
+    seen_tt_avail: set[str] = set()
+    for cand in tiktok_pool:
+        k = cand["key"]
+        if k not in tiktok_existing_urls and k not in seen_tt_avail:
+            seen_tt_avail.add(k)
+            tiktok_available.append(cand)
+    _register(
+        "tiktok",
+        "Tool TikTok Matrix",
+        tiktok_sources,
+        can_assign=True,
+        per_source_assign=True,
+        can_add=True,
+        available_sources=tiktok_available,
+    )
+
+    # 6. YouTube Shorts (creator_youtube/data/youtube_sources.json)
+    yt_tool_mode = str(tool_modes.get("youtube") or "").strip()
+    yt_sources_list: list[dict] = []
+    yt_available: list[dict] = []
+    try:
+        from apps.creator_youtube.config import load_youtube_sources
+
+        username_lower = str((user or {}).get("username") or "").strip().lower()
+        for src in load_youtube_sources():
+            src_owner = str(src.get("owner") or "admin").strip().lower()
+            if not is_admin and src_owner != username_lower:
+                continue
+            sid = str(src.get("id") or "")
+            sname = str(src.get("name") or src.get("channel_url") or "YouTube Shorts").strip()
+            surl = str(src.get("channel_url") or "").strip()
+            raw_targets = [str(c).strip().lstrip("@") for c in (src.get("target_channels") or []) if str(c).strip()]
+            targets_lower = [c.lower() for c in raw_targets]
+            applies_here = (len(targets_lower) == 0) or (clean_ch_lower in targets_lower)
+            if applies_here:
+                per_src_yt = str(source_modes.get(f"youtube:{sid}") or "").strip()
+                explicit_yt = str(src.get("edit_mode") or "").strip()
+                if per_src_yt:
+                    eff_yt_mode = per_src_yt
+                elif explicit_yt and explicit_yt.lower() != "auto":
+                    eff_yt_mode = explicit_yt
+                elif yt_tool_mode:
+                    eff_yt_mode = yt_tool_mode
+                else:
+                    eff_yt_mode = "hook_then_original"
+                scope_tag = " (tất cả kênh)" if len(targets_lower) == 0 else ""
+                yt_sources_list.append(
+                    {
+                        "source_id": sid,
+                        "name": f"{sname}{scope_tag}",
+                        "mode_id": eff_yt_mode,
+                        "active": bool(src.get("is_active", True)),
+                    }
+                )
+            else:
+                yt_available.append(
+                    {
+                        "key": sid or _norm_url_key(surl),
+                        "name": sname,
+                        "url": surl,
+                        "from_channel": ", ".join(f"@{c}" for c in raw_targets[:2]),
+                    }
+                )
+    except Exception:
+        pass
+    _register(
+        "youtube",
+        "YouTube Shorts",
+        yt_sources_list,
+        can_assign=True,
+        per_source_assign=True,
+        can_add=True,
+        available_sources=yt_available,
+    )
+
+    # 7. Telegram Bot (channels_config.json) — admin system bot
+    tele_sources: list[dict] = []
+    if is_admin:
+        tele_cfg_path = os.path.join(PROJECT_ROOT, "apps", "telegram_bot", "channels_config.json")
+        if os.path.isfile(tele_cfg_path):
+            try:
+                with open(tele_cfg_path, "r", encoding="utf-8") as fh:
+                    tele_all = json.load(fh)
+                if isinstance(tele_all, dict) and any(
+                    str(k).strip().lstrip("@").lower() == clean_ch_lower for k in tele_all.keys()
+                ):
+                    tele_sources = [
+                        {"source_id": "cmd_1", "name": "Lệnh #1 (Giữ nguyên)", "mode_id": "keep_all", "active": True},
+                        {"source_id": "cmd_2", "name": "Lệnh #2 (Full AI)", "mode_id": "full_ai_voiceover", "active": True},
+                        {"source_id": "cmd_3", "name": "Lệnh #3 (Chỉ sửa tiêu đề)", "mode_id": "edit_title_only", "active": True},
+                        {"source_id": "cmd_4", "name": "Lệnh #4 (Tiêu đề + Kịch bản)", "mode_id": "edit_title_script", "active": True},
+                    ]
+            except Exception:
+                pass
+    _register("telegram", "Telegram Bot", tele_sources, can_assign=False, per_source_assign=False)
+
+    return {
+        "channel_id": clean_ch,
+        "default_edit_mode": default_mode,
+        "by_tool": by_tool,
+        "by_mode": by_mode,
+    }
+
+
+@router.post("/api/article/apply-edit-mode/{channel_id}")
+async def apply_edit_mode_to_sources(channel_id: str, request: Request):
+    """Apply an edit mode (built-in or custom) directly to one or more sources / tools on `channel_id`."""
+    user = get_request_user(request)
+    assert_channel_access(user, channel_id)
+    is_admin = bool((user or {}).get("role") == "admin")
+
+    import json
+    import threading
+    from shared.core.video.edit_mode_config import (
+        BUILTIN_EDIT_MODE_DEFAULTS,
+        load_channel_config_raw,
+        resolve_effective_edit_mode,
+        sanitize_edit_mode_config_payload,
+    )
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload không hợp lệ.")
+
+    mode_id = str(body.get("mode_id") or "").strip()
+    targets = body.get("targets")
+    if not mode_id:
+        raise HTTPException(status_code=400, detail="Thiếu mode_id cần áp dụng.")
+    if not isinstance(targets, list) or len(targets) == 0:
+        raise HTTPException(status_code=400, detail="Hãy chọn ít nhất 1 nguồn hoặc 1 tool để áp dụng.")
+
+    clean_ch = str(channel_id or "").strip().lstrip("@")
+    clean_ch_lower = clean_ch.lower()
+    config_path = os.path.join(PROJECT_ROOT, "assets", "channels", clean_ch, "config.json")
+    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+
+    cfg = load_channel_config_raw(clean_ch, project_root=PROJECT_ROOT)
+    custom_ids = {
+        str(item.get("id") or "").strip()
+        for item in (cfg.get("custom_edit_modes") or [])
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    }
+    if mode_id not in BUILTIN_EDIT_MODE_DEFAULTS and mode_id not in custom_ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Dạng Edit '{mode_id}' chưa tồn tại trên kênh {clean_ch}. Hãy lưu dạng tùy biến trước khi gán cho nguồn.",
+        )
+
+    resolved_mode_cfg = resolve_effective_edit_mode(
+        clean_ch,
+        mode_id,
+        raw_config=cfg,
+        project_root=PROJECT_ROOT,
+    )
+    legacy_tt_label = (
+        "Frame Intro + Gốc (Giống FB)"
+        if resolved_mode_cfg.get("body_audio") == "original"
+        else "Có Frame Full (Tiktok)"
+    )
+
+    tool_modes = dict(cfg.get("tool_edit_modes") or {}) if isinstance(cfg.get("tool_edit_modes"), dict) else {}
+    source_modes = dict(cfg.get("source_edit_modes") or {}) if isinstance(cfg.get("source_edit_modes"), dict) else {}
+    applied_count = 0
+
+    for target in targets:
+        if not isinstance(target, dict):
+            continue
+        tool_id = str(target.get("tool_id") or "").strip().lower()
+        source_id = str(target.get("source_id") if target.get("source_id") not in (None, "") else "all").strip()
+
+        if tool_id == "telegram":
+            raise HTTPException(
+                status_code=400,
+                detail="Telegram Bot chọn dạng Edit theo từng lệnh (#1–#4) trong tin nhắn, không gán cố định theo nguồn.",
+            )
+
+        if tool_id == "vnego":
+            if not is_admin:
+                raise HTTPException(status_code=403, detail="Chỉ Admin mới được chỉnh dạng Edit cho Video Nhà Báo.")
+            tool_modes["vnego"] = mode_id
+            applied_count += 1
+            continue
+
+        if tool_id == "article":
+            tool_modes["article"] = mode_id
+            applied_count += 1
+            continue
+
+        if tool_id == "facebook_page":
+            if source_id == "all":
+                tool_modes["facebook_page"] = mode_id
+                for k in list(source_modes.keys()):
+                    if k.startswith("facebook_page:"):
+                        del source_modes[k]
+            else:
+                source_modes[f"facebook_page:{source_id}"] = mode_id
+            applied_count += 1
+            continue
+
+        if tool_id == "facebook_group":
+            if source_id == "all":
+                tool_modes["facebook_group"] = mode_id
+                for k in list(source_modes.keys()):
+                    if k.startswith("facebook_group:"):
+                        del source_modes[k]
+                updated_rows = 0
+                if supabase_client:
+                    try:
+                        res = run_supabase_query(
+                            lambda: supabase_client.table("facebook_group_sources").select("id,id_tiktok").execute()
+                        )
+                        for row in (res.data or []):
+                            row_ch = str(row.get("id_tiktok") or "").strip().lstrip("@").lower()
+                            if row_ch == clean_ch_lower and row.get("id") not in (None, ""):
+                                supabase_client.table("facebook_group_sources").update(
+                                    {"edit_mode": mode_id}
+                                ).eq("id", row["id"]).execute()
+                                updated_rows += 1
+                    except Exception as grp_err:
+                        print(f"⚠️ Could not bulk-update facebook_group_sources ({clean_ch}): {grp_err}")
+                applied_count += max(1, updated_rows)
+            else:
+                db_updated = False
+                if supabase_client:
+                    try:
+                        res = run_supabase_query(
+                            lambda: supabase_client.table("facebook_group_sources").select("id,id_tiktok").execute()
+                        )
+                        for row in (res.data or []):
+                            row_ch = str(row.get("id_tiktok") or "").strip().lstrip("@").lower()
+                            if row_ch == clean_ch_lower and str(row.get("id")) == source_id:
+                                supabase_client.table("facebook_group_sources").update(
+                                    {"edit_mode": mode_id}
+                                ).eq("id", row["id"]).execute()
+                                db_updated = True
+                                break
+                    except Exception as grp_err:
+                        print(f"⚠️ Could not update facebook_group_sources id={source_id}: {grp_err}")
+                if db_updated:
+                    # Keep DB edit_mode as single source of truth so Tool Facebook UI stays 2-way synced
+                    source_modes.pop(f"facebook_group:{source_id}", None)
+                else:
+                    source_modes[f"facebook_group:{source_id}"] = mode_id
+                applied_count += 1
+            continue
+
+        if tool_id == "tiktok":
+            if source_id == "all":
+                tool_modes["tiktok"] = mode_id
+                for k in list(source_modes.keys()):
+                    if k.startswith("tiktok:"):
+                        del source_modes[k]
+                updated_tt = 0
+                if supabase_client:
+                    try:
+                        res = run_supabase_query(
+                            lambda: supabase_client.table("accounts").select("*").execute()
+                        )
+                        for acc in (res.data or []):
+                            acc_ch = str(acc.get("tiktok_id") or "").strip().lstrip("@").lower()
+                            if acc_ch != clean_ch_lower:
+                                continue
+                            channels_list = acc.get("channels") if isinstance(acc.get("channels"), list) else []
+                            new_channels = []
+                            for ch_item in channels_list:
+                                if not isinstance(ch_item, dict):
+                                    new_channels.append(ch_item)
+                                    continue
+                                cloned = dict(ch_item)
+                                rs = dict(cloned.get("render_settings") or {}) if isinstance(cloned.get("render_settings"), dict) else {}
+                                rs["studio_edit_mode"] = mode_id
+                                rs["edit_mode"] = legacy_tt_label
+                                cloned["render_settings"] = rs
+                                new_channels.append(cloned)
+                                updated_tt += 1
+                            supabase_client.table("accounts").update(
+                                {"channels": new_channels}
+                            ).eq("tiktok_id", acc.get("tiktok_id")).execute()
+                    except Exception as tt_err:
+                        print(f"⚠️ Could not bulk-update TikTok accounts ({clean_ch}): {tt_err}")
+                applied_count += max(1, updated_tt)
+            else:
+                try:
+                    target_idx = int(source_id)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"source_id TikTok không hợp lệ: {source_id}") from exc
+                if target_idx < 0:
+                    raise HTTPException(status_code=400, detail=f"source_id TikTok không hợp lệ: {source_id}")
+                db_updated = False
+                if supabase_client:
+                    try:
+                        res = run_supabase_query(
+                            lambda: supabase_client.table("accounts").select("*").execute()
+                        )
+                        for acc in (res.data or []):
+                            acc_ch = str(acc.get("tiktok_id") or "").strip().lstrip("@").lower()
+                            if acc_ch != clean_ch_lower:
+                                continue
+                            channels_list = acc.get("channels") if isinstance(acc.get("channels"), list) else []
+                            if 0 <= target_idx < len(channels_list) and isinstance(channels_list[target_idx], dict):
+                                new_channels = list(channels_list)
+                                cloned = dict(new_channels[target_idx])
+                                rs = dict(cloned.get("render_settings") or {}) if isinstance(cloned.get("render_settings"), dict) else {}
+                                rs["studio_edit_mode"] = mode_id
+                                rs["edit_mode"] = legacy_tt_label
+                                cloned["render_settings"] = rs
+                                new_channels[target_idx] = cloned
+                                supabase_client.table("accounts").update(
+                                    {"channels": new_channels}
+                                ).eq("tiktok_id", acc.get("tiktok_id")).execute()
+                                db_updated = True
+                            break
+                    except Exception as tt_err:
+                        print(f"⚠️ Could not update TikTok source #{target_idx} ({clean_ch}): {tt_err}")
+                if db_updated:
+                    source_modes.pop(f"tiktok:{target_idx}", None)
+                else:
+                    source_modes[f"tiktok:{target_idx}"] = mode_id
+                applied_count += 1
+            continue
+
+        if tool_id == "youtube":
+            if source_id == "all":
+                tool_modes["youtube"] = mode_id
+                for k in list(source_modes.keys()):
+                    if k.startswith("youtube:"):
+                        del source_modes[k]
+            else:
+                source_modes[f"youtube:{source_id}"] = mode_id
+            applied_count += 1
+            continue
+
+        raise HTTPException(status_code=400, detail=f"Tool '{tool_id}' không được hỗ trợ gán dạng Edit.")
+
+    cfg["tool_edit_modes"] = tool_modes
+    cfg["source_edit_modes"] = source_modes
+    sanitize_edit_mode_config_payload(cfg)
+
+    tmp_path = f"{config_path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, ensure_ascii=False, indent=4)
+    os.replace(tmp_path, config_path)
+
+    if supabase_client:
+        def _sync_apply_cloud():
+            try:
+                storage_path = f"channels/{clean_ch}/config.json"
+                with open(config_path, "rb") as config_file:
+                    try:
+                        supabase_client.storage.from_("assets").upload(
+                            storage_path, config_file, file_options={"upsert": True}
+                        )
+                    except Exception:
+                        config_file.seek(0)
+                        supabase_client.storage.from_("assets").update(
+                            storage_path, config_file
+                        )
+            except Exception as cloud_error:
+                print(f"⚠️ Cloud storage sync warning ({clean_ch}): {cloud_error}")
+
+        threading.Thread(target=_sync_apply_cloud, daemon=True).start()
+
+    usage = get_edit_mode_usage(channel_id, request)
+    return {
+        "status": "success",
+        "mode_id": mode_id,
+        "applied_count": applied_count,
+        "tool_edit_modes": cfg.get("tool_edit_modes") or {},
+        "source_edit_modes": cfg.get("source_edit_modes") or {},
+        "usage": usage,
+    }
+
+
+@router.post("/api/article/quick-add-source/{channel_id}")
+async def quick_add_source_for_tool(channel_id: str, request: Request):
+    """Add a new real source directly from CapCut Studio into any supported tool on `channel_id`."""
+    user = get_request_user(request)
+    assert_channel_access(user, channel_id)
+    is_admin = bool((user or {}).get("role") == "admin")
+
+    import json
+    import re
+    import threading
+    from shared.core.video.edit_mode_config import (
+        BUILTIN_EDIT_MODE_DEFAULTS,
+        load_channel_config_raw,
+        resolve_effective_edit_mode,
+        sanitize_edit_mode_config_payload,
+    )
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload không hợp lệ.")
+
+    tool_id = str(body.get("tool_id") or "").strip().lower()
+    raw_url = str(body.get("url") or "").strip()
+    raw_name = str(body.get("name") or "").strip()
+    mode_id = str(body.get("mode_id") or "").strip()
+    apply_current_mode = bool(body.get("apply_current_mode", True))
+    portal_id = str(body.get("portal_id") or "").strip()
+
+    clean_ch = str(channel_id or "").strip().lstrip("@")
+    clean_ch_lower = clean_ch.lower()
+    config_path = os.path.join(PROJECT_ROOT, "assets", "channels", clean_ch, "config.json")
+    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    cfg = load_channel_config_raw(clean_ch, project_root=PROJECT_ROOT)
+
+    # Validate mode_id if applying immediately
+    if apply_current_mode and mode_id:
+        custom_ids = {
+            str(item.get("id") or "").strip()
+            for item in (cfg.get("custom_edit_modes") or [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        }
+        if mode_id not in BUILTIN_EDIT_MODE_DEFAULTS and mode_id not in custom_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dạng Edit '{mode_id}' chưa được lưu trên kênh {clean_ch}. Hãy lưu cấu hình trước.",
+            )
+
+    tool_modes = dict(cfg.get("tool_edit_modes") or {}) if isinstance(cfg.get("tool_edit_modes"), dict) else {}
+    source_modes = dict(cfg.get("source_edit_modes") or {}) if isinstance(cfg.get("source_edit_modes"), dict) else {}
+    cfg_changed = False
+    added_name = ""
+
+    def _insert_fb_with_retry(table_name: str, payload: dict):
+        current = dict(payload)
+        for _ in range(4):
+            try:
+                return supabase_client.table(table_name).insert(current).execute()
+            except Exception as err:
+                err_s = str(err)
+                removed = False
+                for col in ("id_tiktok", "hide_chrome", "extra_content"):
+                    if col in current and (col in err_s or "42703" in err_s or "PGRST204" in err_s):
+                        current.pop(col, None)
+                        removed = True
+                if not removed:
+                    raise
+        return supabase_client.table(table_name).insert(current).execute()
+
+    if tool_id == "article":
+        if not supabase_client:
+            raise HTTPException(status_code=503, detail="Supabase chưa sẵn sàng.")
+        if not raw_url:
+            raise HTTPException(status_code=400, detail="Hãy nhập link chuyên mục báo (VD: https://vnexpress.net/thoi-su).")
+        norm_url = raw_url if raw_url.startswith(("http://", "https://")) else f"https://{raw_url}"
+        try:
+            video_limit = max(1, min(20, int(body.get("limit") or 3)))
+        except (TypeError, ValueError):
+            video_limit = 3
+
+        existing_res = run_supabase_query(
+            lambda: supabase_client.table("article_sources").select("*").execute()
+        )
+        for row in (existing_res.data or []):
+            r_ch = str(row.get("id_tiktok") or "").strip().lstrip("@").lower()
+            r_url = str(row.get("category_url") or "").strip().rstrip("/").lower()
+            if r_ch == clean_ch_lower and r_url == norm_url.rstrip("/").lower():
+                raise HTTPException(status_code=400, detail="Link chuyên mục báo này đã có trên kênh rồi.")
+
+        supabase_client.table("article_sources").insert(
+            {
+                "id_tiktok": clean_ch,
+                "category_url": norm_url,
+                "video_limit": video_limit,
+                "video_style": "Chữ chạy Full màn hình",
+                "is_active": True,
+            }
+        ).execute()
+        added_name = norm_url.replace("https://", "").replace("http://", "").rstrip("/")
+        if apply_current_mode and mode_id:
+            tool_modes["article"] = mode_id
+            cfg_changed = True
+
+    elif tool_id == "facebook_page":
+        if not supabase_client:
+            raise HTTPException(status_code=503, detail="Supabase chưa sẵn sàng.")
+        if not raw_url:
+            raise HTTPException(status_code=400, detail="Hãy nhập link Fanpage Facebook (VD: https://facebook.com/vtv24).")
+        from apps.creator_facebook.facebook_pipeline.source_config import (
+            sanitize_page_source_payload,
+            save_page_source_channel_override,
+        )
+
+        norm_input = raw_url if raw_url.startswith(("http://", "https://")) else f"https://{raw_url}"
+        if "/groups/" in norm_input.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="Đây là link Facebook Group — hãy thêm ở ô Facebook Group thay vì Facebook Page.",
+            )
+        slug_name = raw_name or norm_input.split("?")[0].rstrip("/").split("/")[-1] or "Facebook Page"
+        try:
+            payload = sanitize_page_source_payload(
+                {
+                    "id_tiktok": clean_ch,
+                    "source_name": slug_name,
+                    "source_url": norm_input,
+                    "is_active": True,
+                }
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        existing_res = run_supabase_query(
+            lambda: supabase_client.table("facebook_sources").select("*").execute()
+        )
+        matched_row = None
+        for row in (existing_res.data or []):
+            if str(row.get("source_url") or "").strip().rstrip("/").lower() == payload["source_url"].rstrip("/").lower():
+                r_ch = str(row.get("id_tiktok") or "").strip().lstrip("@").lower()
+                if r_ch == clean_ch_lower or not r_ch:
+                    matched_row = row
+                    break
+
+        if matched_row:
+            row_id = matched_row.get("id")
+            supabase_client.table("facebook_sources").update(
+                {"source_name": payload["source_name"], "is_active": True}
+            ).eq("id", row_id).execute()
+            inserted_id = row_id
+        else:
+            try:
+                ins = _insert_fb_with_retry("facebook_sources", payload)
+                inserted_rows = ins.data or []
+                inserted_id = inserted_rows[0].get("id") if inserted_rows and isinstance(inserted_rows[0], dict) else None
+            except Exception as ins_err:
+                if "23505" in str(ins_err) or "duplicate key" in str(ins_err).lower():
+                    dup_row = next(
+                        (
+                            r
+                            for r in (existing_res.data or [])
+                            if str(r.get("source_url") or "").strip().rstrip("/").lower()
+                            == payload["source_url"].rstrip("/").lower()
+                        ),
+                        None,
+                    )
+                    if dup_row and can_access_channel(user, str(dup_row.get("id_tiktok") or "")):
+                        inserted_id = dup_row.get("id")
+                        supabase_client.table("facebook_sources").update(
+                            {"id_tiktok": clean_ch, "source_name": payload["source_name"], "is_active": True}
+                        ).eq("id", inserted_id).execute()
+                    else:
+                        raise HTTPException(status_code=400, detail="Link Fanpage này đã tồn tại trên hệ thống.") from ins_err
+                else:
+                    raise
+
+        save_page_source_channel_override(payload["source_url"], clean_ch, source_id=inserted_id)
+        added_name = payload["source_name"]
+        if apply_current_mode and mode_id and inserted_id not in (None, ""):
+            source_modes[f"facebook_page:{inserted_id}"] = mode_id
+            cfg_changed = True
+
+    elif tool_id == "facebook_group":
+        if not supabase_client:
+            raise HTTPException(status_code=503, detail="Supabase chưa sẵn sàng.")
+        if not raw_url:
+            raise HTTPException(status_code=400, detail="Hãy nhập link Facebook Group (VD: https://facebook.com/groups/123456).")
+        from apps.creator_facebook.facebook_pipeline.source_config import sanitize_group_source_payload
+
+        norm_input = raw_url if raw_url.startswith(("http://", "https://")) else f"https://{raw_url}"
+        slug_name = raw_name or norm_input.split("?")[0].rstrip("/").split("/")[-1] or "Facebook Group"
+        target_grp_mode = mode_id if (apply_current_mode and mode_id) else "hook_then_original"
+        try:
+            payload = sanitize_group_source_payload(
+                {
+                    "id_tiktok": clean_ch,
+                    "source_name": slug_name,
+                    "source_url": norm_input,
+                    "edit_mode": target_grp_mode,
+                    "max_videos_per_scan": 5,
+                    "is_active": True,
+                }
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        existing_res = run_supabase_query(
+            lambda: supabase_client.table("facebook_group_sources").select("*").execute()
+        )
+        matched_row = None
+        for row in (existing_res.data or []):
+            r_ch = str(row.get("id_tiktok") or "").strip().lstrip("@").lower()
+            r_url = str(row.get("source_url") or "").strip().rstrip("/").lower()
+            if r_ch == clean_ch_lower and r_url == payload["source_url"].rstrip("/").lower():
+                matched_row = row
+                break
+
+        if matched_row:
+            supabase_client.table("facebook_group_sources").update(
+                {"source_name": payload["source_name"], "edit_mode": payload["edit_mode"], "is_active": True}
+            ).eq("id", matched_row["id"]).execute()
+            source_modes.pop(f"facebook_group:{matched_row['id']}", None)
+            cfg_changed = True
+        else:
+            try:
+                _insert_fb_with_retry("facebook_group_sources", payload)
+            except Exception as ins_err:
+                if "23505" in str(ins_err) or "duplicate key" in str(ins_err).lower():
+                    dup_row = next(
+                        (
+                            r
+                            for r in (existing_res.data or [])
+                            if str(r.get("source_url") or "").strip().rstrip("/").lower()
+                            == payload["source_url"].rstrip("/").lower()
+                        ),
+                        None,
+                    )
+                    if dup_row and can_access_channel(user, str(dup_row.get("id_tiktok") or "")):
+                        supabase_client.table("facebook_group_sources").update(
+                            {
+                                "id_tiktok": clean_ch,
+                                "source_name": payload["source_name"],
+                                "edit_mode": payload["edit_mode"],
+                                "is_active": True,
+                            }
+                        ).eq("id", dup_row["id"]).execute()
+                        source_modes.pop(f"facebook_group:{dup_row['id']}", None)
+                        cfg_changed = True
+                    else:
+                        raise HTTPException(status_code=400, detail="Link Group này đã tồn tại trên hệ thống.") from ins_err
+                else:
+                    raise
+        added_name = payload["source_name"]
+
+    elif tool_id == "tiktok":
+        if not supabase_client:
+            raise HTTPException(status_code=503, detail="Supabase chưa sẵn sàng.")
+        if not raw_url:
+            raise HTTPException(
+                status_code=400,
+                detail="Hãy nhập link kênh TikTok nguồn hoặc @username (VD: @kenhnguon hoặc https://www.tiktok.com/@kenhnguon).",
+            )
+        if raw_url.startswith(("http://", "https://")):
+            norm_tt_url = raw_url
+        else:
+            handle = raw_url.strip().lstrip("@")
+            if not handle:
+                raise HTTPException(status_code=400, detail="Tên kênh TikTok nguồn không hợp lệ.")
+            norm_tt_url = f"https://www.tiktok.com/@{handle}"
+        try:
+            limit_val = max(1, min(20, int(body.get("limit") or 3)))
+        except (TypeError, ValueError):
+            limit_val = 3
+
+        effective_tt_mode = mode_id if (apply_current_mode and mode_id) else (
+            str(tool_modes.get("tiktok") or "").strip() or "full_ai_voiceover"
+        )
+        resolved_mode_cfg = resolve_effective_edit_mode(
+            clean_ch,
+            effective_tt_mode,
+            raw_config=cfg,
+            project_root=PROJECT_ROOT,
+        )
+        legacy_tt_label = (
+            "Frame Intro + Gốc (Giống FB)"
+            if resolved_mode_cfg.get("body_audio") == "original"
+            else "Có Frame Full (Tiktok)"
+        )
+
+        acc_res = run_supabase_query(
+            lambda: supabase_client.table("accounts").select("*").execute()
+        )
+        matched_acc = None
+        for acc in (acc_res.data or []):
+            if str(acc.get("tiktok_id") or "").strip().lstrip("@").lower() == clean_ch_lower:
+                matched_acc = acc
+                break
+
+        existing_channels = list(matched_acc.get("channels") or []) if matched_acc and isinstance(matched_acc.get("channels"), list) else []
+        for ch_item in existing_channels:
+            if isinstance(ch_item, dict):
+                ex_url = str(ch_item.get("url") or "").split("?")[0].rstrip("/").lower()
+                if ex_url == norm_tt_url.split("?")[0].rstrip("/").lower():
+                    raise HTTPException(status_code=400, detail="Nguồn TikTok này đã có trong Tool TikTok Matrix rồi.")
+
+        inherited_title_frame = ""
+        inherited_content_frame = ""
+        for ch_item in existing_channels:
+            if isinstance(ch_item, dict):
+                assets_map = (ch_item.get("render_settings") or {}).get("assets") or {}
+                if assets_map.get("title_frame_filename"):
+                    inherited_title_frame = assets_map.get("title_frame_filename", "")
+                    inherited_content_frame = assets_map.get("content_frame_filename", "")
+                    break
+
+        new_ch_item = {
+            "url": norm_tt_url,
+            "limit": limit_val,
+            "render_settings": {
+                "edit_mode": legacy_tt_label,
+                **({"studio_edit_mode": effective_tt_mode} if (apply_current_mode and mode_id) else {}),
+                "title_settings": {"source_start": 2.0, "source_end": 5.0, "zoom_factor": 1.0, "manual_x_offset": 0, "manual_y_offset": 100},
+                "content_settings": {"source_start": 10.0, "source_end": "auto", "zoom_factor": 1.05, "manual_x_offset": 0, "manual_y_offset": -11},
+                "assets": {
+                    "title_frame_filename": inherited_title_frame,
+                    "content_frame_filename": inherited_content_frame,
+                    "title_logo_filename": "",
+                    "content_logo_filename": "",
+                    "title_logo_width_percentage": 0.14,
+                    "title_logo_x": "main_w-overlay_w-30",
+                    "title_logo_y": "30",
+                    "content_logo_width_percentage": 0.14,
+                    "content_logo_x": "main_w-overlay_w-30",
+                    "content_logo_y": "30",
+                },
+            },
+        }
+        updated_channels = [*existing_channels, new_ch_item]
+        if matched_acc:
+            supabase_client.table("accounts").update(
+                {"channels": updated_channels}
+            ).eq("tiktok_id", matched_acc.get("tiktok_id")).execute()
+        else:
+            clean_profile = re.sub(r"[^a-zA-Z0-9_-]", "", clean_ch) or "channel"
+            supabase_client.table("accounts").insert(
+                {
+                    "tiktok_id": clean_ch,
+                    "email": "",
+                    "password": "",
+                    "chrome_profile": clean_profile,
+                    "machine_id": "1",
+                    "active": True,
+                    "channels": updated_channels,
+                }
+            ).execute()
+        added_name = norm_tt_url.split("?")[0].rstrip("/").split("/")[-1] or norm_tt_url
+
+    elif tool_id == "youtube":
+        if not raw_url:
+            raise HTTPException(
+                status_code=400,
+                detail="Hãy nhập link kênh YouTube (VD: https://www.youtube.com/@TenKenh hoặc @TenKenh).",
+            )
+        from apps.creator_youtube.config import (
+            load_youtube_sources,
+            normalize_youtube_shorts_url,
+            upsert_youtube_source,
+        )
+
+        try:
+            shorts_url, derived_name = normalize_youtube_shorts_url(raw_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        username = str((user or {}).get("username") or "admin")
+        existing_yt = None
+        for src in load_youtube_sources():
+            src_owner = str(src.get("owner") or "admin").strip().lower()
+            if (is_admin or src_owner == username.lower()) and str(src.get("channel_url") or "").lower() == shorts_url.lower():
+                existing_yt = src
+                break
+
+        if existing_yt:
+            existing_targets = [str(c).strip().lstrip("@") for c in (existing_yt.get("target_channels") or []) if str(c).strip()]
+            if existing_targets and clean_ch_lower not in [c.lower() for c in existing_targets]:
+                existing_targets.append(clean_ch)
+                saved_yt = upsert_youtube_source(
+                    {"target_channels": existing_targets},
+                    source_id=str(existing_yt.get("id")),
+                )
+            else:
+                saved_yt = existing_yt
+        else:
+            saved_yt = upsert_youtube_source(
+                {
+                    "name": raw_name or derived_name,
+                    "channel_url": shorts_url,
+                    "target_channels": [clean_ch],
+                    "distribution_mode": "round_robin",
+                    "lookback_days": 180,
+                    "edit_mode": "hook_then_original",
+                    "owner": username,
+                }
+            )
+        added_name = str(saved_yt.get("name") or derived_name)
+        if apply_current_mode and mode_id and saved_yt.get("id"):
+            source_modes[f"youtube:{saved_yt['id']}"] = mode_id
+            cfg_changed = True
+
+    elif tool_id == "vnego":
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="Chỉ Admin mới được bật nguồn Video Nhà Báo.")
+        from apps.creator_vnego.config import ALL_NEWS_SOURCES, load_vnego_config, save_vnego_config
+
+        portal_map = {str(p["id"]): p for p in ALL_NEWS_SOURCES}
+        if portal_id not in portal_map:
+            raise HTTPException(status_code=400, detail="Hãy chọn đầu báo hợp lệ (VNE-GO, Dân Trí DT360 hoặc Tuổi Trẻ Video).")
+
+        vcfg = load_vnego_config()
+        enabled_channels = list(vcfg.get("enabled_channels") or [])
+        if not any(str(c).strip().lstrip("@").lower() == clean_ch_lower for c in enabled_channels):
+            enabled_channels.append(clean_ch)
+        enabled_sources = list(vcfg.get("enabled_sources") or [])
+        if portal_id not in enabled_sources:
+            enabled_sources.append(portal_id)
+        save_vnego_config(
+            {
+                "enabled_channels": enabled_channels,
+                "enabled_sources": enabled_sources,
+            }
+        )
+        added_name = portal_map[portal_id]["label"]
+        if apply_current_mode and mode_id:
+            tool_modes["vnego"] = mode_id
+            cfg_changed = True
+
+    else:
+        raise HTTPException(status_code=400, detail=f"Tool '{tool_id}' không hỗ trợ thêm nguồn nhanh tại đây.")
+
+    if cfg_changed:
+        cfg["tool_edit_modes"] = tool_modes
+        cfg["source_edit_modes"] = source_modes
+        sanitize_edit_mode_config_payload(cfg)
+        tmp_path = f"{config_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=4)
+        os.replace(tmp_path, config_path)
+
+        if supabase_client:
+            def _sync_quick_add_cloud():
+                try:
+                    storage_path = f"channels/{clean_ch}/config.json"
+                    with open(config_path, "rb") as config_file:
+                        try:
+                            supabase_client.storage.from_("assets").upload(
+                                storage_path, config_file, file_options={"upsert": True}
+                            )
+                        except Exception:
+                            config_file.seek(0)
+                            supabase_client.storage.from_("assets").update(
+                                storage_path, config_file
+                            )
+                except Exception as cloud_error:
+                    print(f"⚠️ Cloud storage sync warning ({clean_ch}): {cloud_error}")
+
+            threading.Thread(target=_sync_quick_add_cloud, daemon=True).start()
+
+    usage = get_edit_mode_usage(channel_id, request)
+    return {
+        "status": "success",
+        "tool_id": tool_id,
+        "added_name": added_name,
+        "mode_id": mode_id,
+        "tool_edit_modes": cfg.get("tool_edit_modes") or {},
+        "source_edit_modes": cfg.get("source_edit_modes") or {},
+        "usage": usage,
+    }
 
 
 @router.get("/api/article/channel-image/{channel_id}/{image_name}")

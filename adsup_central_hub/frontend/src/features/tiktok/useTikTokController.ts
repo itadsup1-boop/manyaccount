@@ -310,6 +310,7 @@ export function useTikTokController() {
   const {
     handleAddChannel,
     handleDeleteChannel,
+    handleChannelEditMode,
     handleChannelSubtitlePosition,
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
@@ -422,6 +423,7 @@ export function useTikTokController() {
     handleSaveAccountInstruction,
     handleAddChannel,
     handleDeleteChannel,
+    handleChannelEditMode,
     handleChannelSubtitlePosition,
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,

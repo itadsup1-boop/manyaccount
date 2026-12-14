@@ -355,9 +355,24 @@ export default function VisualTextEditor({
               <p>👆 Vui lòng chọn kênh</p>
             </div>
           ) : !frameImg ? (
-            <div className="canvas-overlay">
-              <p>📷 Không tìm thấy frame</p>
-              <p className="sub">Kênh này chưa có file {frameType === 'intro' ? 'frame_intro.png' : 'frame_content.png'}</p>
+            <div
+              style={{
+                position: 'absolute',
+                top: 8,
+                left: 8,
+                right: 8,
+                padding: '4px 8px',
+                borderRadius: '8px',
+                background: 'rgba(15, 23, 42, 0.78)',
+                border: '1px dashed rgba(148, 163, 184, 0.55)',
+                color: '#cbd5e1',
+                fontSize: '11px',
+                fontWeight: 600,
+                textAlign: 'center',
+                pointerEvents: 'none',
+              }}
+            >
+              Chưa có {frameType === 'intro' ? 'frame_intro.png' : 'frame_content.png'} — vẫn kéo thả chữ trực tiếp bình thường
             </div>
           ) : null}
         </div>
@@ -553,16 +568,22 @@ export default function VisualTextEditor({
                 onStrokeColorChange={(hex) => onConfigChange({ sub_stroke_color: hex })}
               />
               <div className="control-group">
-                <label>Khoảng cách từ đáy (50–700px)</label>
+                <label>Khoảng cách từ đáy (40–1550px)</label>
                 <div className="slider-row">
                   <input
                     type="range"
-                    min="50"
-                    max="700"
-                    value={config.sub_margin_v || 150}
-                    onChange={(e) => onConfigChange({ sub_margin_v: parseInt(e.target.value, 10) })}
+                    min="40"
+                    max="1550"
+                    step="5"
+                    value={config.sub_margin_v ?? 150}
+                    onChange={(e) =>
+                      onConfigChange({
+                        sub_margin_v: parseInt(e.target.value, 10),
+                        text_position_mode: 'manual',
+                      })
+                    }
                   />
-                  <span className="slider-value">{config.sub_margin_v || 150}px</span>
+                  <span className="slider-value">{config.sub_margin_v ?? 150}px</span>
                 </div>
               </div>
             </>

@@ -38,12 +38,14 @@ def synthesize_fb_voices(
     intro_frame_clean_ai: bool,
     hook_then_original: bool,
     title_only: bool,
+    mode_cfg: dict | None = None,
 ) -> tuple[str | None, str | None, str]:
     """Synthesize Hook & Script voices and advance lifecycle to ``voiced``."""
     tone = ai_result.get("tone", "Trung tính").strip()
     music_mood = ai_result.get("music_mood")
     music_energy = ai_result.get("music_energy", 2)
     is_sensitive = ai_result.get("is_sensitive", False)
+    is_customized = bool(mode_cfg and (mode_cfg.get("has_override") or mode_cfg.get("is_custom")))
     print(
         f"      📋 have_frame={have_frame} | tone={tone} | "
         f"music_mood={music_mood or 'auto'} | energy={music_energy}"
@@ -55,7 +57,11 @@ def synthesize_fb_voices(
         tone=ai_result.get("tone", ""),
         is_sensitive=bool(is_sensitive),
     )
-    channel_voice_speed = TARGET_VOICE_SPEED
+    channel_voice_speed = (
+        float(mode_cfg["voice_speed"])
+        if is_customized and mode_cfg and mode_cfg.get("voice_speed")
+        else TARGET_VOICE_SPEED
+    )
     selected_voice_id = resolve_tone_voice_id(target_tiktok_id, tone)
     print(f"      🎵 Chọn Voice ID: {selected_voice_id} | Speed: {channel_voice_speed}")
     print(
@@ -64,11 +70,23 @@ def synthesize_fb_voices(
         f"Nội dung hook: {hook[:180]}"
     )
 
+    need_hook_voice = bool(hook) and not pass_through and (
+        not is_customized or (mode_cfg or {}).get("intro_audio", "voice_ai") == "voice_ai"
+    )
+    need_script_voice = (
+        (not pass_through)
+        and (
+            ((mode_cfg or {}).get("body_audio") == "voice_ai")
+            if is_customized
+            else (have_frame or title_script or intro_frame_clean_ai)
+        )
+    )
+
     print(f'      🗣️ [3/6] Tạo voice hook: "{hook[:50]}..."')
     hook_voice_path = None
     script_voice_path = None
 
-    if hook and not pass_through:
+    if need_hook_voice:
         try:
             hook_voice_path = create_voice_full_pipeline(
                 text=hook,
@@ -87,7 +105,7 @@ def synthesize_fb_voices(
         except Exception as exc:
             print(f"      ⚠️ Hook voice lỗi: {exc}")
 
-    if not pass_through and (have_frame or title_script or intro_frame_clean_ai) and script_voice:
+    if need_script_voice and script_voice:
         print(f'      🗣️ Tạo voice script (cột C): "{script_voice[:50]}..."')
         try:
             script_voice_path = create_voice_full_pipeline(
@@ -107,15 +125,15 @@ def synthesize_fb_voices(
         except Exception as exc:
             print(f"      ⚠️ Script voice lỗi: {exc}")
 
-    if hook and not hook_voice_path and not pass_through:
+    if need_hook_voice and not hook_voice_path:
         raise PipelineStageError(
             "voiced", "TTS_FAILED", "Không tạo được hook voice; dừng trước khi dựng intro bị mất tiếng."
         )
-    if (have_frame or title_script or intro_frame_clean_ai) and script_voice and not script_voice_path:
+    if need_script_voice and script_voice and not script_voice_path:
         raise PipelineStageError("voiced", "TTS_FAILED", "Không tạo được script voice cho video.")
-    if (have_frame or title_script or intro_frame_clean_ai) and not hook_voice_path and not script_voice_path:
+    if need_script_voice and not hook_voice_path and not script_voice_path:
         raise PipelineStageError("voiced", "TTS_FAILED", "Chế độ voice AI nhưng không tạo được voice.")
-    if (hook_then_original or title_only) and not hook_voice_path:
+    if (hook_then_original or title_only) and need_hook_voice and not hook_voice_path:
         raise PipelineStageError(
             "voiced", "TTS_FAILED", "Chế độ intro voice tiêu đề bắt buộc phải tạo được voice hook."
         )
@@ -151,11 +169,35 @@ def dispatch_fb_render_and_qa(
     title_only: bool,
     edit_with_frame_fn,
     edit_no_frame_fn,
+    mode_cfg: dict | None = None,
 ) -> dict[str, Any]:
     """Dispatch the matching video render mode and enforce VideoQA."""
     music_mood = ai_result.get("music_mood")
     music_energy = ai_result.get("music_energy", 2)
     is_sensitive = ai_result.get("is_sensitive", False)
+    is_customized = bool(mode_cfg and (mode_cfg.get("has_override") or mode_cfg.get("is_custom")))
+
+    custom_render_kwargs: dict[str, Any] = {}
+    if is_customized and mode_cfg:
+        custom_render_kwargs = {
+            "enable_subtitles": bool(mode_cfg.get("body_subtitle_enabled", False)),
+            "disable_music": not bool(mode_cfg.get("bgm_enabled", True)),
+            "show_intro_title": bool(mode_cfg.get("intro_title_enabled", True)),
+            "show_body_title": bool(mode_cfg.get("body_title_enabled", False)),
+            "enable_intro_frame": bool(mode_cfg.get("intro_frame_enabled", True)),
+            "enable_delogo": bool(mode_cfg.get("delogo_enabled", True)),
+            "enable_logo": bool(mode_cfg.get("body_logo_enabled", False)),
+            "edit_mode_id": str(mode_cfg.get("mode_id") or ""),
+        }
+        print(
+            f"      🎛️ Áp dụng cấu hình Edit Mode tùy biến ({mode_cfg.get('mode_id')}): "
+            f"intro_frame={custom_render_kwargs['enable_intro_frame']} | "
+            f"body_frame={bool(mode_cfg.get('body_frame_enabled', True))} | "
+            f"sub={custom_render_kwargs['enable_subtitles']} | "
+            f"bgm={not custom_render_kwargs['disable_music']} | "
+            f"delogo={custom_render_kwargs['enable_delogo']} | "
+            f"logo={custom_render_kwargs['enable_logo']}"
+        )
 
     if pass_through:
         print("      🧷 [4/6] Mode GIỮ NGUYÊN: chuẩn hóa video gốc về spec upload...")
@@ -179,7 +221,7 @@ def dispatch_fb_render_and_qa(
 
         body_voice_duration = probe_audio_duration(body_voice_file) or 0.0 if body_voice_file else 0.0
         subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
-        if body_narration:
+        if body_narration and (not is_customized or custom_render_kwargs.get("enable_subtitles", True)):
             generate_text_ass(body_narration, subtitle_ass_path, max(body_voice_duration, 1.0))
         else:
             subtitle_ass_path = ""
@@ -189,19 +231,29 @@ def dispatch_fb_render_and_qa(
         intro_frame_path = (
             download_asset_safe("frame", raw_title_frame) if is_tele_src else (raw_title_frame or FRAME_PATH)
         )
+        body_frame_for_ts = intro_frame_path or ""
+        if is_customized and mode_cfg:
+            if not mode_cfg.get("intro_frame_enabled", True):
+                intro_frame_path = ""
+            if not mode_cfg.get("body_frame_enabled", True):
+                body_frame_for_ts = ""
         intro_font_path = (
             download_asset_safe("font", source.get("font_path")) if is_tele_src else source.get("font_path")
         )
         if not intro_font_path or not os.path.exists(intro_font_path):
             intro_font_path = os.path.join(PROJECT_ROOT, "assets", "font", "RobotoCondensed-Bold.ttf")
 
-        text_cfg = resolve_text_settings(source, target_tiktok_id)
+        text_cfg = resolve_text_settings(
+            source,
+            target_tiktok_id,
+            edit_mode=str(mode_cfg.get("mode_id") or "") if is_customized and mode_cfg else "",
+        )
         try:
             intro_y1 = float(text_cfg.get("text_y1", 0) or 0)
         except (TypeError, ValueError):
             intro_y1 = 0.0
         intro_text_config = {
-            "text": title,
+            "text": "" if (is_customized and not custom_render_kwargs.get("show_intro_title", True)) else title,
             "font_path": intro_font_path,
             "font_size": text_cfg.get("text_size", 65),
             "x": text_cfg.get("text_x", 65),
@@ -219,11 +271,15 @@ def dispatch_fb_render_and_qa(
             intro_voice_path=intro_voice_for_render,
             intro_frame_path=intro_frame_path or "",
             intro_text_config=intro_text_config,
-            body_frame_path=intro_frame_path or "",
+            body_frame_path=body_frame_for_ts,
         )
-    elif intro_frame_clean_ai and script_voice_path and os.path.exists(script_voice_path):
+    elif (
+        (intro_frame_clean_ai or (is_customized and mode_cfg and mode_cfg.get("body_audio") == "voice_ai" and not mode_cfg.get("body_frame_enabled", True)))
+        and script_voice_path
+        and os.path.exists(script_voice_path)
+    ):
         print("      🎬 [4/6] Dựng video (mode: INTRO CÓ FRAME + BODY VIDEO SẠCH VOICE SCRIPT AI)...")
-        render_result = edit_no_frame_fn(
+        clean_ai_kwargs: dict[str, Any] = dict(
             source_video=dl["path"],
             hook_voice_path=hook_voice_path,
             hook_text=hook or title,
@@ -243,11 +299,23 @@ def dispatch_fb_render_and_qa(
             body_frame_path="",
             body_voice_path=script_voice_path,
         )
+        if is_customized:
+            clean_ai_kwargs.update(custom_render_kwargs)
+            if custom_render_kwargs.get("enable_subtitles"):
+                clean_ai_kwargs["script_text"] = script_voice
+        render_result = edit_no_frame_fn(**clean_ai_kwargs)
     else:
-        mode_name = "CÓ FRAME" if have_frame else "KHÔNG FRAME"
+        effective_use_frame_renderer = have_frame
+        if is_customized and mode_cfg:
+            if mode_cfg.get("body_audio") == "original":
+                effective_use_frame_renderer = False
+            elif mode_cfg.get("body_audio") == "voice_ai" and mode_cfg.get("body_frame_enabled"):
+                effective_use_frame_renderer = True
+
+        mode_name = "CÓ FRAME" if effective_use_frame_renderer else "KHÔNG FRAME"
         print(f"      🎬 [4/6] Dựng video (mode: {mode_name})...")
-        if have_frame:
-            render_result = edit_with_frame_fn(
+        if effective_use_frame_renderer:
+            with_frame_kwargs: dict[str, Any] = dict(
                 source_video=dl["path"],
                 hook_voice_path=hook_voice_path,
                 script_voice_path=script_voice_path,
@@ -268,6 +336,10 @@ def dispatch_fb_render_and_qa(
                     None if channel_force_frame else ai_result.get("detected_competitor_frame_end_sec")
                 ),
             )
+            if is_customized and mode_cfg:
+                with_frame_kwargs.update(custom_render_kwargs)
+                with_frame_kwargs["enable_body_frame"] = bool(mode_cfg.get("body_frame_enabled", True))
+            render_result = edit_with_frame_fn(**with_frame_kwargs)
         else:
             no_frame_body_start_sec = 0.0
             no_frame_disable_music = False
@@ -276,6 +348,15 @@ def dispatch_fb_render_and_qa(
                 if channel_force_frame and title_only
                 else ""
             )
+            if is_customized and mode_cfg and mode_cfg.get("body_frame_enabled"):
+                _ch_content = os.path.join(
+                    PROJECT_ROOT, "assets", "channels", str(target_tiktok_id or "Adsupnews"), "frame_content.png"
+                )
+                no_frame_body_frame_path = (
+                    download_asset_safe("frame", source.get("content_frame_path"))
+                    or (_ch_content if os.path.exists(_ch_content) else "")
+                    or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
+                ) or ""
             if detected_competitor_frame and (hook_then_original or title_only):
                 raw_end = ai_result.get("detected_competitor_frame_end_sec")
                 parsed_end = None
@@ -316,7 +397,7 @@ def dispatch_fb_render_and_qa(
                         "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
                     )
 
-            render_result = edit_no_frame_fn(
+            no_frame_kwargs: dict[str, Any] = dict(
                 source_video=dl["path"],
                 hook_voice_path=hook_voice_path,
                 hook_text=hook or title,
@@ -330,12 +411,21 @@ def dispatch_fb_render_and_qa(
                 is_sensitive=is_sensitive,
                 channel_id=target_tiktok_id,
                 beats=ai_result.get("beats"),
-                preserve_full_source_audio=(hook_then_original or title_only),
+                preserve_full_source_audio=(
+                    (mode_cfg.get("body_audio") == "original")
+                    if (is_customized and mode_cfg)
+                    else (hook_then_original or title_only)
+                ),
                 title_on_body=bool(no_frame_body_frame_path),
                 body_start_sec=no_frame_body_start_sec,
                 disable_music=no_frame_disable_music,
                 body_frame_path=no_frame_body_frame_path,
             )
+            if is_customized:
+                no_frame_kwargs.update(custom_render_kwargs)
+                if custom_render_kwargs.get("enable_subtitles"):
+                    no_frame_kwargs["script_text"] = script_voice
+            render_result = edit_no_frame_fn(**no_frame_kwargs)
 
     final_path = (
         render_result.get("final_path") if isinstance(render_result, dict) else render_result

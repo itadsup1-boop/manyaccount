@@ -21,12 +21,15 @@ import {
   FolderOpen,
   Shirt,
   PlayCircle,
+  PlaySquare,
   Zap,
   BarChart3,
   UserPlus,
   ListChecks,
   UserCog,
   ShieldCheck,
+  Sliders,
+  Monitor,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -67,6 +70,16 @@ const TOOL_GROUPS: ToolGroup[] = [
     subItems: [
       { tabId: 'register', label: 'Khởi Tạo Đa Nguồn', icon: UserPlus },
       { tabId: 'list', label: 'Danh Sách Kênh', icon: ListChecks },
+    ],
+  },
+  {
+    id: 'edit-studio',
+    basePath: '/edit-studio',
+    title: 'Studio Dạng Edit',
+    icon: Sliders,
+    color: '#6366f1',
+    subItems: [
+      { tabId: 'studio', label: 'Xem & Căn Từng Dạng Edit', icon: Sliders },
     ],
   },
   {
@@ -128,6 +141,18 @@ const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    id: 'youtube',
+    basePath: '/youtube',
+    title: 'Tool YouTube Shorts',
+    icon: PlaySquare,
+    color: '#dc2626',
+    subItems: [
+      { tabId: 'sources', label: 'Nguồn Kênh & Phân Kênh', icon: Rss },
+      { tabId: 'pipeline', label: 'Chạy Pipeline & Log', icon: Workflow },
+      { tabId: 'history', label: 'Lịch Sử Đã Dựng', icon: ClipboardCheck },
+    ],
+  },
+  {
     id: 'affiliate',
     basePath: '/affiliate',
     title: 'Tool Video Affiliate',
@@ -173,6 +198,17 @@ const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    id: 'admin-profiles',
+    basePath: '/admin/chrome-profiles',
+    title: 'Quản Trị Hệ Thống',
+    icon: ShieldCheck,
+    color: '#6d28d9',
+    adminOnly: true,
+    subItems: [
+      { tabId: 'profiles', label: 'Profile Chrome', icon: Monitor },
+    ],
+  },
+  {
     id: 'admin-users',
     basePath: '/admin/users',
     title: 'Quản Lý Tài Khoản',
@@ -201,15 +237,18 @@ export default function Sidebar() {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     stats: currentPath.includes('/stats'),
     channels: currentPath.includes('/channels'),
+    'edit-studio': currentPath.includes('/edit-studio'),
     article: currentPath.includes('/article') || currentPath === '/',
     facebook: currentPath.includes('/facebook'),
     'news-videos': currentPath.includes('/news-videos') || currentPath.includes('/vnego'),
     tiktok: currentPath.includes('/tiktok'),
+    youtube: currentPath.includes('/youtube'),
     affiliate: currentPath.includes('/affiliate'),
     learning: currentPath.includes('/learning'),
     flow: currentPath.includes('/flow'),
     account: currentPath.includes('/account'),
     'admin-users': currentPath.includes('/admin/users'),
+    'admin-profiles': currentPath.includes('/admin/chrome-profiles'),
   });
 
   const toggleGroup = (groupId: string, basePath: string) => {
@@ -273,7 +312,7 @@ export default function Sidebar() {
                   {group.subItems.map((sub) => {
                     const SubIcon = sub.icon;
                     const subUrl =
-                      group.id === 'account' || group.id === 'admin-users'
+                      group.id === 'account' || group.id === 'admin-users' || group.id === 'admin-profiles' || group.id === 'edit-studio'
                         ? group.basePath
                         : `${group.basePath}?tab=${sub.tabId}`;
                     const isSubActive =

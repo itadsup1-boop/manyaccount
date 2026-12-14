@@ -284,6 +284,9 @@ def run_worker_process(account_id: str) -> None:
 
             except Exception as exc:
                 failure = lifecycle.fail_from_exception(exc)
+                exception_qa = getattr(exc, "qa_result", None)
+                if exception_qa is not None:
+                    qa_result = exception_qa
                 append_quality_event(
                     "tiktok_matrix",
                     clean_tid,
@@ -295,12 +298,18 @@ def run_worker_process(account_id: str) -> None:
                     retryable=failure.retryable,
                     message=failure.message,
                     qa=qa_result.to_dict() if qa_result else None,
+                    evidence_path=str(getattr(exc, "evidence_path", "") or ""),
                 )
                 try:
                     TeleReporter.log_pipeline_failure(clean_tid, failure)
                 except Exception as report_error:
                     ctx.logger.error(f"   ⚠️ Không ghi được failure stats: {report_error}")
                 ctx.logger.error(f"   🔥 {failure.error_code} ({failure.stage}): {failure.message}")
+                if not failure.retryable:
+                    mark_candidate_handled(candidate)
+                    ctx.logger.info(
+                        "   ⏭️ Lỗi không thể tự hồi phục; đã đánh dấu video để không xử lý lặp."
+                    )
             finally:
                 ctx.cleanup_temp()
                 time.sleep(5)

@@ -4,6 +4,7 @@ và khớp ngược với Sổ cái sản xuất (Production Ledger) cho toàn b
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -14,6 +15,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
+
+VN_TZ = timezone(timedelta(hours=7))
 
 from shared.core.production_ledger import (
     DEFAULT_LEDGER_PATH,
@@ -266,11 +269,23 @@ def normalize_analytics_videos(
                 "shares": shares,
                 "growth12h_views": _to_int(g12.get("views")),
                 "growth24h_views": _to_int(g24.get("views")),
+                "growth24h_likes": _to_int(g24.get("likes")),
+                "growth24h_comments": _to_int(g24.get("comments")),
+                "growth24h_shares": _to_int(g24.get("shares")),
                 "shares_per_1000": round((shares / views * 1000.0), 2) if views > 0 else 0.0,
                 "comments_per_1000": round((comments / views * 1000.0), 2) if views > 0 else 0.0,
                 "likes_per_1000": round((likes / views * 1000.0), 2) if views > 0 else 0.0,
                 "matched": best_match is not None,
                 "match_confidence": round(best_score, 3) if best_match else 0.0,
+                "playbook_version": int(best_match.get("playbook_version") or 0) if best_match else 0,
+                "prompt_directive_version": (
+                    int(best_match.get("prompt_directive_version") or 0) if best_match else 0
+                ),
+                "prompt_attribution": (
+                    "ledger_exact"
+                    if best_match and int(best_match.get("playbook_version") or 0) > 0
+                    else "timestamp_inferred"
+                ),
                 "source_type": matched_source_type,
                 "source_name": str(best_match.get("source_name") or "") if best_match else "",
                 "hook": matched_hook,
@@ -318,11 +333,60 @@ def resolve_channel_mapping(base_url: str) -> dict[str, dict[str, str]]:
                     snap = rc.get("latestSnapshot") or {}
                     info["followers"] = str(_to_int(snap.get("followerCount")))
                     info["total_likes"] = str(_to_int(snap.get("totalLikeCount")))
+                    info["snapshot_collected_at"] = str(snap.get("collectedAt") or "")
+                    g12 = rc.get("growth12h") or {}
                     g24 = rc.get("growth24h") or {}
+                    info["growth12h_followers"] = str(int(g12.get("followers", 0) or 0))
                     info["growth24h_followers"] = str(int(g24.get("followers", 0) or 0))
+                    info["growth24h_likes"] = str(int(g24.get("likes", 0) or 0))
+                    info["videos_posted_today"] = str(_to_int(rc.get("videosPostedToday")))
     except Exception:
         pass
     return mapping
+
+
+def _fetch_daily_overview_series(
+    resolved_base: str,
+    analytics_cid: str,
+    *,
+    days: int = 14,
+    now_utc: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch per-day growth (views, likes, comments, shares, followersGained) from Analytics API."""
+    total_days = max(1, min(int(days or 14), 30))
+    now_vn = (now_utc or datetime.now(timezone.utc)).astimezone(VN_TZ)
+    dates = [
+        (now_vn - timedelta(days=offset)).strftime("%Y-%m-%d")
+        for offset in range(total_days - 1, -1, -1)
+    ]
+
+    def _fetch_one(day_str: str) -> dict[str, Any] | None:
+        qs = urllib.parse.urlencode(
+            {"channelId": analytics_cid, "startDate": day_str, "endDate": day_str}
+        )
+        try:
+            ov = _http_get_json(f"{resolved_base}/api/dashboard/overview?{qs}", timeout=8.0)
+            if not isinstance(ov, Mapping):
+                return None
+            return {
+                "date": day_str,
+                "videos_posted": _to_int(ov.get("videosPosted")),
+                "views": _to_int(ov.get("periodViews")),
+                "likes": _to_int(ov.get("periodLikes")),
+                "comments": _to_int(ov.get("periodComments")),
+                "shares": _to_int(ov.get("periodShares")),
+                "followers_gained": int(ov.get("followersGained", 0) or 0),
+            }
+        except Exception:
+            return None
+
+    rows: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(6, total_days)) as pool:
+        for item in pool.map(_fetch_one, dates):
+            if item is not None:
+                rows.append(item)
+    rows.sort(key=lambda r: r["date"])
+    return rows
 
 
 def sync_all_channels_metrics(
@@ -330,6 +394,7 @@ def sync_all_channels_metrics(
     base_url: str | None = None,
     timeframe: str = "month",
     days_for_best_hours: int = 30,
+    daily_days: int = 14,
     save_path: str | Path = DEFAULT_SYNCED_METRICS_PATH,
     ledger_path: str | Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
@@ -366,6 +431,16 @@ def sync_all_channels_metrics(
                 )
             except Exception:
                 overview_raw = {}
+            daily_metrics = (
+                _fetch_daily_overview_series(
+                    resolved_base,
+                    analytics_cid,
+                    days=daily_days,
+                    now_utc=now_dt,
+                )
+                if int(daily_days or 0) > 0
+                else []
+            )
 
             ledger_items = load_historical_candidates_for_channel(
                 hub_id, ledger_path=ledger_path
@@ -414,8 +489,13 @@ def sync_all_channels_metrics(
                 "username": info["username"],
                 "display_name": info["display_name"],
                 "followers": _to_int(info.get("followers")),
+                "growth12h_followers": int(info.get("growth12h_followers", 0) or 0),
                 "growth24h_followers": int(info.get("growth24h_followers", 0) or 0),
+                "growth24h_likes": int(info.get("growth24h_likes", 0) or 0),
+                "videos_posted_today": _to_int(info.get("videos_posted_today")),
+                "snapshot_collected_at": str(info.get("snapshot_collected_at") or ""),
                 "overview": overview_raw if isinstance(overview_raw, Mapping) else {},
+                "daily_metrics": daily_metrics,
                 "total_videos": len(videos),
                 "matched_videos": matched_count,
                 "median_views": round(_median(views_list), 1),

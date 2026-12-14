@@ -5,7 +5,7 @@ import {
   type StatsTableMode,
 } from '../types';
 
-function CellMetric({
+function CompactCell({
   today,
   total,
   mode,
@@ -33,14 +33,16 @@ function CellMetric({
     );
   }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-      <span style={{ fontSize: '11px', fontWeight: 700, color: today > 0 ? color : '#cbd5e1' }}>
-        +{fmtNum(today)}
-      </span>
+    <span>
       <span style={{ fontWeight: bold ? 800 : 600, color: total > 0 ? '#0f172a' : '#94a3b8' }}>
         {fmtNum(total)}
       </span>
-    </div>
+      {today > 0 && (
+        <span style={{ fontSize: '10.5px', fontWeight: 700, color, marginInlineStart: '4px' }}>
+          +{fmtNum(today)}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -64,38 +66,33 @@ export function StatsChannelTable({
     <div
       style={{
         background: '#ffffff',
-        borderRadius: '14px',
+        borderRadius: '11px',
         border: '1px solid #e2e8f0',
         overflow: 'hidden',
-        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
       }}
     >
       <div
         style={{
-          padding: '16px 20px',
+          padding: '8px 13px',
           borderBottom: '1px solid #e2e8f0',
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px',
+          gap: '8px',
+          background: '#f8fafc',
         }}
       >
-        <div>
-          <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-            Chi Tiết Theo Từng Kênh × Từng Nguồn
-          </h3>
-          <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748b' }}>
-            Theo dõi trực tiếp số bài/video của từng kênh từ Bài Báo, TikTok và Facebook
-          </p>
-        </div>
+        <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#0f172a' }}>
+          Sản lượng theo Kênh × Nguồn
+        </span>
 
-        <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: '3px', borderRadius: '10px', gap: '2px' }}>
+        <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '2px', borderRadius: '7px', gap: '2px' }}>
           {(
             [
-              { id: 'both', label: 'Hôm nay & Tổng' },
-              { id: 'today', label: 'Chỉ Hôm nay' },
-              { id: 'all_time', label: 'Chỉ Toàn thời gian' },
+              { id: 'both', label: 'Tổng (+Nay)' },
+              { id: 'today', label: 'Hôm nay' },
+              { id: 'all_time', label: 'Lũy kế' },
             ] as const
           ).map((tab) => (
             <button
@@ -103,15 +100,14 @@ export function StatsChannelTable({
               type="button"
               onClick={() => setTableMode(tab.id)}
               style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
+                padding: '3px 8px',
+                borderRadius: '5px',
                 border: 'none',
-                fontSize: '12px',
+                fontSize: '11px',
                 fontWeight: 700,
                 cursor: 'pointer',
                 background: tableMode === tab.id ? '#ffffff' : 'transparent',
-                color: tableMode === tab.id ? '#0f172a' : '#64748b',
-                boxShadow: tableMode === tab.id ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                color: tableMode === tab.id ? '#0f172a' : '#475569',
               }}
             >
               {tab.label}
@@ -121,17 +117,15 @@ export function StatsChannelTable({
       </div>
 
       <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
           <thead>
-            <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-              <th style={{ padding: '12px 18px', fontWeight: 700 }}>Kênh</th>
-              <th style={{ padding: '12px 14px', fontWeight: 700, textAlign: 'right' }}>Bài Báo</th>
-              <th style={{ padding: '12px 14px', fontWeight: 700, textAlign: 'right' }}>TikTok</th>
-              <th style={{ padding: '12px 14px', fontWeight: 700, textAlign: 'right' }}>Facebook (Page + Group)</th>
-              <th style={{ padding: '12px 18px', fontWeight: 700, textAlign: 'right' }}>
-                {tableMode === 'today' ? 'Tổng hôm nay' : tableMode === 'all_time' ? 'Tổng kênh' : 'Hôm nay / Tổng'}
-              </th>
-              <th style={{ padding: '12px 18px', fontWeight: 700, width: '180px' }}>Tỷ trọng</th>
+            <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', textAlign: 'left', fontSize: '11px' }}>
+              <th style={{ padding: '6px 12px', fontWeight: 700 }}>Kênh</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>Báo</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>TikTok</th>
+              <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>FB</th>
+              <th style={{ padding: '6px 10px', fontWeight: 700, textAlign: 'right' }}>Tổng</th>
+              <th style={{ padding: '6px 12px', fontWeight: 700, width: '105px' }}>Tỷ trọng</th>
             </tr>
           </thead>
           <tbody>
@@ -140,60 +134,34 @@ export function StatsChannelTable({
               const barPct = Math.round((rowTotal / maxChannelTotal) * 100);
               return (
                 <tr key={ch.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                  <td style={{ padding: '13px 18px' }}>
-                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{ch.name}</div>
-                    <div style={{ fontSize: '11px', color: '#64748b' }}>@{ch.id}</div>
+                  <td style={{ padding: '6px 12px', whiteSpace: 'nowrap' }}>
+                    <strong style={{ color: '#0f172a' }}>{ch.name}</strong>
                   </td>
-                  <td style={{ padding: '13px 14px', textAlign: 'right' }}>
-                    <CellMetric today={ch.today.article} total={ch.all_time.article} mode={tableMode} color="#4f46e5" />
+                  <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <CompactCell today={ch.today.article} total={ch.all_time.article} mode={tableMode} color="#4f46e5" />
                   </td>
-                  <td style={{ padding: '13px 14px', textAlign: 'right' }}>
-                    <CellMetric today={ch.today.tiktok} total={ch.all_time.tiktok} mode={tableMode} color="#059669" />
+                  <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <CompactCell today={ch.today.tiktok} total={ch.all_time.tiktok} mode={tableMode} color="#059669" />
                   </td>
-                  <td style={{ padding: '13px 14px', textAlign: 'right' }}>
-                    <CellMetric today={ch.today.facebook} total={ch.all_time.facebook} mode={tableMode} color="#2563eb" />
-                    {ch.all_time.facebook > 0 && (
-                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                        {tableMode === 'today'
-                          ? `${ch.today.facebook_page}P + ${ch.today.facebook_group}G`
-                          : `${fmtNum(ch.all_time.facebook_page)}P + ${fmtNum(ch.all_time.facebook_group)}G`}
-                      </div>
-                    )}
+                  <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <CompactCell today={ch.today.facebook} total={ch.all_time.facebook} mode={tableMode} color="#2563eb" />
                   </td>
-                  <td style={{ padding: '13px 18px', textAlign: 'right' }}>
-                    {tableMode === 'today' ? (
-                      <span style={{ fontWeight: 800, fontSize: '15px', color: ch.today.total > 0 ? '#059669' : '#94a3b8' }}>
-                        {fmtNum(ch.today.total)}
-                      </span>
-                    ) : tableMode === 'all_time' ? (
-                      <span style={{ fontWeight: 800, fontSize: '15px', color: '#0f172a' }}>
-                        {fmtNum(ch.all_time.total)}
-                      </span>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                        <span style={{ fontSize: '12px', fontWeight: 700, color: ch.today.total > 0 ? '#059669' : '#94a3b8' }}>
-                          +{fmtNum(ch.today.total)} hôm nay
-                        </span>
-                        <span style={{ fontWeight: 800, fontSize: '15px', color: '#0f172a' }}>
-                          {fmtNum(ch.all_time.total)}
-                        </span>
-                      </div>
-                    )}
+                  <td style={{ padding: '6px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <CompactCell today={ch.today.total} total={ch.all_time.total} mode={tableMode} color="#059669" bold />
                   </td>
-                  <td style={{ padding: '13px 18px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{ flex: 1, height: '8px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
+                  <td style={{ padding: '6px 12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ flex: 1, height: '5px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
                         <div
                           style={{
                             width: `${barPct}%`,
                             height: '100%',
                             background: 'linear-gradient(90deg, #4f46e5, #06b6d4)',
                             borderRadius: '999px',
-                            transition: 'width 0.35s ease',
                           }}
                         />
                       </div>
-                      <span style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', minWidth: '38px', textAlign: 'right' }}>
+                      <span style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b', minWidth: '32px', textAlign: 'right' }}>
                         {fmtPct(rowTotal, tableMode === 'today' ? data.today.total : data.all_time.total)}
                       </span>
                     </div>
@@ -202,28 +170,6 @@ export function StatsChannelTable({
               );
             })}
           </tbody>
-          <tfoot>
-            <tr style={{ background: '#f8fafc', borderTop: '2px solid #e2e8f0', fontWeight: 800 }}>
-              <td style={{ padding: '14px 18px', color: '#0f172a' }}>TỔNG CỘNG (6 KÊNH)</td>
-              <td style={{ padding: '14px 14px', textAlign: 'right' }}>
-                <CellMetric today={data.today.article} total={data.all_time.article} mode={tableMode} color="#4f46e5" bold />
-              </td>
-              <td style={{ padding: '14px 14px', textAlign: 'right' }}>
-                <CellMetric today={data.today.tiktok} total={data.all_time.tiktok} mode={tableMode} color="#059669" bold />
-              </td>
-              <td style={{ padding: '14px 14px', textAlign: 'right' }}>
-                <CellMetric today={data.today.facebook} total={data.all_time.facebook} mode={tableMode} color="#2563eb" bold />
-              </td>
-              <td style={{ padding: '14px 18px', textAlign: 'right', color: '#0f172a', fontSize: '16px' }}>
-                {tableMode === 'today'
-                  ? fmtNum(data.today.total)
-                  : tableMode === 'all_time'
-                    ? fmtNum(data.all_time.total)
-                    : `+${fmtNum(data.today.total)} / ${fmtNum(data.all_time.total)}`}
-              </td>
-              <td style={{ padding: '14px 18px', fontSize: '12px', color: '#475569' }}>100%</td>
-            </tr>
-          </tfoot>
         </table>
       </div>
     </div>

@@ -17,6 +17,10 @@ if APP_DIR not in sys.path:
 
 from shared.core.ffmpeg_utils import ffprobe_command, resolve_ffmpeg_binary  # noqa: E402
 from shared.core.quality_log import append_quality_event  # noqa: E402
+from shared.core.video.edit_mode_config import (  # noqa: E402
+    TEXT_AND_SUB_KEYS,
+    resolve_effective_edit_mode,
+)
 
 FFMPEG_BINARY = resolve_ffmpeg_binary()
 TEMP_DIR = os.path.join(APP_DIR, "temp")
@@ -137,8 +141,77 @@ def load_channel_text_config(channel_id: str) -> dict:
         return {}
 
 
-def resolve_text_settings(source: dict, channel_id: str) -> dict:
+def resolve_channel_edit_mode(source: dict | None, channel_id: str) -> dict:
+    """Resolve effective edit mode & per-mode overrides for a Facebook/VNE-GO/Telegram item."""
+    raw_cfg = load_channel_text_config(channel_id)
+    src = source or {}
+    requested = str(src.get("edit_mode") or "").strip()
+    source_type = str(src.get("source_type") or "").strip().lower()
+    is_tele = bool(src.get("is_telegram_bot"))
+
+    source_modes = raw_cfg.get("source_edit_modes") if isinstance(raw_cfg.get("source_edit_modes"), dict) else {}
+    tool_modes = raw_cfg.get("tool_edit_modes") if isinstance(raw_cfg.get("tool_edit_modes"), dict) else {}
+
+    if not is_tele:
+        sid = src.get("id")
+        if source_type == "vnego":
+            vnego_override = str(tool_modes.get("vnego") or "").strip()
+            if vnego_override:
+                requested = vnego_override
+        elif source_type == "page":
+            per_src = str(source_modes.get(f"facebook_page:{sid}") or "").strip() if sid not in (None, "") else ""
+            per_tool = str(tool_modes.get("facebook_page") or "").strip()
+            ch_default = str(raw_cfg.get("default_edit_mode") or "").strip()
+            if per_src:
+                requested = per_src
+            elif per_tool:
+                requested = per_tool
+            elif requested == "full_ai_voiceover" and ch_default and ch_default not in ("full_ai_voiceover", "article_news"):
+                requested = ch_default
+        elif source_type == "group":
+            per_src = str(source_modes.get(f"facebook_group:{sid}") or "").strip() if sid not in (None, "") else ""
+            per_tool = str(tool_modes.get("facebook_group") or "").strip()
+            if per_src:
+                requested = per_src
+            elif not requested and per_tool:
+                requested = per_tool
+        elif source_type == "youtube":
+            per_src = str(source_modes.get(f"youtube:{sid}") or "").strip() if sid not in (None, "") else ""
+            per_tool = str(tool_modes.get("youtube") or "").strip()
+            if per_src:
+                requested = per_src
+            elif requested and requested.lower() != "auto":
+                pass
+            elif per_tool:
+                requested = per_tool
+            else:
+                requested = "hook_then_original"
+
+    return resolve_effective_edit_mode(
+        channel_id,
+        requested,
+        raw_config=raw_cfg,
+        project_root=PROJECT_ROOT,
+    )
+
+
+def resolve_text_settings(source: dict, channel_id: str, edit_mode: str = "") -> dict:
     merged = dict(load_channel_text_config(channel_id))
+    mode_key = str(edit_mode or (source or {}).get("edit_mode") or "").strip()
+    mode_cfg = (
+        resolve_effective_edit_mode(
+            channel_id,
+            mode_key,
+            raw_config=merged,
+            project_root=PROJECT_ROOT,
+        )
+        if mode_key
+        else resolve_channel_edit_mode(source, channel_id)
+    )
+    if mode_cfg.get("has_override") or mode_cfg.get("is_custom"):
+        for key in TEXT_AND_SUB_KEYS:
+            if key in mode_cfg and mode_cfg[key] is not None:
+                merged[key] = mode_cfg[key]
     for key, value in (source or {}).items():
         if key.startswith("text_") and value not in (None, ""):
             merged[key] = value

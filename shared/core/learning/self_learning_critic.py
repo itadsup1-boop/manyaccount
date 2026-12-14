@@ -40,6 +40,7 @@ from shared.core.metrics_collector import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PLAYBOOKS_PATH = PROJECT_ROOT / "data" / "ai_learning_playbooks.json"
+DEFAULT_TOPIC_CACHE_PATH = PROJECT_ROOT / "data" / "topic_classification_cache.json"
 DEFAULT_MODELS = (
     "gemini-3-flash-preview",
     "gemini-2.5-flash",
@@ -166,53 +167,300 @@ def call_gemini_text_json(
     raise RuntimeError(f"Tất cả model Gemini đều thất bại. Lỗi cuối: {last_error}")
 
 
-def _filter_on_topic_videos(
+def _topic_video_key(item: Mapping[str, Any]) -> str:
+    vid = str(item.get("video_id") or "").strip()
+    if vid:
+        return vid
+    title = re.sub(r"\s+", " ", str(item.get("hook") or item.get("title") or "").strip().lower())
+    return f"title:{title[:96]}" if title else ""
+
+
+def _load_topic_classification_cache(
+    cache_path: str | Path = DEFAULT_TOPIC_CACHE_PATH,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    p = Path(cache_path)
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_topic_classification_cache(
+    payload: Mapping[str, Any],
+    cache_path: str | Path = DEFAULT_TOPIC_CACHE_PATH,
+) -> None:
+    p = Path(cache_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    with _LOCK:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+
+
+def _evaluate_video_topic_fit(
+    channel_id: str,
+    item: Mapping[str, Any],
+    *,
+    cached_verdict: Mapping[str, Any] | None = None,
+) -> tuple[bool, bool, str]:
+    """Evaluate whether a video belongs to `channel_id`'s niche topic.
+
+    Returns `(is_on_topic, is_ambiguous, reason)` using an owner-biased decision rule:
+    - Cached Gemini semantic verdicts take top precedence.
+    - Pure ad/PR spam (`should_skip`) is always rejected.
+    - 0-score default fallback to `Adsupnews` NEVER falsely drops a niche channel's own articles/TikToks;
+      only general-news YouTube Shorts with zero niche keywords are flagged off-topic (and ambiguous for batch AI).
+    - Cross-channel overrides require a decisive score margin (no tie drops, no single-word hijacks on Adsupnews).
+    """
+    clean_ch = _clean_channel_id(channel_id)
+    if not clean_ch:
+        return True, False, "no_channel"
+
+    if isinstance(cached_verdict, Mapping) and isinstance(cached_verdict.get("on_topic"), bool):
+        return bool(cached_verdict["on_topic"]), False, "cached_semantic"
+
+    title = str(item.get("hook") or item.get("title") or "").strip()
+    script = str(item.get("script_voice") or "").strip()
+    if not title and not script:
+        return True, False, "empty_text"
+
+    try:
+        from shared.core.channels.router import resolve_tiktok_source_hint, route_vnego_video
+    except Exception:
+        return True, False, "router_unavailable"
+
+    source_name = str(item.get("source_name") or item.get("source_url") or "").strip()
+    source_hint = resolve_tiktok_source_hint(source_name)
+    src_type = str(item.get("source_type") or "").strip().lower()
+
+    decision = route_vnego_video(
+        title=title,
+        category=source_hint,
+        transcript=script[:800],
+        use_ai=False,
+    )
+    if decision.get("should_skip"):
+        return False, False, "ad_or_pr"
+
+    routed = _clean_channel_id(decision.get("channel_id"))
+    scores_raw = decision.get("scores") if isinstance(decision.get("scores"), Mapping) else {}
+    scores = {str(k).lower(): float(v or 0.0) for k, v in scores_raw.items()}
+    clean_lower = clean_ch.lower()
+    routed_lower = routed.lower()
+    owner_score = scores.get(clean_lower, 0.0)
+    routed_score = scores.get(routed_lower, 0.0)
+    is_default_fallback = bool(decision.get("is_default_fallback"))
+
+    # Case 1: 0-score default fallback to Adsupnews (router found no strong keywords at all)
+    if is_default_fallback:
+        if clean_lower == "adsupnews":
+            return True, False, "default_general"
+        if src_type == "youtube" and owner_score <= 0.0:
+            # General YouTube Shorts shared round-robin onto a niche channel: keep out of Topic tier,
+            # mark ambiguous so batch Gemini can verify if it's actually on-niche.
+            return False, True, "youtube_general_unmatched"
+        # Trust the channel's own articles/TikToks/FB sources instead of false-dropping on missing keywords
+        return True, True, "owner_trusted_fallback"
+
+    # Case 2: Router agrees with the owning channel
+    if not routed_lower or routed_lower == clean_lower:
+        return True, False, "matched_owner"
+
+    # Case 3: Router prefers another channel — require decisive proof before dropping!
+    if clean_lower == "adsupnews":
+        # Protect viral social stories on Adsupnews from single-keyword hijacks (e.g. 1 mention of "ô tô")
+        if routed_score >= 6.0 and (routed_score - owner_score) >= 3.5:
+            return False, False, f"clear_niche:{routed}"
+        return True, routed_score >= 3.0, "adsupnews_general_ok"
+
+    # For the 5 niche channels:
+    if decision.get("method") == "rule_legal_guard":
+        return False, False, "legal_guard_adsupnews"
+
+    if routed_lower == "adsupnews":
+        # Clear disaster/war/crime/police/general-news content with zero niche signal -> off-topic
+        if owner_score <= 0.0 and routed_score >= 3.0:
+            return False, src_type not in ("youtube", "vnego"), "clear_general_news"
+        if routed_score >= 4.5 and (routed_score - owner_score) >= 3.0:
+            return False, True, "strong_general_news"
+        return True, True, "owner_tie_or_weak_general"
+
+    # Another niche channel scored higher: require clear margin (>= 4.5 and lead >= 2.5)
+    if routed_score >= 4.5 and (routed_score - owner_score) >= 2.5:
+        return False, True, f"clear_other_niche:{routed}"
+    return True, True, "owner_tie_or_weak_other_niche"
+
+
+def classify_ambiguous_videos_batch_gemini(
     channel_id: str,
     videos: list[Mapping[str, Any]],
-) -> tuple[list[dict[str, Any]], int]:
-    """Lọc bỏ các video lệch chủ đề kênh khỏi tập mẫu tự học (tránh nhiễm độc Playbook).
+    *,
+    gemini_fn: Callable[[str], tuple[dict[str, Any], str]] | None = None,
+    cache_path: str | Path = DEFAULT_TOPIC_CACHE_PATH,
+    max_batch: int = 40,
+) -> dict[str, dict[str, Any]]:
+    """Classify uncached ambiguous videos for `channel_id` in ONE batched Gemini JSON call & persist cache.
 
-    Ví dụ: không cho video bão lũ/chiến tranh lọt vào `taichinh24444h` hay tin tòa án
-    Shark Thủy lọt vào `showbiz124h` làm sai lệch bài học của kênh.
+    Each video is semantically classified at most once per channel and cached on disk; falls back
+    silently to deterministic Phương án 1 rules when offline or without `GEMINI_API_KEY`.
+    """
+    clean_ch = _clean_channel_id(channel_id)
+    if not clean_ch or not videos:
+        return {}
+
+    full_cache = _load_topic_classification_cache(cache_path)
+    ch_cache = dict(full_cache.get(clean_ch) or {})
+    enriched_videos = _enrich_videos_with_recent_scripts(
+        clean_ch,
+        [dict(v) for v in videos if isinstance(v, Mapping)],
+    )
+
+    pending_items: list[dict[str, str]] = []
+    for raw in enriched_videos:
+        vkey = _topic_video_key(raw)
+        if not vkey or vkey in ch_cache:
+            continue
+        _on_topic, is_ambiguous, _reason = _evaluate_video_topic_fit(clean_ch, raw)
+        if not is_ambiguous:
+            continue
+        title = str(raw.get("hook") or raw.get("title") or "").strip()
+        if not title:
+            continue
+        pending_items.append(
+            {
+                "id": vkey,
+                "source_type": str(raw.get("source_type") or ""),
+                "title": title[:160],
+                "excerpt": str(raw.get("script_voice") or "").strip()[:220],
+            }
+        )
+        if len(pending_items) >= max_batch:
+            break
+
+    if not pending_items:
+        return ch_cache
+
+    caller = gemini_fn
+    if caller is None:
+        if not _load_env_value("GEMINI_API_KEY"):
+            return ch_cache
+        caller = call_gemini_text_json
+
+    identity = _channel_identity_guard_text(clean_ch)
+    prompt = (
+        f"Bạn là biên tập viên kiểm duyệt chủ đề cho kênh TikTok '{clean_ch}'.\n"
+        f"ĐỊNH VỊ CHỦ ĐỀ KÊNH: {identity}\n\n"
+        "Hãy phân loại từng video trong danh sách dưới đây: `on_topic = true` nếu nội dung PHÙ HỢP "
+        "với định vị kênh (kể cả góc tiếp cận đời sống/trải nghiệm liên quan tới ngành của kênh), "
+        "và `on_topic = false` nếu nội dung HOÀN TOÀN LỆCH NGÀNH (VD: tin phạm nhân trốn trại đăng vào kênh thể thao, "
+        "tin xe thu gom rác đăng vào kênh thẩm mỹ, tin tòa án hình sự đăng vào kênh showbiz).\n\n"
+        f"DANH SÁCH VIDEO ({len(pending_items)} mục):\n"
+        + json.dumps(pending_items, ensure_ascii=False)
+        + '\n\nChỉ trả về JSON thuần: {"items": [{"id": "...", "on_topic": true, "reason": "ngắn gọn <= 12 từ"}]}'
+    )
+    try:
+        parsed, model_used = caller(prompt)
+        rows = parsed.get("items") if isinstance(parsed, Mapping) else None
+        if isinstance(rows, list):
+            now_iso = _utc_now()
+            changed = False
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                rid = str(row.get("id") or "").strip()
+                if not rid or not isinstance(row.get("on_topic"), bool):
+                    continue
+                ch_cache[rid] = {
+                    "on_topic": bool(row["on_topic"]),
+                    "reason": str(row.get("reason") or "")[:120],
+                    "model": str(model_used or "gemini"),
+                    "cached_at": now_iso,
+                }
+                changed = True
+            if changed:
+                # Cap per-channel cache to most recent 1200 entries
+                if len(ch_cache) > 1200:
+                    keys_keep = list(ch_cache.keys())[-1200:]
+                    ch_cache = {k: ch_cache[k] for k in keys_keep}
+                full_cache[clean_ch] = ch_cache
+                _save_topic_classification_cache(full_cache, cache_path)
+    except Exception:
+        pass
+    return ch_cache
+
+
+def partition_videos_for_learning(
+    channel_id: str,
+    videos: list[Mapping[str, Any]],
+    *,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
+    enrich_scripts: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Split channel videos into two learning tiers:
+
+    - Tier 2 (`on_topic`): Strictly on-niche videos used for topic rules, sample gate & winning hooks.
+    - Tier 1 (`off_topic_craft`): Non-PR off-topic videos (e.g. general YouTube Shorts on niche channels)
+      preserved strictly for Hook/pacing craft reference without contaminating niche topic rules.
+    Returns `(on_topic, off_topic_craft, dropped_count)`.
     """
     clean_ch = _clean_channel_id(channel_id)
     raw_list = [dict(v) for v in (videos or []) if isinstance(v, Mapping)]
     if not raw_list or not clean_ch:
-        return raw_list, 0
+        return raw_list, [], 0
 
-    try:
-        from shared.core.channels.router import route_vnego_video
-    except Exception:
-        return raw_list, 0
+    if enrich_scripts:
+        raw_list = _enrich_videos_with_recent_scripts(clean_ch, raw_list)
 
-    kept: list[dict[str, Any]] = []
+    cache_map = topic_cache
+    if cache_map is None:
+        cache_map = _load_topic_classification_cache().get(clean_ch) or {}
+
+    on_topic: list[dict[str, Any]] = []
+    off_topic_craft: list[dict[str, Any]] = []
     dropped = 0
-    for item in raw_list:
-        title = str(item.get("hook") or item.get("title") or "").strip()
-        script = str(item.get("script_voice") or "").strip()
-        if not title and not script:
-            kept.append(item)
-            continue
-        decision = route_vnego_video(
-            title=title,
-            transcript=script[:800],
-            use_ai=False,
-        )
-        routed = _clean_channel_id(decision.get("channel_id"))
-        conf = float(decision.get("confidence", 0.0) or 0.0)
-        if decision.get("should_skip"):
-            dropped += 1
-            continue
-        # Với 5 kênh chuyên biệt: loại bỏ nếu router xác định rõ thuộc kênh khác (kể cả Adsupnews)
-        # Với Adsupnews: giữ các tin tổng hợp/thời sự (chỉ loại tin quá rõ thuộc kênh chuyên biệt khác)
-        if routed and routed.lower() != clean_ch.lower():
-            if clean_ch.lower() != "adsupnews" or conf >= 0.78:
-                dropped += 1
-                continue
-        kept.append(item)
 
-    # Nếu lọc quá chặt làm rỗng tập mẫu (< 2 video) thì vẫn trả về giữ tối thiểu để không lỗi
-    if len(kept) < 2 and len(raw_list) >= 2:
+    for item in raw_list:
+        vkey = _topic_video_key(item)
+        cached = cache_map.get(vkey) if vkey and isinstance(cache_map, Mapping) else None
+        is_ok, _ambig, reason = _evaluate_video_topic_fit(clean_ch, item, cached_verdict=cached)
+        if is_ok:
+            on_topic.append(item)
+        else:
+            dropped += 1
+            if reason != "ad_or_pr":
+                off_topic_craft.append(item)
+
+    return on_topic, off_topic_craft, dropped
+
+
+def _filter_on_topic_videos(
+    channel_id: str,
+    videos: list[Mapping[str, Any]],
+    *,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
+    enrich_scripts: bool = True,
+    allow_min_fallback: bool = True,
+) -> tuple[list[dict[str, Any]], int]:
+    """Lọc bỏ các video lệch chủ đề kênh khỏi tập mẫu tự học (tránh nhiễm độc Playbook).
+
+    Sử dụng luật ưu tiên kênh sở hữu (không vứt oan bài rơi vào fallback mặc định, không vứt bài hòa điểm,
+    không để 1 từ khóa lẻ cướp bài viral của Adsupnews) kết hợp cache phân loại ngữ nghĩa Gemini.
+    """
+    raw_list = [dict(v) for v in (videos or []) if isinstance(v, Mapping)]
+    if not raw_list or not _clean_channel_id(channel_id):
+        return raw_list, 0
+
+    kept, _craft, dropped = partition_videos_for_learning(
+        channel_id,
+        raw_list,
+        topic_cache=topic_cache,
+        enrich_scripts=enrich_scripts,
+    )
+    # Nếu lọc quá chặt làm rỗng tập mẫu (< 2 video) thì vẫn trả về giữ tối thiểu để không lỗi prompt
+    if allow_min_fallback and len(kept) < 2 and len(raw_list) >= 2:
         return raw_list, 0
     return kept, dropped
 
@@ -333,29 +581,54 @@ def build_critic_prompt(
     channel_metrics: Mapping[str, Any],
     *,
     previous_playbook: Mapping[str, Any] | None = None,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> str:
-    """Dựng prompt TEXT sắc gọn cho Hermes Critic Agent phân tích Top Win vs Bottom Flop."""
+    """Dựng prompt TEXT sắc gọn cho Hermes Critic Agent phân tích 2 tầng:
+    - Tầng 2 (Chủ đề & Top/Flop): video ĐÚNG chủ đề kênh.
+    - Tầng 1 (Kỹ thuật Hook/Nhịp kể): tham chiếu thêm video đa nguồn đạt view cao (cấm học chủ đề lệch).
+    """
     display_name = channel_metrics.get("display_name") or channel_id
     all_videos = list(channel_metrics.get("videos") or [])
     raw_top = list(channel_metrics.get("top_videos") or [])
     raw_bottom = list(channel_metrics.get("bottom_videos") or [])
 
-    # Nếu có full list videos thì lọc đúng chủ đề rồi chọn Top/Bottom sạch; ngược lại lọc trực tiếp Top/Bottom
     filtered_off_topic = 0
+    off_topic_craft: list[dict[str, Any]] = []
     if all_videos:
-        clean_all, filtered_off_topic = _filter_on_topic_videos(channel_id, all_videos)
-        ranked = sorted(clean_all, key=lambda v: (float(v.get("performance_score", 0) or 0), int(v.get("views", 0) or 0)), reverse=True)
+        clean_all, off_topic_craft, filtered_off_topic = partition_videos_for_learning(
+            channel_id,
+            all_videos,
+            topic_cache=topic_cache,
+            enrich_scripts=True,
+        )
+        if len(clean_all) < 2 and len(all_videos) >= 2:
+            clean_all = [dict(v) for v in all_videos]
+            filtered_off_topic = 0
+        ranked = sorted(
+            clean_all,
+            key=lambda v: (float(v.get("performance_score", 0) or 0), int(v.get("views", 0) or 0)),
+            reverse=True,
+        )
         top_videos = ranked[:5]
         bottom_videos = list(reversed(ranked[-5:])) if len(ranked) >= 5 else list(reversed(ranked))
     else:
-        top_videos, d1 = _filter_on_topic_videos(channel_id, raw_top)
-        bottom_videos, d2 = _filter_on_topic_videos(channel_id, raw_bottom)
+        top_videos, d1 = _filter_on_topic_videos(channel_id, raw_top, topic_cache=topic_cache)
+        bottom_videos, d2 = _filter_on_topic_videos(channel_id, raw_bottom, topic_cache=topic_cache)
         filtered_off_topic = d1 + d2
         top_videos = top_videos[:5]
         bottom_videos = bottom_videos[:5]
 
     top_videos = _enrich_videos_with_recent_scripts(channel_id, top_videos)
     bottom_videos = _enrich_videos_with_recent_scripts(channel_id, bottom_videos)
+
+    # Tầng 1: Chọn tối đa 3 video đa nguồn có view vượt trội chỉ để học cấu trúc Hook/Open Loop
+    median_v = float(channel_metrics.get("median_views", 0) or 0)
+    craft_threshold = max(250.0, median_v * 1.2)
+    craft_winners = sorted(
+        [v for v in off_topic_craft if float(v.get("views", 0) or 0) >= craft_threshold],
+        key=lambda v: (int(v.get("views", 0) or 0), float(v.get("performance_score", 0) or 0)),
+        reverse=True,
+    )[:3]
 
     source_breakdown = channel_metrics.get("source_breakdown") or []
     best_hours = (channel_metrics.get("best_posting_hours") or [])[:5]
@@ -388,6 +661,14 @@ def build_critic_prompt(
 
     top_block = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(top_videos)) or "(Chưa có)"
     bottom_block = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(bottom_videos)) or "(Chưa có)"
+    craft_block = ""
+    if craft_winners:
+        craft_lines = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(craft_winners))
+        craft_block = (
+            "\nTÍN HIỆU KỸ THUẬT HOOK/NHỊP KỂ TỪ VIDEO ĐA NGUỒN "
+            "(Tầng 1 — CHỈ học cách mở đầu/tạo nút thắt, TUYỆT ĐỐI KHÔNG đưa chủ đề hay ví dụ này vào quy tắc ngách):\n"
+            f"{craft_lines}\n"
+        )
     source_block = json.dumps(source_breakdown, ensure_ascii=False)
     hours_block = json.dumps(best_hours, ensure_ascii=False)
     identity_guard = _channel_identity_guard_text(channel_id)
@@ -428,7 +709,7 @@ def build_critic_prompt(
         "losing_examples": [
             "2-3 mẫu câu Hook/Title từ nhóm FLOP + 1 vế ngắn giải thích vì sao nhạt để AI né"
         ],
-        "source_advice": "Nhận xét nguồn nào (Bài Báo / FB Page / FB Group / TikTok / VNE-GO / DT360) đang kéo hiệu suất tốt nhất.",
+        "source_advice": "Nhận xét nguồn nào (Bài Báo / FB Page / FB Group / TikTok / YouTube / VNE-GO / DT360) đang kéo hiệu suất tốt nhất.",
         "prompt_lessons": [
             "ĐÚNG 2-3 chỉ dẫn cốt lõi nhất, sắc gọn (KHÔNG viết quá 3 bài học để tránh công thức hóa kênh; không mâu thuẫn chuẩn 50-55s)."
         ],
@@ -441,16 +722,17 @@ def build_critic_prompt(
         "để rút ra Playbook nâng chất lượng kể chuyện cho các video sắp tới.\n\n"
         f"TỔNG QUAN KÊNH:\n"
         f"- Tổng video phân tích: {channel_metrics.get('total_videos', 0)} "
-        f"(khớp kịch bản gốc: {channel_metrics.get('matched_videos', 0)} | đã lọc bỏ lệch chủ đề: {filtered_off_topic})\n"
+        f"(khớp kịch bản gốc: {channel_metrics.get('matched_videos', 0)} | đã tách riêng video lệch chủ đề: {filtered_off_topic})\n"
         f"- Trung vị lượt xem (median_views): {channel_metrics.get('median_views', 0)}\n"
         f"- Trung vị điểm hiệu suất (median_score): {channel_metrics.get('median_score', 0)}/100\n"
         f"- Hiệu suất theo từng nguồn: {source_block}\n"
         f"- Khung giờ đăng hiệu quả nhất: {hours_block}\n"
         f"{prev_block}\n"
         f"TOP VIDEO THẮNG ĐẬM NHẤT (ĐÚNG CHỦ ĐỀ KÊNH):\n{top_block}\n\n"
-        f"TOP VIDEO HIỆU SUẤT THẤP NHẤT (FLOP):\n{bottom_block}\n\n"
+        f"TOP VIDEO HIỆU SUẤT THẤP NHẤT (FLOP):\n{bottom_block}\n"
+        f"{craft_block}\n"
         "YÊU CẦU BẮT BUỘC:\n"
-        "1. TUYỆT ĐỐI bám đúng định vị chủ đề kênh ở trên; KHÔNG bao giờ đưa ví dụ hay bài học từ chủ đề lệch ngành.\n"
+        "1. TUYỆT ĐỐI bám đúng định vị chủ đề kênh ở trên; KHÔNG bao giờ đưa ví dụ hay bài học chủ đề từ video lệch ngành.\n"
         "2. KHÔNG mâu thuẫn với chuẩn thời lượng bản tin 50-55 giây (140-150 từ) và cấm bịa dữ kiện.\n"
         "3. ĐỪNG chỉ học tin tức cứng — hãy mổ xẻ sâu 5 CHÌA KHÓA THU HÚT NGƯỜI NGHE từ nhóm Top Win so với Flop:\n"
         "   - Cú móc tâm lý 2 giây đầu (nghịch lý, tương phản con số, đánh thẳng túi tiền/quyền lợi người nghe).\n"
@@ -466,6 +748,8 @@ def build_critic_prompt(
 def compute_valid_sample_stats(
     channel_id: str,
     channel_metrics: Mapping[str, Any],
+    *,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[int, int, int]:
     """Tính số mẫu hợp lệ thực tế (sau khi lọc lệch chủ đề) và cỡ nhóm so sánh tối thiểu.
 
@@ -473,31 +757,14 @@ def compute_valid_sample_stats(
     """
     all_videos = list(channel_metrics.get("videos") or [])
     if all_videos:
-        clean_all, dropped = _filter_on_topic_videos(channel_id, all_videos)
-        # Khi _filter_on_topic_videos fallback giữ nguyên list <2 thì đếm lại chính xác số bài đúng chủ đề
-        valid_count = len(clean_all) if dropped > 0 or len(all_videos) >= 2 else len(all_videos)
-        if dropped == 0 and len(all_videos) >= 2:
-            # Kiểm tra lại không cho fallback làm phồng số mẫu hợp lệ
-            try:
-                from shared.core.channels.router import route_vnego_video
-
-                clean_ch = _clean_channel_id(channel_id).lower()
-                strict_valid = 0
-                for item in all_videos:
-                    title = str(item.get("hook") or item.get("title") or "").strip()
-                    script = str(item.get("script_voice") or "").strip()
-                    dec = route_vnego_video(title=title, transcript=script[:800], use_ai=False)
-                    routed = _clean_channel_id(dec.get("channel_id")).lower()
-                    conf = float(dec.get("confidence", 0.0) or 0.0)
-                    if dec.get("should_skip"):
-                        continue
-                    if routed and routed != clean_ch and (clean_ch != "adsupnews" or conf >= 0.78):
-                        continue
-                    strict_valid += 1
-                valid_count = strict_valid
-                dropped = max(0, len(all_videos) - strict_valid)
-            except Exception:
-                pass
+        clean_all, dropped = _filter_on_topic_videos(
+            channel_id,
+            all_videos,
+            topic_cache=topic_cache,
+            enrich_scripts=True,
+            allow_min_fallback=False,
+        )
+        valid_count = len(clean_all)
         return valid_count, valid_count // 2, dropped
 
     total = int(channel_metrics.get("total_videos", 0) or 0)
@@ -533,6 +800,7 @@ def _normalize_critic_output(
     channel_metrics: Mapping[str, Any],
     model_used: str,
     channel_id: str = "",
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     def _str_list(val: Any, limit: int) -> list[str]:
         if not isinstance(val, list):
@@ -541,7 +809,7 @@ def _normalize_critic_output(
 
     resolved_ch = channel_id or str(channel_metrics.get("channel_id") or "")
     valid_samples, min_group_size, dropped_off_topic = compute_valid_sample_stats(
-        resolved_ch, channel_metrics
+        resolved_ch, channel_metrics, topic_cache=topic_cache
     )
     eligible_for_prompt = (
         valid_samples >= MIN_VALID_SAMPLES_FOR_PROMPT
@@ -613,6 +881,7 @@ def _build_heuristic_playbook(
     *,
     channel_id: str = "",
     previous_playbook: Mapping[str, Any] | None = None,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Playbook dự phòng khi Gemini API lỗi.
 
@@ -657,6 +926,7 @@ def _build_heuristic_playbook(
             channel_metrics=channel_metrics,
             model_used="statistical_fallback",
             channel_id=channel_id,
+            topic_cache=topic_cache,
         )
         preserved["preserved_from_version"] = prev.get("version")
         preserved["preserved_from_model"] = prev.get("model_used")
@@ -696,6 +966,7 @@ def _build_heuristic_playbook(
         channel_metrics=channel_metrics,
         model_used="statistical_fallback",
         channel_id=channel_id,
+        topic_cache=topic_cache,
     )
 
 
@@ -1007,6 +1278,7 @@ def run_critic_for_channel(
     gemini_fn: Callable[[str], tuple[dict[str, Any], str]] | None = None,
     auto_sync_if_missing: bool = True,
     knowledge_db_path: str | Path | None = None,
+    topic_cache: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Chạy 1 phiên tự học (Critic Agent) cho 1 kênh cụ thể."""
     store = store or SelfLearningStore()
@@ -1025,12 +1297,21 @@ def run_critic_for_channel(
     # Kiểm tra auto-rollback trước nếu đang ở Full-Auto
     store.check_auto_rollback(channel_id, float(ch_metrics.get("median_score", 0.0) or 0.0))
 
+    # Phân loại ngữ nghĩa 1 lần theo lô cho các video mơ hồ & lưu cache vĩnh viễn (chỉ gọi live khi không mock gemini_fn)
+    resolved_topic_cache: Mapping[str, Mapping[str, Any]] | None = topic_cache
+    if resolved_topic_cache is None and gemini_fn is None and ch_metrics.get("videos"):
+        resolved_topic_cache = classify_ambiguous_videos_batch_gemini(
+            channel_id,
+            list(ch_metrics.get("videos") or []),
+        )
+
     prev_state = store.get_channel(channel_id)
     last_real_playbook = _find_last_real_playbook(prev_state)
     prompt = build_critic_prompt(
         channel_id,
         ch_metrics,
         previous_playbook=last_real_playbook or prev_state.get("active_playbook"),
+        topic_cache=resolved_topic_cache,
     )
 
     caller = gemini_fn or call_gemini_text_json
@@ -1042,6 +1323,7 @@ def run_critic_for_channel(
             channel_metrics=ch_metrics,
             model_used=model_used,
             channel_id=channel_id,
+            topic_cache=resolved_topic_cache,
         )
     except Exception as exc:
         warning = (
@@ -1053,6 +1335,7 @@ def run_critic_for_channel(
             ch_metrics,
             channel_id=channel_id,
             previous_playbook=last_real_playbook,
+            topic_cache=resolved_topic_cache,
         )
 
     updated_state = store.propose_playbook(channel_id, playbook)

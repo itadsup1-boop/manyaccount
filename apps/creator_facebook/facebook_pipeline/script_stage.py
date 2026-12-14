@@ -8,6 +8,7 @@ from typing import Any
 from apps.creator_facebook.facebook_pipeline.config import (
     append_fb_quality_log,
     get_source_target_channel,
+    resolve_channel_edit_mode,
 )
 from apps.creator_facebook.facebook_pipeline.hook_mode import (
     build_low_data_hook_fallback,
@@ -65,12 +66,16 @@ def download_dedup_and_transcribe_fb(
             "hãy kiểm tra lại link hoặc thử lại sau.",
         )
 
+    # Ghi nhận ngay sau khi tải xong để pipeline ngoài vẫn dọn được
+    # nếu vector dedup, Whisper hoặc bất kỳ bước nào bên dưới phát sinh lỗi.
+    video["_runtime_download_path"] = str(dl.get("path") or "")
+
     if not is_vnego_source and check_hash_exists_fn(dl["hash"], source):
         print("      ⏭️ Trùng file hash → skip")
-        return {"status": "duplicate"}
+        return {"status": "duplicate", "dl": dl}
 
     computed_video_sig = None
-    if not source.get("is_telegram_bot"):
+    if not source.get("is_telegram_bot") and not video.get("allow_cross_channel_broadcast"):
         vid_dup, computed_video_sig = check_duplicate_video_vector(
             dl["path"],
             video_url=str(video.get("url") or ""),
@@ -81,7 +86,7 @@ def download_dedup_and_transcribe_fb(
                 f"      ⏭️ [Chống trùng Video Vector] {vid_dup.reason} "
                 f"(trùng với video đã làm: {vid_dup.matched_url}) → Bỏ qua ngay trước khi gửi ChatGPT!"
             )
-            return {"status": "duplicate"}
+            return {"status": "duplicate", "dl": dl}
 
     if dl.get("title") and len(dl["title"]) > 5:
         real_title = str(dl["title"]).strip()
@@ -138,15 +143,28 @@ def analyze_and_validate_fb_script(
     rights,
 ) -> dict[str, Any]:
     """Run AI analysis, low-data hook fallback, Story Vector dedup, all quality gates & OpenCV check."""
-    edit_mode = source.get("edit_mode", "")
-    hook_then_original = edit_mode == EDIT_MODE_HOOK_THEN_ORIGINAL
-    keep_all = edit_mode == EDIT_MODE_KEEP_ALL
-    title_only = edit_mode == EDIT_MODE_TITLE_ONLY
-    title_script = edit_mode == EDIT_MODE_TITLE_SCRIPT
-    intro_frame_clean_ai = edit_mode == "intro_frame_body_clean_ai_voice"
-    pass_through = keep_all
-
     target_tiktok_id = get_source_target_channel(source)
+    mode_cfg = resolve_channel_edit_mode(source, target_tiktok_id)
+    effective_base_mode = str(mode_cfg.get("base_mode") or source.get("edit_mode") or "")
+    edit_mode = (
+        "full_ai_voiceover"
+        if (
+            (mode_cfg.get("has_override") or mode_cfg.get("is_custom"))
+            and mode_cfg.get("body_audio") == "voice_ai"
+            and effective_base_mode in (EDIT_MODE_HOOK_THEN_ORIGINAL, EDIT_MODE_TITLE_ONLY)
+        )
+        else effective_base_mode
+    )
+    hook_then_original = effective_base_mode == EDIT_MODE_HOOK_THEN_ORIGINAL
+    keep_all = effective_base_mode == EDIT_MODE_KEEP_ALL
+    title_only = effective_base_mode == EDIT_MODE_TITLE_ONLY
+    title_script = effective_base_mode == EDIT_MODE_TITLE_SCRIPT
+    intro_frame_clean_ai = effective_base_mode == "intro_frame_body_clean_ai_voice"
+    if mode_cfg.get("has_override") or mode_cfg.get("is_custom"):
+        if mode_cfg.get("body_audio") == "voice_ai" and hook_then_original:
+            hook_then_original = False
+            intro_frame_clean_ai = not bool(mode_cfg.get("body_frame_enabled", False))
+    pass_through = keep_all
     operator_instruction = source.get("extra_content", "")
     evidence_pack = build_social_evidence_pack(
         source_type="facebook",
@@ -248,7 +266,7 @@ def analyze_and_validate_fb_script(
         print(f"      🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
     def _check_vector_duplicate() -> bool:
-        if pass_through or source.get("is_telegram_bot"):
+        if pass_through or source.get("is_telegram_bot") or video.get("allow_cross_channel_broadcast"):
             return False
         ai_title_for_vec = (
             f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
@@ -338,8 +356,11 @@ def analyze_and_validate_fb_script(
         should_make_video = True
 
     topic_fit = ai_result.get("topic_fit", True)
-    if not pass_through and not source.get("is_telegram_bot") and (
-        str(topic_fit).lower() == "false" or not topic_fit
+    if (
+        not pass_through
+        and not source.get("is_telegram_bot")
+        and not source.get("skip_topic_filter")
+        and (str(topic_fit).lower() == "false" or not topic_fit)
     ):
         topic_fit_reason = ai_result.get("topic_fit_reason") or ai_result.get("skip_reason", "")
         if is_low_data_reason(topic_fit_reason) and _activate_low_data_hook_fallback(topic_fit_reason):
@@ -501,7 +522,11 @@ def analyze_and_validate_fb_script(
                 ai_have_frame=detected_competitor_frame,
                 ai_frame_end_sec=ai_result.get("detected_competitor_frame_end_sec"),
             )
-            if tag in ("cv_override_to_true", "cv_override_to_false"):
+            if tag in (
+                "cv_override_to_true",
+                "cv_override_to_false",
+                "kept_ai_full_duration_unconfirmed",
+            ):
                 print(
                     f"      🔄 Kiểm chéo 2 chiều (ChatGPT={detected_competitor_frame} → OpenCV={final_hf}, "
                     f"tag={tag}, conf={cv_res.confidence:.2f}): {cv_res.reason}"
@@ -541,4 +566,5 @@ def analyze_and_validate_fb_script(
         "intro_frame_clean_ai": intro_frame_clean_ai,
         "pass_through": pass_through,
         "target_tiktok_id": target_tiktok_id,
+        "edit_mode_cfg": mode_cfg,
     }
