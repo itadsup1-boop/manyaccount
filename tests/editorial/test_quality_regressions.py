@@ -241,9 +241,17 @@ class EvidenceRegressionTests(unittest.TestCase):
             "FACEBOOK_KARAOKE_SUBTITLES_ENABLED = False",
             facebook_pipeline,
         )
+        # Sau refactor Edit Mode, cờ global là giá trị mặc định và có thể được
+        # override theo từng mode qua ``enable_subtitles``. Kiểm tra cả đoạn
+        # nối cờ mặc định lẫn gate render thực tế để tránh test bám vào tên
+        # biến cũ trong entrypoint.
         self.assertRegex(
             facebook_pipeline,
-            r"FACEBOOK_KARAOKE_SUBTITLES_ENABLED\s+and\s+script_voice_path",
+            r"subs_enabled\s*=\s*\(\s*FACEBOOK_KARAOKE_SUBTITLES_ENABLED",
+        )
+        self.assertRegex(
+            facebook_pipeline,
+            r"subs_enabled\s+and\s+script_voice_path",
         )
         self.assertIn("script_text=", worker)
         self.assertIn("python_exe = sys.executable", hub_backend)
