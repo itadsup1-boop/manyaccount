@@ -243,7 +243,20 @@ def _evaluate_video_topic_fit(
         use_ai=False,
     )
     if decision.get("should_skip"):
-        return False, False, "ad_or_pr"
+        # Kịch bản cảnh báo rủi ro thường nhắc tới từ "quảng cáo" theo nghĩa
+        # phản biện (ví dụ: "đừng để lời quảng cáo thay thế tư vấn y khoa").
+        # Không được vì một từ trong transcript mà loại nhầm toàn bộ video
+        # đúng ngách khỏi kho học. Chỉ coi là PR/spam chắc chắn khi tiêu đề tự
+        # nó cũng kích hoạt gate; nếu không, phân tuyến lại bằng tiêu đề.
+        title_decision = route_vnego_video(
+            title=title,
+            category=source_hint,
+            transcript="",
+            use_ai=False,
+        )
+        if title_decision.get("should_skip"):
+            return False, False, "ad_or_pr"
+        decision = title_decision
 
     routed = _clean_channel_id(decision.get("channel_id"))
     scores_raw = decision.get("scores") if isinstance(decision.get("scores"), Mapping) else {}
@@ -634,7 +647,9 @@ def build_critic_prompt(
     best_hours = (channel_metrics.get("best_posting_hours") or [])[:5]
 
     def _fmt_video(v: Mapping[str, Any], idx: int) -> str:
-        hook_text = str(v.get("hook") or v.get("title") or "").strip()[:180]
+        source_title = str(v.get("title") or "").strip()[:180]
+        enriched_hook = str(v.get("hook") or "").strip()[:180]
+        hook_text = source_title or enriched_hook
         script_preview = str(v.get("script_voice") or "").strip()[:320]
         tags = v.get("content_tags") if isinstance(v.get("content_tags"), Mapping) else {}
         tag_str = (
@@ -653,6 +668,8 @@ def build_critic_prompt(
             f"score={v.get('performance_score', 0)}/100{rubric_str}",
             f"   Hook/Title: {hook_text}",
         ]
+        if enriched_hook and enriched_hook.casefold() != hook_text.casefold():
+            parts.append(f"   Hook kịch bản thật: {enriched_hook}")
         if tag_str:
             parts.append(f"   Nhãn cấu trúc: {tag_str}")
         if script_preview:
