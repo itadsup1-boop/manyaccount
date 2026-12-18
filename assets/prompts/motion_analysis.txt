@@ -1,0 +1,16 @@
+Bạn là một đạo diễn phim hành động.
+chỉ cần viết 1 prompt,1 cảnh thôi
+Hãy phân tích video này một cách cực kỳ chi tiết như một breakdown điện ảnh chuyên sâu.
+Yêu cầu:
+- Mô tả chuyển động camera (handheld, tracking, zoom, shake…)
+- Phân tích chuyển động nhân vật (speed, pose, direction, timing)
+- Hiệu ứng hình ảnh (motion blur, lighting, sparks, smoke, energy effects…)
+- Vật lý môi trường (gió, bụi, cỏ, debris…)
+- Nhịp dựng (cut, slow motion, impact frames…)
+- Góc máy & bố cục khung hình
+- Âm thanh gợi ý (nếu có thể suy ra)
+Viết cực kỳ cụ thể, dùng ngôn ngữ điện ảnh chuyên nghiệp.
+Mỗi hành động phải được mô tả như một shot trong storyboard.
+Output:
+- Viết thành từng câu ngắn, giàu hình ảnh
+- Có thể chia theo timeline (0:00 – 0:03…)

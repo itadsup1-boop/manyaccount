@@ -1,0 +1,10 @@
+PyQt6>=6.6.1
+playwright==1.41.2
+opencv-python
+undetected-chromedriver
+selenium
+google-api-python-client
+google-auth-httplib2
+google-auth-oauthlib
+google-genai
+Pillow

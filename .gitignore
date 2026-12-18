@@ -1,0 +1,56 @@
+# Python Environments
+.env
+.env.*
+.venv/
+venv/
+env/
+
+# Byte-compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# IDE & OS Configs
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.swp
+
+# Project Specific & API Keys (CRITICAL SECURITY)
+assets/config/*.json
+!assets/config/flow_custom_workflow.json
+credentials.json
+token.json
+*.key
+*.pem
+*.pickle
+*.pickle.*
+cookies.txt
+
+# Browser Profiles & Sessions (NEVER COMMIT)
+assets/chrome_profile_uc/
+assets/google_flow/
+assets/google_flow_firefox/
+assets/grok/
+assets/nano_banana/
+
+# Temp Data, Caches & Local Media
+assets/downloads/
+assets/inputs/
+assets/temp_*/
+assets/tmp_*/
+logs/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.mp4
+*.mov
+*.mp3
+*.wav
+*.webp
+*.png
+*.jpg
+*.jpeg

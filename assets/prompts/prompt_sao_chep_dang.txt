@@ -1,0 +1,45 @@
+{
+  "task": "image_editing",
+  "goal": "replicate_pose",
+  "input": {
+    "source_image": "image_1",
+    "reference_image": "image_2"
+  },
+  "instructions": {
+    "primary_change": "Adjust the subject's pose in source_image to match the pose, body positioning, and gesture from reference_image.",
+    "pose_details": {
+      "body_alignment": "Match torso angle, limb positioning, and posture",
+      "head_position": "Match tilt and direction",
+      "hand_gesture": "Replicate hand placement and gesture exactly",
+      "leg_position": "Match stance and weight distribution"
+    },
+    "preserve": {
+      "identity": true,
+      "face_features": true,
+      "hairstyle": true,
+      "clothing": true,
+      "background": true,
+      "lighting": true,
+      "color_palette": true,
+      "camera_angle": true,
+      "lens_characteristics": true,
+      "image_quality": true
+    },
+    "constraints": {
+      "do_not_add_new_elements": true,
+      "do_not_change_environment": true,
+      "do_not_modify_outfit": true,
+      "do_not_alter_facial_expression_unless_required_by_pose": true
+    }
+  },
+  "style": {
+    "consistency": "Maintain exact visual style and realism of source_image",
+    "blending": "Ensure pose change looks natural and physically plausible",
+    "artifacts": "Avoid distortions, extra limbs, or unnatural joints"
+  },
+  "output": {
+    "format": "same as source_image",
+    "quality": "high fidelity",
+    "pose_accuracy_priority": "high"
+  }
+}

@@ -1,0 +1,1497 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tool Video Affiliate — Local Test Studio</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --flow: #0f766e;
+      --flow-soft: #f0fdfa;
+      --accent: #d97706;
+      --accent-soft: #fffbeb;
+      --grok: #2563eb;
+      --danger: #dc2626;
+      --warn-bg: #fef3c7;
+      --warn-text: #92400e;
+      --ok-bg: #dcfce7;
+      --ok-text: #166534;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1260px; margin: 0 auto; padding: 18px 18px 56px; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+      margin-bottom: 14px;
+    }
+    .topbar h1 { margin: 0; font-size: 20px; }
+    .topbar p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+      border-radius: 999px; font-size: 12px; font-weight: 700;
+    }
+    .pill.local { background: #e0f2fe; color: #0369a1; }
+    .pill.running { background: var(--ok-bg); color: var(--ok-text); }
+    .pill.stopped { background: #e2e8f0; color: #334155; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; margin-bottom: 14px;
+    }
+    .section-title {
+      font-size: 13px; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase;
+      color: #0f172a; margin: 0 0 12px;
+    }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .seg {
+      display: inline-flex; padding: 3px; border-radius: 8px; border: 1px solid var(--border);
+      background: #f8fafc; gap: 4px;
+    }
+    .seg button {
+      border: none; background: transparent; padding: 7px 14px; border-radius: 6px;
+      font-weight: 700; font-size: 13px; cursor: pointer; color: var(--muted);
+    }
+    .seg button.active-flow { background: var(--flow); color: #fff; }
+    .seg button.active-grok { background: var(--grok); color: #fff; }
+    .seg button.active-mode { background: #0f172a; color: #fff; }
+    .btn {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      padding: 7px 13px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.flow { background: var(--flow); color: #fff; border-color: var(--flow); }
+    .btn.grok { background: var(--grok); color: #fff; border-color: var(--grok); }
+    .btn.green { background: #16a34a; color: #fff; border-color: #16a34a; }
+    .btn.red { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .btn.soft-red { background: #fef2f2; color: var(--danger); border-color: #fecaca; }
+    .input, select, textarea {
+      border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
+      font-size: 13px; background: #fff; color: var(--text); font-family: inherit;
+    }
+    textarea { width: 100%; resize: vertical; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 700; color: #334155; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tab-btn {
+      border: 1px solid var(--border); background: #fff; padding: 9px 15px; border-radius: 8px;
+      font-weight: 600; font-size: 13px; cursor: pointer; color: var(--muted);
+    }
+    .tab-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .choice-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .choice-grid.cols-4 { grid-template-columns: repeat(4, 1fr); }
+    .choice-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+    .choice-card {
+      border: 1.5px solid var(--border); border-radius: 8px; padding: 9px 10px; background: #fff;
+      cursor: pointer; text-align: left; transition: border-color 0.15s, background 0.15s;
+    }
+    .choice-card .c-title { font-size: 13px; font-weight: 700; color: var(--text); }
+    .choice-card .c-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .choice-card.active {
+      border-color: var(--accent); background: var(--accent-soft);
+    }
+    .choice-card.active .c-title { color: #92400e; }
+    .choice-card:focus-visible, select:focus-visible, .btn:focus-visible {
+      outline: 2px solid var(--flow); outline-offset: 2px;
+    }
+    .cfg-fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
+    .cfg-fieldset legend {
+      font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px; padding: 0;
+    }
+    .dropzone {
+      border: 2px dashed #cbd5e1; border-radius: 10px; padding: 14px; text-align: center;
+      background: #f8fafc; cursor: pointer; transition: border-color 0.15s;
+    }
+    .dropzone.dragover { border-color: var(--flow); background: var(--flow-soft); }
+    .notice {
+      padding: 8px 12px; border-radius: 7px; background: var(--warn-bg); color: var(--warn-text);
+      font-size: 13px; font-weight: 600; margin-top: 10px; display: none;
+    }
+    .notice.show { display: block; }
+    .img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 8px; max-height: 250px; overflow-y: auto; }
+    .img-tile {
+      border: 2px solid var(--border); border-radius: 8px; padding: 4px; cursor: pointer; background: #fff;
+      display: flex; flex-direction: column; gap: 3px; font-size: 11px; position: relative;
+    }
+    .img-tile img { width: 100%; height: 82px; object-fit: cover; border-radius: 5px; background: #f1f5f9; }
+    .img-tile.sel-model { border-color: var(--flow); background: var(--flow-soft); }
+    .img-tile.sel-garment { border-color: var(--accent); background: var(--accent-soft); }
+    .tile-order {
+      position: absolute; top: 6px; right: 6px; background: #0f172a; color: #fff;
+      font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+    }
+    .tile-del {
+      position: absolute; top: 6px; left: 6px; width: 20px; height: 20px;
+      border-radius: 999px; border: none; background: rgba(220, 38, 38, 0.92); color: #fff;
+      font-size: 13px; font-weight: 800; line-height: 1; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; padding: 0;
+    }
+    .tile-del:hover { background: #b91c1c; transform: scale(1.08); }
+    .btn-xs {
+      padding: 4px 9px; font-size: 12px; border-radius: 6px;
+    }
+    .list-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px;
+      cursor: pointer; font-size: 13px; background: #fff;
+    }
+    .list-item.selected { border-color: var(--flow); background: var(--flow-soft); font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { background: #f8fafc; color: var(--muted); font-size: 12px; }
+    .log-box {
+      background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+      max-height: 260px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .badge.ready { background: var(--ok-bg); color: var(--ok-text); }
+    .badge.not_logged_in { background: var(--warn-bg); color: var(--warn-text); }
+    .badge.in_use { background: #ede9fe; color: #5b21b6; }
+    .badge.flow { background: #ccfbf1; color: #0f766e; }
+    .badge.grok { background: #dbeafe; color: #1d4ed8; }
+    .meta-box {
+      background: #f8fafc; border-radius: 7px; padding: 10px; font-size: 12px; color: var(--muted);
+      margin: 10px 0; word-break: break-all;
+    }
+    .hidden { display: none !important; }
+    video { width: 100%; max-height: 300px; background: #000; border-radius: 8px; }
+    .out-img { width: 100%; max-height: 300px; object-fit: contain; background: #0f172a; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <h1>Tool Video Affiliate — Local Test Studio</h1>
+        <p>Đầy đủ 100% tùy chọn của <strong>Google Flow (AI Product Video Ad Creator)</strong> & <strong>Grok AI</strong> — bạn chọn gì trên đây, bot bấm đúng nút đó trên Chrome</p>
+      </div>
+      <div class="row">
+        <span class="pill local">🛡️ Local Isolated :8765</span>
+        <span id="renderBadge" class="pill stopped">Hàng chờ dừng</span>
+      </div>
+    </div>
+
+    <!-- Engine & Mode Header Card -->
+    <div class="card">
+      <div class="row between">
+        <div class="row">
+          <strong style="font-size:13px">Engine:</strong>
+          <div class="seg" role="radiogroup">
+            <button id="btnEngineFlow" type="button" onclick="setEngine('flow')">Google Flow (Tool tạo sẵn)</button>
+            <button id="btnEngineGrok" type="button" onclick="setEngine('grok')">Grok AI</button>
+          </div>
+
+          <div id="flowModeSeg" class="seg" role="radiogroup">
+            <button id="btnModeProduct" type="button" onclick="setFlowMode('product_ad')">Quảng cáo Sản phẩm (4 bước)</button>
+            <button id="btnModeFashion" type="button" onclick="setFlowMode('fashion_tryon')">Thời trang / Thử đồ AI</button>
+            <button id="btnModeCustomMain" type="button" onclick="setFlowMode('custom_main_flow')">Giao diện chính Flow</button>
+          </div>
+
+          <div id="flowBrowserSeg" class="seg" role="radiogroup" title="Chọn trình duyệt chạy Google Flow">
+            <button id="btnBrowserFirefox" type="button" onclick="setFlowBrowser('firefox')">🦊 Firefox (Mozilla)</button>
+            <button id="btnBrowserChrome" type="button" onclick="setFlowBrowser('chrome')">Chrome cũ</button>
+          </div>
+
+          <label id="nanoWrap" class="row hidden" style="font-size:13px;color:var(--muted);cursor:pointer">
+            <input id="chkNano" type="checkbox" onchange="saveSettingsPatch({use_nano_banana: this.checked})" />
+            Dùng Nano Banana ghép dáng trước (chỉ cho Grok)
+          </label>
+        </div>
+
+        <div class="row">
+          <button id="btnOpenFlowBrowser" type="button" class="btn flow" onclick="openActiveFlowProfile()">Mở Firefox Google Flow</button>
+          <button type="button" class="btn grok" onclick="openProfile('grok')">Mở Chrome Grok AI</button>
+        </div>
+      </div>
+
+      <div id="flowUrlRow" class="row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+        <label for="flowUrlInput" style="font-size:12px;font-weight:700;color:var(--muted)">Link Tool Google Flow:</label>
+        <input id="flowUrlInput" class="input" type="url" style="flex:1 1 420px" placeholder="https://flow.google.com/project/.../tool/..." onchange="saveSettingsPatch({flow_url: this.value})" />
+      </div>
+      <div id="globalNotice" class="notice"></div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="create" onclick="switchTab('create')">1. Cấu Hình & Tạo Video</button>
+      <button class="tab-btn" data-tab="queue" onclick="switchTab('queue')">2. Hàng Chờ & Log Realtime (<span id="queueCount">0</span>)</button>
+      <button class="tab-btn" data-tab="outputs" onclick="switchTab('outputs')">3. Thành Phẩm Ảnh & Video (<span id="outputCount">0</span>)</button>
+      <button class="tab-btn" data-tab="chrome" onclick="switchTab('chrome')">4. Quản Lý Trình Duyệt (Firefox / Chrome)</button>
+    </div>
+
+    <!-- TAB 1: CREATE (1:1 MIRROR OF GOOGLE FLOW TOOL + GROK) -->
+    <section id="tab-create" class="tab-panel">
+      <!-- ================================================================ -->
+      <!-- PANEL 1: GOOGLE FLOW — CHẾ ĐỘ QUẢNG CÁO SẢN PHẨM (4 BƯỚC)        -->
+      <!-- ================================================================ -->
+      <div id="panelProductAd" class="hidden">
+        <div class="grid-2">
+          <!-- A. THÔNG TIN SẢN PHẨM -->
+          <div class="card" style="margin:0">
+            <div class="row between" style="margin-bottom:10px">
+              <div class="section-title" style="margin:0">A. Thông Tin Sản Phẩm</div>
+              <label style="font-size:12px;font-weight:700;color:var(--flow);cursor:pointer;display:flex;align-items:center;gap:6px">
+                <input id="prodAutoAnalyze" type="checkbox" checked /> AI Phân tích ảnh sản phẩm
+              </label>
+            </div>
+
+            <div style="margin-bottom:12px">
+              <div class="row between" style="margin-bottom:6px">
+                <label style="font-size:12px;font-weight:700;color:#334155">Hình ảnh sản phẩm (tối đa 6 ảnh) * <span style="color:#b45309" id="lblProdSelected">0/6 ảnh</span></label>
+                <div class="row" style="gap:6px">
+                  <label class="btn btn-xs flow" style="cursor:pointer">+ Thêm ảnh SP <input type="file" accept="image/*" multiple hidden onchange="uploadToSlot(this,'products','product')" /></label>
+                  <button type="button" class="btn btn-xs" onclick="clearProducts()">Bỏ chọn</button>
+                </div>
+              </div>
+              <div id="dzProduct" class="dropzone" style="padding:10px;margin-bottom:8px;font-size:12px" onclick="this.querySelector('input').click()">
+                <strong>Kéo thả hoặc bấm để thêm Ảnh Sản Phẩm (tối đa 6 ảnh)</strong>
+                <input type="file" accept="image/*" multiple hidden onchange="uploadToSlot(this,'products','product')" />
+              </div>
+              <div id="prodImageGrid" class="img-grid"></div>
+            </div>
+
+            <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+              <div class="field">
+                <div class="row between">
+                  <label>Ảnh bối cảnh (tùy chọn)</label>
+                  <label class="btn btn-xs" style="cursor:pointer">+ Tải <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'images','bg')" /></label>
+                </div>
+                <select id="prodBgSelect"><option value="">-- Không dùng --</option></select>
+              </div>
+              <div class="field">
+                <div class="row between">
+                  <label>Ảnh người mẫu (tùy chọn)</label>
+                  <label class="btn btn-xs" style="cursor:pointer">+ Tải <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'models','prod_model')" /></label>
+                </div>
+                <select id="prodModelSelect"><option value="">-- Không dùng --</option></select>
+              </div>
+              <div class="field">
+                <label>Tên sản phẩm *</label>
+                <input id="prodName" class="input" placeholder="VD: Đồng hồ Chronograph Titanium" />
+              </div>
+              <div class="field">
+                <label>Thương hiệu</label>
+                <input id="prodBrand" class="input" placeholder="VD: Aurelia Watch" />
+              </div>
+              <div class="field">
+                <label>Giá bán (không bắt buộc)</label>
+                <input id="prodPrice" class="input" placeholder="VD: 12.900.000đ" />
+              </div>
+              <div class="field">
+                <label>Khách hàng mục tiêu</label>
+                <input id="prodAudience" class="input" placeholder="VD: Doanh nhân trẻ 25-40 tuổi" />
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:10px">
+              <label>Mô tả sản phẩm</label>
+              <textarea id="prodDesc" rows="2" placeholder="Mô tả ngắn gọn về sản phẩm..."></textarea>
+            </div>
+
+            <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field">
+                <label>Ưu điểm nổi bật</label>
+                <textarea id="prodHighlights" rows="2" placeholder="VD: Kính sapphire chống xước, chống nước 100m"></textarea>
+              </div>
+              <div class="field">
+                <label>Thông điệp quảng cáo</label>
+                <textarea id="prodMessage" rows="2" placeholder="VD: Khẳng định bản lĩnh dẫn đầu"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <!-- B. CẤU HÌNH VIDEO + BƯỚC 4 XUẤT -->
+          <div class="card" style="margin:0;display:flex;flex-direction:column;gap:14px">
+            <div class="section-title" style="margin:0">B. Cấu Hình Video (Bước 1 → 4)</div>
+
+            <div>
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Tỷ lệ khung hình</label>
+              <div id="prodRatioGroup" class="choice-grid">
+                <button type="button" class="choice-card active" data-val="9:16" onclick="pickChoice('prodRatio', this)">
+                  <div class="c-title">9:16</div><div class="c-sub">TikTok, Reels, Shorts</div>
+                </button>
+                <button type="button" class="choice-card" data-val="16:9" onclick="pickChoice('prodRatio', this)">
+                  <div class="c-title">16:9</div><div class="c-sub">YouTube, Quảng cáo ngang</div>
+                </button>
+                <button type="button" class="choice-card" data-val="1:1" onclick="pickChoice('prodRatio', this)">
+                  <div class="c-title">1:1</div><div class="c-sub">Facebook, Instagram</div>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Thời lượng mục tiêu</label>
+              <div id="prodDurGroup" class="choice-grid cols-4">
+                <button type="button" class="choice-card" data-val="15s" onclick="pickChoice('prodDuration', this)"><div class="c-title" style="text-align:center">15s</div></button>
+                <button type="button" class="choice-card active" data-val="30s" onclick="pickChoice('prodDuration', this)"><div class="c-title" style="text-align:center">30s</div></button>
+                <button type="button" class="choice-card" data-val="45s" onclick="pickChoice('prodDuration', this)"><div class="c-title" style="text-align:center">45s</div></button>
+                <button type="button" class="choice-card" data-val="60s" onclick="pickChoice('prodDuration', this)"><div class="c-title" style="text-align:center">60s</div></button>
+              </div>
+            </div>
+
+            <div>
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Phong cách quảng cáo (9 phong cách)</label>
+              <div id="prodStyleGroup" class="choice-grid">
+                <button type="button" class="choice-card active" data-val="Luxury / Premium" onclick="pickChoice('prodStyle', this)"><div class="c-title">Luxury / Premium</div><div class="c-sub">Sang trọng, cao cấp</div></button>
+                <button type="button" class="choice-card" data-val="Cinematic" onclick="pickChoice('prodStyle', this)"><div class="c-title">Cinematic</div><div class="c-sub">Điện ảnh, nghệ thuật</div></button>
+                <button type="button" class="choice-card" data-val="Commercial" onclick="pickChoice('prodStyle', this)"><div class="c-title">Commercial</div><div class="c-sub">Quảng cáo thương mại</div></button>
+                <button type="button" class="choice-card" data-val="Minimalist" onclick="pickChoice('prodStyle', this)"><div class="c-title">Minimalist</div><div class="c-sub">Tối giản, tinh tế</div></button>
+                <button type="button" class="choice-card" data-val="Lifestyle" onclick="pickChoice('prodStyle', this)"><div class="c-title">Lifestyle</div><div class="c-sub">Đời sống, trải nghiệm</div></button>
+                <button type="button" class="choice-card" data-val="UGC" onclick="pickChoice('prodStyle', this)"><div class="c-title">UGC</div><div class="c-sub">Người dùng chia sẻ</div></button>
+                <button type="button" class="choice-card" data-val="Product Showcase" onclick="pickChoice('prodStyle', this)"><div class="c-title">Product Showcase</div><div class="c-sub">Trình diễn sản phẩm</div></button>
+                <button type="button" class="choice-card" data-val="Fashion" onclick="pickChoice('prodStyle', this)"><div class="c-title">Fashion</div><div class="c-sub">Thời trang, phong cách</div></button>
+                <button type="button" class="choice-card" data-val="Technology" onclick="pickChoice('prodStyle', this)"><div class="c-title">Technology</div><div class="c-sub">Công nghệ hiện đại</div></button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Chuyển động camera chủ đạo</label>
+              <select id="prodCamera">
+                <option value="Orbit shot">Orbit shot</option>
+                <option value="Slow motion">Slow motion</option>
+                <option value="Camera tracking">Camera tracking</option>
+                <option value="Dolly in / Dolly out">Dolly in / Dolly out</option>
+                <option value="Macro close-up">Macro close-up</option>
+                <option value="Cinematic pan">Cinematic pan</option>
+                <option value="Aerial shot">Aerial shot</option>
+              </select>
+            </div>
+
+            <div>
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Độ phân giải tạo phân cảnh</label>
+              <div id="prodResGroup" class="choice-grid cols-2">
+                <button type="button" class="choice-card active" data-val="720p HD" onclick="pickChoice('prodResolution', this)"><div class="c-title" style="text-align:center">720p HD (Tiêu chuẩn)</div></button>
+                <button type="button" class="choice-card" data-val="360p" onclick="pickChoice('prodResolution', this)"><div class="c-title" style="text-align:center">360p (Nháp nhanh)</div></button>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--border);padding-top:10px">
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Tùy chọn Bước 4 — Biên tập & Xuất Video</label>
+              <div class="row" style="gap:16px">
+                <label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px">
+                  <input id="prodKeepAudio" type="checkbox" checked /> Giữ âm thanh gốc
+                </label>
+                <label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px">
+                  <input id="prodDownloadSrt" type="checkbox" /> Tải kèm file phụ đề (.srt)
+                </label>
+                <label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px">
+                  <input id="prodSaveGallery" type="checkbox" /> Lưu vào Media Gallery trên Flow
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================================================================ -->
+      <!-- PANEL 2: GOOGLE FLOW — CHẾ ĐỘ THỜI TRANG / THỬ ĐỒ AI             -->
+      <!-- ================================================================ -->
+      <div id="panelFashion">
+        <div class="grid-2">
+          <!-- CỘT TRÁI: 1. CHỌN NGƯỜI MẪU & QUẦN ÁO -->
+          <div class="card" style="margin:0;display:flex;flex-direction:column;gap:14px">
+            <div class="section-title" style="margin:0">1. Chọn Người Mẫu & Quần Áo</div>
+
+            <div>
+              <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Nhóm độ tuổi người mẫu</label>
+              <div id="fashionAgeGroup" class="choice-grid">
+                <button type="button" class="choice-card active" data-val="Người lớn" onclick="pickChoice('fashionAge', this)"><div class="c-title" style="text-align:center">Người lớn</div></button>
+                <button type="button" class="choice-card" data-val="Trẻ em" onclick="pickChoice('fashionAge', this)"><div class="c-title" style="text-align:center">Trẻ em</div></button>
+                <button type="button" class="choice-card" data-val="Người già" onclick="pickChoice('fashionAge', this)"><div class="c-title" style="text-align:center">Người già</div></button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <!-- KHUNG KÉO THẢ RIÊNG: ẢNH NGƯỜI MẪU -->
+              <div style="border:1px solid var(--border);border-radius:9px;padding:10px;background:#fcfcfd;display:flex;flex-direction:column;gap:8px">
+                <div class="row between">
+                  <label style="font-size:12px;font-weight:700;color:#334155">Ảnh người mẫu *</label>
+                  <div class="row" style="gap:4px">
+                    <label class="btn btn-xs flow" style="cursor:pointer">+ Thêm ảnh mẫu <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'models','model')" /></label>
+                    <button type="button" class="btn btn-xs" onclick="clearModel()">Bỏ</button>
+                  </div>
+                </div>
+                <div id="dzModel" class="dropzone" style="padding:10px 8px;font-size:12px" onclick="this.querySelector('input').click()">
+                  <div><strong>Kéo thả Ảnh Mẫu vào đây</strong></div>
+                  <div style="font-size:11px;color:var(--muted)" id="lblModelSelected">Chưa chọn ảnh mẫu</div>
+                  <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'models','model')" />
+                </div>
+                <div id="modelImageGrid" class="img-grid"></div>
+              </div>
+
+              <!-- KHUNG KÉO THẢ RIÊNG: ẢNH QUẦN ÁO -->
+              <div style="border:1px solid var(--border);border-radius:9px;padding:10px;background:#fcfcfd;display:flex;flex-direction:column;gap:8px">
+                <div class="row between">
+                  <label style="font-size:12px;font-weight:700;color:#334155">Ảnh quần áo *</label>
+                  <div class="row" style="gap:4px">
+                    <label class="btn btn-xs flow" style="cursor:pointer">+ Thêm quần áo <input type="file" accept="image/*" multiple hidden onchange="uploadToSlot(this,'garments','garment')" /></label>
+                    <button type="button" class="btn btn-xs" onclick="clearGarments()">Bỏ hết</button>
+                  </div>
+                </div>
+                <div id="dzGarment" class="dropzone" style="padding:10px 8px;font-size:12px" onclick="this.querySelector('input').click()">
+                  <div><strong>Kéo thả Ảnh Quần Áo vào đây</strong></div>
+                  <div style="font-size:11px;color:#b45309;font-weight:600" id="lblGarmentSelected">0 ảnh đã chọn</div>
+                  <input type="file" accept="image/*" multiple hidden onchange="uploadToSlot(this,'garments','garment')" />
+                </div>
+                <div id="garmentImageGrid" class="img-grid"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- CỘT PHẢI: 2. CẤU HÌNH GHÉP & TẠO VIDEO CHUYỂN ĐỘNG -->
+          <div class="card" style="margin:0;display:flex;flex-direction:column;gap:14px">
+            <div id="fashionRightTitle" class="section-title" style="margin:0">2. Ghép Quần Áo & Tạo Video Chuyển Động</div>
+
+            <fieldset id="customMainTaskTypeWrap" class="cfg-fieldset hidden">
+              <legend>Chế độ xuất</legend>
+              <div id="customMainTaskTypeGroup" class="choice-grid cols-2">
+                <button type="button" class="choice-card active" data-val="only_image" aria-pressed="true"><div class="c-title" style="text-align:center">Chỉ tạo ảnh</div></button>
+                <button type="button" class="choice-card" data-val="full_video" aria-pressed="false"><div class="c-title" style="text-align:center">Tạo ảnh → Video</div></button>
+              </div>
+            </fieldset>
+
+            <div id="fashionImagePromptWrap" class="field hidden">
+              <label for="fashionImagePrompt">Prompt ghép ảnh (tùy chọn — để trống tự ghép mẫu + quần áo)</label>
+              <textarea id="fashionImagePrompt" rows="2" placeholder="VD: Giữ nguyên khuôn mặt, vóc dáng và bối cảnh người mẫu, mặc trang phục từ ảnh thứ 2, ánh sáng tự nhiên..."></textarea>
+            </div>
+
+            <div id="fashionMotionPromptWrap" class="field">
+              <div id="fashionSinglePromptWrap" class="field">
+                <label for="fashionPrompt">Prompt chuyển động (do bạn nhập)</label>
+                <textarea id="fashionPrompt" rows="4" placeholder="VD: Người mẫu bước đi catwalk, xoay nhẹ người khoe dáng áo...">Người mẫu bước đi tự tin, xoay nhẹ người khoe trọn form dáng trang phục, ánh sáng studio chuyên nghiệp.</textarea>
+              </div>
+              <div id="fashionMultiSceneWrap" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+                  <label style="margin:0">Prompt chuyển động từng cảnh (tối thiểu 1 cảnh)</label>
+                  <span style="font-size:11px;color:var(--muted)">Ô để trống sẽ được Gemini tự viết nối tiếp, giữ nguyên nền · nhân vật · quần áo</span>
+                </div>
+                <div id="fashionScenePromptList" style="display:flex;flex-direction:column;gap:8px"></div>
+              </div>
+            </div>
+
+            <div id="customMainFlowImageCfg" class="hidden" style="border:1px solid var(--border);border-radius:9px;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:10px">
+              <div id="customMainFlowCfgTitle" style="font-size:12px;font-weight:800;color:#0f172a">Cấu hình tạo ảnh Google Flow (mỗi bước cách nhau 2s)</div>
+              <div id="customMainRatioModelRow" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                <div class="field">
+                  <label for="customMainRatio">Tỷ lệ khung hình</label>
+                  <select id="customMainRatio" name="flow_aspect_ratio">
+                    <optgroup label="Khung dọc">
+                      <option value="9:16" selected>9:16 — Tin bài</option>
+                      <option value="3:4">3:4 — Chân dung</option>
+                      <option value="4:5">4:5 — Bài đăng mạng xã hội</option>
+                      <option value="2:3">2:3 — Áp phích</option>
+                      <option value="1:4">1:4 — Biểu ngữ dọc</option>
+                      <option value="1:8">1:8 — Hình chữ nhật đứng</option>
+                    </optgroup>
+                    <optgroup label="Khung ngang">
+                      <option value="16:9">16:9 — Màn hình rộng</option>
+                      <option value="3:2">3:2 — Ảnh</option>
+                      <option value="4:3">4:3 — TV</option>
+                      <option value="5:4">5:4 — In</option>
+                      <option value="21:9">21:9 — Điện ảnh</option>
+                      <option value="4:1">4:1 — Toàn cảnh</option>
+                      <option value="8:1">8:1 — Biểu ngữ rộng</option>
+                    </optgroup>
+                    <optgroup label="Vuông">
+                      <option value="1:1">1:1 — Ảnh đại diện</option>
+                    </optgroup>
+                  </select>
+                </div>
+                <div id="customMainImageModelWrap" class="field">
+                  <label for="customMainImageModel">Model tạo ảnh</label>
+                  <select id="customMainImageModel" name="flow_image_model">
+                    <option value="Nano Banana 2 Lite">Nano Banana 2 Lite</option>
+                    <option value="Nano Banana 2.1" selected>Nano Banana 2.1</option>
+                    <option value="Nano Banana 3">Nano Banana 3</option>
+                  </select>
+                </div>
+                <div id="customMainVideoModelWrap" class="field hidden">
+                  <label for="customMainVideoModel">Model tạo video</label>
+                  <select id="customMainVideoModel" name="flow_video_model">
+                    <option value="Omni 1.2 Flash" selected>Omni 1.2 Flash</option>
+                    <option value="Veo 3.1 - Lite">Veo 3.1 - Lite</option>
+                  </select>
+                </div>
+              </div>
+              <fieldset class="cfg-fieldset">
+                <legend>Số lượng kết quả đầu ra</legend>
+                <div id="customMainOutputCountGroup" class="choice-grid cols-4">
+                  <button type="button" class="choice-card active" data-val="1" aria-pressed="true"><div class="c-title" style="text-align:center">x1</div></button>
+                  <button type="button" class="choice-card" data-val="2" aria-pressed="false"><div class="c-title" style="text-align:center">x2</div></button>
+                  <button type="button" class="choice-card" data-val="3" aria-pressed="false"><div class="c-title" style="text-align:center">x3</div></button>
+                  <button type="button" class="choice-card" data-val="4" aria-pressed="false"><div class="c-title" style="text-align:center">x4</div></button>
+                </div>
+              </fieldset>
+            </div>
+
+            <div id="fashionDurRatioRow" style="display:grid;grid-template-columns:1.25fr 1fr;gap:12px">
+              <div>
+                <label id="fashionDurLabel" style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Thời lượng (tự động mở rộng cảnh nếu dài)</label>
+                <div id="fashionDurGroup" class="choice-grid cols-4">
+                  <button type="button" class="choice-card active" data-val="8s" onclick="pickChoice('fashionDuration', this)"><div class="c-title" style="text-align:center">8s</div></button>
+                  <button type="button" class="choice-card" data-val="16s" onclick="pickChoice('fashionDuration', this)"><div class="c-title" style="text-align:center">16s</div></button>
+                  <button type="button" class="choice-card" data-val="24s" onclick="pickChoice('fashionDuration', this)"><div class="c-title" style="text-align:center">24s</div></button>
+                  <button type="button" class="choice-card" data-val="32s" onclick="pickChoice('fashionDuration', this)"><div class="c-title" style="text-align:center">32s</div></button>
+                </div>
+              </div>
+
+              <div id="fashionRatioWrap">
+                <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px">Tỷ lệ &amp; Chất lượng</label>
+                <div id="fashionRatioGroup" class="choice-grid cols-2">
+                  <button type="button" class="choice-card active" data-val="9:16" onclick="pickChoice('fashionRatio', this)"><div class="c-title" style="text-align:center">9:16</div></button>
+                  <button type="button" class="choice-card" data-val="16:9" onclick="pickChoice('fashionRatio', this)"><div class="c-title" style="text-align:center">16:9</div></button>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+              <button
+                id="btnFashionRunVideo"
+                type="button"
+                onclick="runFashionJob('full_video', true)"
+                style="width:100%;padding:12px 16px;border-radius:10px;border:none;background:#f59e0b;color:#0f172a;font-weight:800;font-size:14px;cursor:pointer"
+              >
+                ▶ Tạo Video Thời Trang (8s)
+              </button>
+              <div class="row">
+                <button
+                  id="btnFashionRunImage"
+                  type="button"
+                  onclick="runFashionJob('only_image', true)"
+                  class="btn flow"
+                  style="flex:1;padding:9px 12px"
+                >
+                  ✨ Chỉ Ghép Quần Áo Tạo Ảnh Mẫu (.png)
+                </button>
+                <button
+                  id="btnFashionQueue"
+                  type="button"
+                  onclick="runFashionJob('current', false)"
+                  class="btn"
+                  style="padding:9px 12px"
+                >
+                  + Xếp Vào Hàng Chờ
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================================================================ -->
+      <!-- PANEL 3: GROK AI                                                 -->
+      <!-- ================================================================ -->
+      <div id="panelGrok" class="hidden">
+        <div class="card" style="margin:0">
+          <div class="grid-2" style="margin-bottom:12px">
+            <div style="border:1px solid var(--border);border-radius:8px;padding:12px">
+              <div class="row between">
+                <strong>Ảnh đầu vào cho Grok AI</strong>
+                <label class="btn btn-xs grok" style="cursor:pointer">+ Thêm ảnh <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'images','grok_img')" /></label>
+              </div>
+              <div id="dzGrok" class="dropzone" style="padding:8px;margin-top:8px;font-size:12px" onclick="this.querySelector('input').click()">
+                Kéo thả hoặc bấm chọn Ảnh cho Grok AI
+                <input type="file" accept="image/*" hidden onchange="uploadToSlot(this,'images','grok_img')" />
+              </div>
+              <div id="grokImageGrid" class="img-grid" style="margin-top:8px"></div>
+            </div>
+            <div style="border:1px solid var(--border);border-radius:8px;padding:12px">
+              <div class="row between">
+                <strong>Video mẫu lấy Motion (tùy chọn)</strong>
+                <label class="btn btn-xs" style="cursor:pointer">+ Tải Video <input type="file" accept="video/*" multiple hidden onchange="uploadFiles(this,'video')" /></label>
+              </div>
+              <div id="videosList" style="margin-top:8px"></div>
+              <button id="btnAnalyze" class="btn" style="margin-top:8px" onclick="analyzeSelectedVideo()">Phân tích Video → Tạo Prompt (Gemini)</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Prompt gửi lên Grok AI</label>
+            <textarea id="grokPrompt" rows="4" placeholder="Nhập prompt hoặc bấm Phân tích Video..."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Action Bar -->
+      <div class="card" style="margin-top:14px">
+        <div class="row between">
+          <div id="bottomVoiceWrap" class="row">
+            <label for="audioSelect" style="font-size:12px;font-weight:700;color:var(--muted)">Ghép thêm Voice Audio riêng (tùy chọn):</label>
+            <select id="audioSelect"><option value="">-- Giữ âm thanh gốc từ Flow/Grok --</option></select>
+            <label class="btn btn-xs" style="cursor:pointer">+ Tải Voice <input type="file" accept="audio/*" multiple hidden onchange="uploadFiles(this,'audio')" /></label>
+          </div>
+          <div class="row">
+            <button class="btn flow" onclick="enqueueJob(false)">+ Thêm Vào Hàng Chờ</button>
+            <button class="btn green" onclick="enqueueJob(true)">▶ Thêm & Chạy Ngay</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: QUEUE & LIVE LOGS -->
+    <section id="tab-queue" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom:12px">
+          <div class="row">
+            <button id="btnToggleRender" class="btn green" onclick="toggleRender()">▶ Bắt Đầu Chạy Hàng Đợi</button>
+            <button class="btn" onclick="clearFinished()">Dọn job đã xong</button>
+          </div>
+          <button class="btn" onclick="loadQueueAndLogs()">Làm mới</button>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th><th>Engine / Chế độ</th><th>Tùy chọn đã chọn</th><th>Trạng thái</th><th>Tiến độ & Ghi chú</th><th></th>
+              </tr>
+            </thead>
+            <tbody id="queueBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom:8px">
+          <strong>Log chạy bot realtime</strong>
+          <button class="btn" onclick="loadQueueAndLogs()">Cập nhật log</button>
+        </div>
+        <div id="liveLogs" class="log-box">Chưa có log chạy...</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: OUTPUTS -->
+    <section id="tab-outputs" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom:12px">
+          <strong>Thành phẩm đã tải về (Video Affiliate/assets/downloads)</strong>
+          <button class="btn" onclick="loadOutputs()">Tải lại</button>
+        </div>
+        <div id="outputsGrid" class="grid-2"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CHROME MANAGER -->
+    <section id="tab-chrome" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom:12px">
+          <div>
+            <strong>Quản lý phiên đăng nhập Firefox & Chrome Affiliate</strong>
+            <div style="font-size:12px;color:var(--muted)">Profile riêng: <code>~/snap/firefox/common/affiliate_google_flow</code> (Mozilla Firefox · Selenium), <code>assets/google_flow</code> (Chrome cũ) và <code>assets/grok</code>.</div>
+          </div>
+          <button class="btn" onclick="loadChromeProfiles()">Quét lại trạng thái</button>
+        </div>
+        <div id="chromeGrid" class="grid-2"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const state = {
+      settings: {
+        video_engine: 'flow',
+        flow_url: '',
+        flow_mode: 'fashion_tryon',
+        flow_aspect_ratio: '9:16',
+        flow_image_model: 'Nano Banana 2.1',
+        flow_video_model: 'Omni 1.2 Flash',
+        flow_image_output_count: 1,
+        use_nano_banana: false,
+      },
+      choices: {
+        prodRatio: '9:16',
+        prodDuration: '30s',
+        prodStyle: 'Luxury / Premium',
+        prodResolution: '720p HD',
+        fashionAge: 'Người lớn',
+        fashionAction: 'full_video',
+        fashionDuration: '8s',
+        fashionRatio: '9:16',
+        customMainOutputCount: 1,
+        customMainOutputKind: (() => {
+          try { return localStorage.getItem('aff_custom_main_output_kind') === 'full_video' ? 'full_video' : 'only_image'; } catch { return 'only_image'; }
+        })(),
+      },
+      images: [], models: [], garments: [], products: [], videos: [], audios: [],
+      selectedModel: null,
+      selectedGarments: [],
+      selectedProducts: [],
+      selectedGrokImg: null,
+      selectedVideo: null,
+      isRendering: false, queue: [], outputs: [], chromeProfiles: [],
+      scenePrompts: ['', '', '', ''],
+      wasMultiScene: false,
+    };
+
+    function getCustomMainClipCount() {
+      const m = String(state.choices.fashionDuration || '8s').match(/(\d+)/);
+      const sec = m ? Number(m[1]) : 8;
+      return Math.max(1, Math.min(4, Math.ceil((sec > 0 ? sec : 8) / 8)));
+    }
+
+    function renderFashionScenePrompts() {
+      const isFlow = state.settings.video_engine === 'flow';
+      const isMainFlow = state.settings.flow_mode === 'custom_main_flow';
+      const mainOnlyImage = isFlow && isMainFlow && state.choices.customMainOutputKind !== 'full_video';
+      const clipCount = getCustomMainClipCount();
+      const useMulti = isFlow && isMainFlow && !mainOnlyImage && clipCount > 1;
+      const singleWrap = document.getElementById('fashionSinglePromptWrap');
+      const multiWrap = document.getElementById('fashionMultiSceneWrap');
+      const singleEl = document.getElementById('fashionPrompt');
+      const listEl = document.getElementById('fashionScenePromptList');
+      if (!singleWrap || !multiWrap || !listEl) return;
+
+      if (!state.wasMultiScene && useMulti && singleEl) {
+        state.scenePrompts[0] = singleEl.value || '';
+      } else if (state.wasMultiScene && !useMulti && singleEl) {
+        singleEl.value = state.scenePrompts[0] || '';
+      }
+      state.wasMultiScene = useMulti;
+
+      singleWrap.classList.toggle('hidden', useMulti);
+      multiWrap.classList.toggle('hidden', !useMulti);
+      if (!useMulti) return;
+
+      if (listEl.dataset.renderedCount !== String(clipCount)) {
+        listEl.innerHTML = '';
+        for (let i = 0; i < clipCount; i++) {
+          const row = document.createElement('div');
+          row.className = 'field';
+          const lbl = document.createElement('label');
+          lbl.htmlFor = `fashionScenePrompt_${i}`;
+          lbl.style.fontSize = '12px';
+          lbl.textContent = `Cảnh ${i + 1} (${i * 8}–${(i + 1) * 8}s)`;
+          const ta = document.createElement('textarea');
+          ta.id = `fashionScenePrompt_${i}`;
+          ta.className = 'scene-prompt-input';
+          ta.dataset.sceneIdx = String(i);
+          ta.rows = 2;
+          ta.placeholder = i === 0
+            ? 'VD: Người mẫu bước đi tự tin về phía ống kính, khoe form dáng trang phục...'
+            : `Để trống → Gemini tự viết cảnh ${i + 1} tiếp nối mượt mà, giữ nguyên nền, nhân vật và quần áo...`;
+          ta.value = state.scenePrompts[i] || '';
+          ta.addEventListener('input', (e) => {
+            state.scenePrompts[i] = e.target.value;
+            if (i === 0 && singleEl) singleEl.value = e.target.value;
+          });
+          row.appendChild(lbl);
+          row.appendChild(ta);
+          listEl.appendChild(row);
+        }
+        listEl.dataset.renderedCount = String(clipCount);
+      } else {
+        for (let i = 0; i < clipCount; i++) {
+          const ta = document.getElementById(`fashionScenePrompt_${i}`);
+          if (ta && ta !== document.activeElement && ta.value !== (state.scenePrompts[i] || '')) {
+            ta.value = state.scenePrompts[i] || '';
+          }
+        }
+      }
+    }
+
+    function updateFashionRunButtonLabel() {
+      const btn = document.getElementById('btnFashionRunVideo');
+      if (!btn) return;
+      const d = state.choices.fashionDuration || '8s';
+      btn.textContent = d === '8s'
+        ? '▶ Tạo Video Thời Trang (8s)'
+        : `▶ Tạo Video Thời Trang (${d} • Mở rộng liền mạch)`;
+    }
+
+    function pickChoice(key, btnEl) {
+      state.choices[key] = btnEl.dataset.val;
+      const parent = btnEl.parentElement;
+      if (parent) parent.querySelectorAll('.choice-card').forEach(b => b.classList.toggle('active', b === btnEl));
+      if (key === 'fashionDuration') {
+        updateFashionRunButtonLabel();
+        renderFashionScenePrompts();
+      }
+    }
+
+    function runFashionJob(action, autoStart) {
+      if (state.settings.video_engine === 'flow' && state.settings.flow_mode === 'custom_main_flow') {
+        const resolved = action === 'current' ? (state.choices.customMainOutputKind || 'only_image') : action;
+        state.choices.customMainOutputKind = resolved === 'full_video' ? 'full_video' : 'only_image';
+        state.choices.fashionAction = state.choices.customMainOutputKind;
+        try { localStorage.setItem('aff_custom_main_output_kind', state.choices.customMainOutputKind); } catch {}
+        renderSettings();
+      } else {
+        state.choices.fashionAction = action === 'current' ? 'full_video' : action;
+      }
+      enqueueJob(autoStart);
+    }
+
+    function showNotice(msg) {
+      const el = document.getElementById('globalNotice');
+      el.textContent = '⚡ ' + msg;
+      el.classList.add('show');
+      clearTimeout(window.__nt);
+      window.__nt = setTimeout(() => el.classList.remove('show'), 5500);
+    }
+
+    async function api(url, opts = {}) {
+      const headers = opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+      const r = await fetch(url, { ...opts, headers: { ...headers, ...(opts.headers || {}) } });
+      let data = {};
+      try { data = await r.json(); } catch {}
+      return { ok: r.ok, data };
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== 'tab-' + name));
+      if (name === 'chrome') loadChromeProfiles();
+      if (name === 'queue') loadQueueAndLogs();
+      if (name === 'outputs') loadOutputs();
+    }
+
+    function renderSettings() {
+      const isFlow = state.settings.video_engine === 'flow';
+      const rawMode = state.settings.flow_mode;
+      const mode = rawMode === 'product_ad' ? 'product_ad' : (rawMode === 'custom_main_flow' ? 'custom_main_flow' : 'fashion_tryon');
+      const browser = state.settings.flow_browser === 'chrome' ? 'chrome' : 'firefox';
+      document.getElementById('btnEngineFlow').className = isFlow ? 'active-flow' : '';
+      document.getElementById('btnEngineGrok').className = !isFlow ? 'active-grok' : '';
+      document.getElementById('flowModeSeg').classList.toggle('hidden', !isFlow);
+      document.getElementById('flowBrowserSeg').classList.toggle('hidden', !isFlow);
+      document.getElementById('btnModeProduct').className = mode === 'product_ad' ? 'active-mode' : '';
+      document.getElementById('btnModeFashion').className = mode === 'fashion_tryon' ? 'active-mode' : '';
+      document.getElementById('btnModeCustomMain').className = mode === 'custom_main_flow' ? 'active-mode' : '';
+      document.getElementById('btnBrowserFirefox').className = browser === 'firefox' ? 'active-flow' : '';
+      document.getElementById('btnBrowserChrome').className = browser === 'chrome' ? 'active-mode' : '';
+      document.getElementById('btnOpenFlowBrowser').textContent =
+        browser === 'firefox' ? 'Mở Firefox Google Flow' : 'Mở Chrome Google Flow';
+      const isMainFlow = mode === 'custom_main_flow';
+      document.getElementById('flowUrlRow').classList.toggle('hidden', !isFlow || isMainFlow);
+      document.getElementById('nanoWrap').classList.toggle('hidden', isFlow);
+      document.getElementById('chkNano').checked = Boolean(state.settings.use_nano_banana);
+      document.getElementById('flowUrlInput').value = state.settings.flow_url || '';
+
+      const mainOutputKind = state.choices.customMainOutputKind === 'full_video' ? 'full_video' : 'only_image';
+      const mainOnlyImage = isFlow && isMainFlow && mainOutputKind === 'only_image';
+      document.getElementById('panelFashion').classList.toggle('hidden', !(isFlow && (mode === 'fashion_tryon' || isMainFlow)));
+      document.getElementById('customMainTaskTypeWrap').classList.toggle('hidden', !(isFlow && isMainFlow));
+      document.getElementById('fashionRightTitle').textContent = mainOnlyImage
+        ? '2. Tạo Ảnh Mẫu (Google Flow)'
+        : '2. Ghép Quần Áo & Tạo Video Chuyển Động';
+      document.getElementById('fashionImagePromptWrap').classList.toggle('hidden', !(isFlow && isMainFlow));
+      document.getElementById('fashionMotionPromptWrap').classList.toggle('hidden', mainOnlyImage);
+      renderFashionScenePrompts();
+      const mainFullVideo = isFlow && isMainFlow && !mainOnlyImage;
+      document.getElementById('customMainFlowImageCfg').classList.toggle('hidden', !(isFlow && isMainFlow));
+      const cfgTitle = document.getElementById('customMainFlowCfgTitle');
+      if (cfgTitle) {
+        cfgTitle.textContent = mainFullVideo
+          ? 'Cấu hình Google Flow (mỗi bước cách nhau 2s)'
+          : 'Cấu hình tạo ảnh Google Flow (mỗi bước cách nhau 2s)';
+      }
+      document.getElementById('customMainImageModelWrap')?.classList.toggle('hidden', mainFullVideo);
+      document.getElementById('customMainVideoModelWrap')?.classList.toggle('hidden', !mainFullVideo);
+      const rmRow = document.getElementById('customMainRatioModelRow');
+      if (rmRow) rmRow.style.gridTemplateColumns = '1fr 1fr';
+      document.getElementById('fashionDurRatioRow').classList.toggle('hidden', mainOnlyImage);
+      const durLbl = document.getElementById('fashionDurLabel');
+      if (durLbl) {
+        durLbl.textContent = isMainFlow
+          ? 'Thời lượng (8s/clip — tự lấy frame cuối nối FFmpeg)'
+          : 'Thời lượng (tự động mở rộng cảnh nếu dài)';
+      }
+      document.getElementById('fashionRatioWrap').classList.toggle('hidden', isMainFlow);
+      document.getElementById('fashionDurRatioRow').style.gridTemplateColumns = isMainFlow ? '1fr' : '1.25fr 1fr';
+      document.getElementById('btnFashionRunVideo').classList.toggle('hidden', mainOnlyImage);
+      const btnImg = document.getElementById('btnFashionRunImage');
+      if (btnImg) {
+        btnImg.textContent = mainOnlyImage ? '▶ Tạo Ảnh Ngay (.png)' : '✨ Chỉ Ghép Quần Áo Tạo Ảnh Mẫu (.png)';
+        btnImg.style.padding = mainOnlyImage ? '12px 16px' : '9px 12px';
+        btnImg.style.fontWeight = mainOnlyImage ? '800' : '600';
+      }
+      document.getElementById('bottomVoiceWrap')?.classList.toggle('hidden', mainOnlyImage);
+      document.querySelectorAll('#customMainTaskTypeGroup .choice-card').forEach(btn => {
+        const active = btn.dataset.val === mainOutputKind;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      const ratioSel = document.getElementById('customMainRatio');
+      if (ratioSel) {
+        const wantRatio = state.settings.flow_aspect_ratio || '9:16';
+        ratioSel.value = [...ratioSel.options].some(o => o.value === wantRatio) ? wantRatio : '9:16';
+      }
+      const modelSel = document.getElementById('customMainImageModel');
+      if (modelSel) {
+        const wantModel = state.settings.flow_image_model || 'Nano Banana 2.1';
+        modelSel.value = [...modelSel.options].some(o => o.value === wantModel) ? wantModel : 'Nano Banana 2.1';
+      }
+      const videoModelSel = document.getElementById('customMainVideoModel');
+      if (videoModelSel) {
+        const wantVideoModel = state.settings.flow_video_model || 'Omni 1.2 Flash';
+        videoModelSel.value = [...videoModelSel.options].some(o => o.value === wantVideoModel) ? wantVideoModel : 'Omni 1.2 Flash';
+      }
+      const outCount = Math.min(4, Math.max(1, Number(state.settings.flow_image_output_count || 1) || 1));
+      state.choices.customMainOutputCount = outCount;
+      document.querySelectorAll('#customMainOutputCountGroup .choice-card').forEach(btn => {
+        const active = Number(btn.dataset.val) === outCount;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      document.getElementById('panelProductAd').classList.toggle('hidden', !(isFlow && mode === 'product_ad'));
+      document.getElementById('panelGrok').classList.toggle('hidden', isFlow);
+      renderMediaGrids();
+    }
+
+    async function saveSettingsPatch(patch) {
+      state.settings = { ...state.settings, ...patch };
+      renderSettings();
+      const { ok, data } = await api('/api/affiliate/settings', { method: 'POST', body: JSON.stringify(state.settings) });
+      if (ok && data.settings) { state.settings = data.settings; renderSettings(); }
+    }
+    function setEngine(eng) { saveSettingsPatch({ video_engine: eng }); }
+    function setFlowMode(mode) { saveSettingsPatch({ flow_mode: mode }); }
+    function setFlowBrowser(br) { saveSettingsPatch({ flow_browser: br }); }
+    function openActiveFlowProfile() {
+      const br = state.settings.flow_browser === 'chrome' ? 'google_flow' : 'google_flow_firefox';
+      openProfile(br);
+    }
+
+    async function loadSettings() {
+      const { ok, data } = await api('/api/affiliate/settings');
+      if (ok && data.settings) { state.settings = data.settings; renderSettings(); }
+    }
+
+    function toggleModel(rel) { state.selectedModel = (state.selectedModel === rel ? null : rel); renderMediaGrids(); }
+    function toggleGrokImg(rel) { state.selectedGrokImg = (state.selectedGrokImg === rel ? null : rel); renderMediaGrids(); }
+    function clearModel() { state.selectedModel = null; renderMediaGrids(); }
+    function clearGarments() { state.selectedGarments = []; renderMediaGrids(); }
+    function clearProducts() { state.selectedProducts = []; renderMediaGrids(); }
+    function toggleGarment(rel) {
+      const idx = state.selectedGarments.indexOf(rel);
+      if (idx >= 0) state.selectedGarments.splice(idx, 1);
+      else if (state.selectedGarments.length < 6) state.selectedGarments.push(rel);
+      else showNotice('Tối đa 6 ảnh quần áo mỗi lượt');
+      renderMediaGrids();
+    }
+    function toggleProduct(rel) {
+      const idx = state.selectedProducts.indexOf(rel);
+      if (idx >= 0) state.selectedProducts.splice(idx, 1);
+      else if (state.selectedProducts.length < 6) state.selectedProducts.push(rel);
+      else showNotice('Tối đa 6 ảnh sản phẩm mỗi lượt');
+      renderMediaGrids();
+    }
+
+    async function deleteImage(ev, category, name) {
+      ev.stopPropagation();
+      const rel = `${category}/${name}`;
+      if (!confirm(`Xóa vĩnh viễn ảnh "${name}"?`)) return;
+      const { ok, data } = await api(`/api/affiliate/file/${encodeURIComponent(category)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      if (!ok) return showNotice(data.detail || 'Không xóa được ảnh');
+      if (state.selectedModel === rel) state.selectedModel = null;
+      if (state.selectedGrokImg === rel) state.selectedGrokImg = null;
+      state.selectedGarments = state.selectedGarments.filter(x => x !== rel);
+      state.selectedProducts = state.selectedProducts.filter(x => x !== rel);
+      showNotice(`Đã xóa ảnh ${name}`);
+      await loadFiles();
+    }
+
+    async function uploadFileListToSlot(fileList, category, targetRole) {
+      if (!fileList?.length) return;
+      const fd = new FormData();
+      fd.append('category', category);
+      for (const f of fileList) fd.append('files', f);
+      const { ok, data } = await api('/api/affiliate/upload', { method: 'POST', body: fd });
+      if (!ok) return showNotice('Tải ảnh lên thất bại');
+      const savedPaths = Array.isArray(data?.saved_paths) ? data.saved_paths : [];
+      await loadFiles();
+      if (savedPaths.length) {
+        if (targetRole === 'model') {
+          state.selectedModel = savedPaths[0];
+        } else if (targetRole === 'grok_img') {
+          state.selectedGrokImg = savedPaths[0];
+        } else if (targetRole === 'garment') {
+          for (const rp of savedPaths) {
+            if (!state.selectedGarments.includes(rp) && state.selectedGarments.length < 6) {
+              state.selectedGarments.push(rp);
+            }
+          }
+        } else if (targetRole === 'product') {
+          for (const rp of savedPaths) {
+            if (!state.selectedProducts.includes(rp) && state.selectedProducts.length < 6) {
+              state.selectedProducts.push(rp);
+            }
+          }
+        }
+        renderMediaGrids();
+        if (targetRole === 'bg') document.getElementById('prodBgSelect').value = savedPaths[0];
+        if (targetRole === 'prod_model') document.getElementById('prodModelSelect').value = savedPaths[0];
+        showNotice(`Đã tải & chọn ${savedPaths.length} ảnh`);
+      }
+    }
+
+    async function uploadToSlot(input, category, targetRole) {
+      await uploadFileListToSlot(input.files, category, targetRole);
+      input.value = '';
+    }
+
+    function renderMediaGrids() {
+      const esc = (s) => String(s || '').replace(/'/g, "\\'");
+      const tileHtml = (list, orderFn, selCls, onClickName, emptyMsg) =>
+        list.length
+          ? list.map(f => {
+              const rel = f.rel_path || `${f.category || 'images'}/${f.name}`;
+              const cat = f.category || 'images';
+              const ord = orderFn(rel);
+              return `
+              <div class="img-tile ${ord ? selCls : ''}" onclick="${onClickName}('${esc(rel)}')">
+                <button type="button" class="tile-del" title="Xóa ảnh khỏi kho" onclick="deleteImage(event, '${esc(cat)}', '${esc(f.name)}')">&times;</button>
+                ${ord ? `<span class="tile-order">${ord}</span>` : ''}
+                <img src="${f.url}" alt="${f.name}" loading="lazy" />
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${f.name}">${f.name}</div>
+              </div>`;
+            }).join('')
+          : `<div style="font-size:12px;color:var(--muted)">${emptyMsg}</div>`;
+
+      const modelOrd = (r) => (state.selectedModel === r ? '✓' : '');
+      const grokOrd = (r) => (state.selectedGrokImg === r ? '✓' : '');
+      const garmentOrd = (r) => { const i = state.selectedGarments.indexOf(r); return i >= 0 ? '#' + (i + 1) : ''; };
+      const prodOrd = (r) => { const i = state.selectedProducts.indexOf(r); return i >= 0 ? '#' + (i + 1) : ''; };
+
+      document.getElementById('modelImageGrid').innerHTML = tileHtml(
+        state.models, modelOrd, 'sel-model', 'toggleModel', 'Chưa có Ảnh Mẫu — kéo thả vào ô trên hoặc bấm + Thêm ảnh mẫu'
+      );
+      document.getElementById('garmentImageGrid').innerHTML = tileHtml(
+        state.garments, garmentOrd, 'sel-garment', 'toggleGarment', 'Chưa có Ảnh Quần Áo — kéo thả vào ô trên hoặc bấm + Thêm quần áo'
+      );
+      document.getElementById('prodImageGrid').innerHTML = tileHtml(
+        state.products, prodOrd, 'sel-garment', 'toggleProduct', 'Chưa có Ảnh Sản Phẩm — kéo thả vào ô trên hoặc bấm + Thêm ảnh SP'
+      );
+      const grokPool = [...state.images, ...state.models];
+      document.getElementById('grokImageGrid').innerHTML = tileHtml(
+        grokPool, grokOrd, 'sel-model', 'toggleGrokImg', 'Chưa có ảnh — kéo thả hoặc bấm + Thêm ảnh'
+      );
+
+      document.getElementById('lblModelSelected').textContent = state.selectedModel ? state.selectedModel.split('/').pop() : 'Chưa chọn ảnh mẫu';
+      document.getElementById('lblGarmentSelected').textContent = `${state.selectedGarments.length} ảnh đã chọn`;
+      document.getElementById('lblProdSelected').textContent = `${state.selectedProducts.length}/6 ảnh`;
+
+      const allBgImgs = [...state.images, ...state.products];
+      const allModelImgs = [...state.models, ...state.images];
+      const prevBg = document.getElementById('prodBgSelect').value;
+      const prevMod = document.getElementById('prodModelSelect').value;
+      document.getElementById('prodBgSelect').innerHTML =
+        '<option value="">-- Không dùng --</option>' +
+        allBgImgs.map(f => `<option value="${f.rel_path}">${f.name}</option>`).join('');
+      document.getElementById('prodModelSelect').innerHTML =
+        '<option value="">-- Không dùng --</option>' +
+        allModelImgs.map(f => `<option value="${f.rel_path}">${f.name}</option>`).join('');
+      document.getElementById('prodBgSelect').value = prevBg;
+      document.getElementById('prodModelSelect').value = prevMod;
+
+      const prevAud = document.getElementById('audioSelect').value;
+      document.getElementById('audioSelect').innerHTML =
+        '<option value="">-- Giữ âm thanh gốc từ Flow/Grok --</option>' +
+        state.audios.map(f => `<option value="${f.name}">${f.name}</option>`).join('');
+      document.getElementById('audioSelect').value = prevAud;
+
+      document.getElementById('videosList').innerHTML = state.videos.length
+        ? state.videos.map(f => `
+            <div class="list-item ${state.selectedVideo === f.name ? 'selected' : ''}" onclick="state.selectedVideo = (state.selectedVideo === '${esc(f.name)}' ? null : '${esc(f.name)}'); renderMediaGrids();">
+              <span>${f.name}</span><span style="font-size:11px;color:var(--muted)">${(f.size/1024/1024).toFixed(1)} MB</span>
+            </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">Chưa có video mẫu</div>';
+    }
+
+    async function loadFiles() {
+      const { ok, data } = await api('/api/affiliate/files');
+      if (!ok) return;
+      state.images = data.images || [];
+      state.models = data.models || [];
+      state.garments = data.garments || [];
+      state.products = data.products || [];
+      state.videos = data.videos || [];
+      state.audios = data.audios || [];
+      if (!state.selectedModel && state.models.length) state.selectedModel = state.models[0].rel_path;
+      if (!state.selectedGrokImg && state.images.length) state.selectedGrokImg = state.images[0].rel_path;
+      renderMediaGrids();
+    }
+
+    async function uploadFileList(fileList, category) {
+      if (!fileList?.length) return;
+      const fd = new FormData();
+      fd.append('category', category);
+      for (const f of fileList) fd.append('files', f);
+      const { ok } = await api('/api/affiliate/upload', { method: 'POST', body: fd });
+      if (ok) { showNotice(`Đã tải lên ${fileList.length} file`); loadFiles(); }
+    }
+    async function uploadFiles(input, category) {
+      await uploadFileList(input.files, category);
+      input.value = '';
+    }
+
+    // Bind dedicated drag & drop to each separated slot
+    function bindDropzone(elId, category, targetRole) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('dragover'); });
+      el.addEventListener('dragleave', () => el.classList.remove('dragover'));
+      el.addEventListener('drop', (e) => {
+        e.preventDefault(); el.classList.remove('dragover');
+        if (e.dataTransfer?.files?.length) uploadFileListToSlot(e.dataTransfer.files, category, targetRole);
+      });
+    }
+    bindDropzone('dzModel', 'models', 'model');
+    bindDropzone('dzGarment', 'garments', 'garment');
+    bindDropzone('dzProduct', 'products', 'product');
+    bindDropzone('dzGrok', 'images', 'grok_img');
+
+    async function analyzeSelectedVideo() {
+      if (!state.selectedVideo) return showNotice('Hãy chọn 1 Video mẫu trước khi phân tích');
+      const btn = document.getElementById('btnAnalyze');
+      btn.disabled = true; btn.textContent = 'Đang phân tích bằng Gemini...';
+      try {
+        const { ok, data } = await api('/api/affiliate/analyze-motion', { method: 'POST', body: JSON.stringify({ video_file: state.selectedVideo }) });
+        if (ok && data.prompt) {
+          document.getElementById('grokPrompt').value = data.prompt;
+          showNotice(`Phân tích xong (${(data.scenes || []).length} cảnh)`);
+        } else showNotice(data.detail || 'Phân tích video lỗi');
+      } finally {
+        btn.disabled = false; btn.textContent = 'Phân tích Video → Tạo Prompt (Gemini)';
+      }
+    }
+
+    async function enqueueJob(autoStart) {
+      const isFlow = state.settings.video_engine === 'flow';
+      const rawMode = state.settings.flow_mode;
+      const mode = rawMode === 'product_ad' ? 'product_ad' : (rawMode === 'custom_main_flow' ? 'custom_main_flow' : 'fashion_tryon');
+      const audio_file = document.getElementById('audioSelect').value || 'Mặc định';
+
+      let payload = {
+        video_engine: state.settings.video_engine,
+        flow_browser: state.settings.flow_browser === 'chrome' ? 'chrome' : 'firefox',
+        flow_url: state.settings.flow_url,
+        flow_mode: mode,
+        audio_file,
+        use_nano_banana: isFlow ? false : Boolean(state.settings.use_nano_banana),
+      };
+
+      if (isFlow && mode === 'custom_main_flow') {
+        const rawImgPrompt = (document.getElementById('fashionImagePrompt')?.value || '').trim();
+        const rawMotionPrompt = (document.getElementById('fashionPrompt')?.value || '').trim();
+        const onlyImage = (state.choices.customMainOutputKind || 'only_image') !== 'full_video';
+        const age = state.choices.fashionAge || 'Người lớn';
+        const dur = state.choices.fashionDuration || '8s';
+        const ratio = document.getElementById('customMainRatio')?.value || state.settings.flow_aspect_ratio || '9:16';
+        const imageModel = onlyImage
+          ? (document.getElementById('customMainImageModel')?.value || state.settings.flow_image_model || 'Nano Banana 2.1')
+          : (state.settings.flow_image_model || 'Nano Banana 2.1');
+        const videoModel = document.getElementById('customMainVideoModel')?.value || state.settings.flow_video_model || 'Omni 1.2 Flash';
+        const outputCount = Math.min(4, Math.max(1, Number(state.choices.customMainOutputCount || state.settings.flow_image_output_count || 1) || 1));
+        if (!state.selectedModel) return showNotice('Hãy kéo thả hoặc chọn 1 Ảnh Người Mẫu');
+        if (!state.selectedGarments.length && !rawImgPrompt) {
+          return showNotice('Hãy kéo thả/chọn 1 Ảnh Quần Áo (hoặc nhập Prompt ghép ảnh)');
+        }
+        const imgPrompt = rawImgPrompt ||
+          `Tạo ${outputCount} ảnh thời trang chân thực tỷ lệ ${ratio}: lấy người mẫu (${age}) từ ảnh thứ nhất làm chuẩn (giữ nguyên khuôn mặt, tóc, vóc dáng, bối cảnh và ánh sáng gốc), mặc trang phục từ ảnh thứ hai lên người mẫu tự nhiên, sắc nét.`;
+        let videoPrompt = '';
+        let videoScenePrompts = [];
+        if (!onlyImage) {
+          const clipCount = getCustomMainClipCount();
+          if (clipCount > 1) {
+            const rawScenes = Array.from({ length: clipCount }, (_, i) =>
+              (document.getElementById(`fashionScenePrompt_${i}`)?.value ?? state.scenePrompts[i] ?? '').trim()
+            );
+            if (!rawScenes.some(Boolean)) {
+              return showNotice('Hãy nhập ít nhất 1 prompt cảnh để tạo video (các cảnh trống Gemini sẽ tự viết tiếp)');
+            }
+            videoScenePrompts = rawScenes;
+            videoPrompt = rawScenes.map((s, i) => `--- CẢNH ${i + 1} ---\n${s}`).join('\n');
+          } else {
+            if (!rawMotionPrompt) return showNotice('Hãy nhập Prompt chuyển động để tạo video');
+            videoPrompt = /video/i.test(rawMotionPrompt)
+              ? rawMotionPrompt
+              : `Tạo video (tỷ lệ ${ratio}, thời lượng ${dur}): ${rawMotionPrompt}`;
+          }
+        }
+        payload = {
+          ...payload,
+          flow_mode: 'custom_main_flow',
+          flow_url: 'https://flow.google.com/',
+          image_file: state.selectedModel,
+          garment_images: [...state.selectedGarments],
+          age_group: age,
+          duration: dur,
+          flow_aspect_ratio: ratio,
+          flow_image_model: imageModel,
+          flow_video_model: videoModel,
+          flow_image_output_count: outputCount,
+          fashion_only_image: onlyImage,
+          prompt: imgPrompt,
+          video_prompt: videoPrompt,
+          video_scene_prompts: videoScenePrompts,
+          custom_workflow: null,
+        };
+      } else if (isFlow && mode === 'product_ad') {
+        if (!state.selectedProducts.length) return showNotice('Hãy thêm & chọn ít nhất 1 Ảnh Sản Phẩm (tối đa 6 ảnh)');
+        const prodName = document.getElementById('prodName').value.trim();
+        if (!prodName) return showNotice('Hãy nhập Tên sản phẩm *');
+        payload = {
+          ...payload,
+          image_file: document.getElementById('prodModelSelect').value || state.selectedProducts[0],
+          garment_images: [...state.selectedProducts],
+          background_image: document.getElementById('prodBgSelect').value || '',
+          flow_aspect_ratio: state.choices.prodRatio,
+          duration: state.choices.prodDuration,
+          product_ad_config: {
+            product_name: prodName,
+            brand: document.getElementById('prodBrand').value.trim(),
+            price: document.getElementById('prodPrice').value.trim(),
+            target_audience: document.getElementById('prodAudience').value.trim(),
+            description: document.getElementById('prodDesc').value.trim(),
+            highlights: document.getElementById('prodHighlights').value.trim(),
+            ad_message: document.getElementById('prodMessage').value.trim(),
+            aspect_ratio: state.choices.prodRatio,
+            duration: state.choices.prodDuration,
+            ad_style: state.choices.prodStyle,
+            camera_motion: document.getElementById('prodCamera').value,
+            resolution: state.choices.prodResolution,
+            auto_analyze_product: document.getElementById('prodAutoAnalyze').checked,
+            keep_audio: document.getElementById('prodKeepAudio').checked,
+            download_subtitles: document.getElementById('prodDownloadSrt').checked,
+            save_to_gallery: document.getElementById('prodSaveGallery').checked,
+          },
+        };
+      } else if (isFlow) {
+        if (!state.selectedModel) return showNotice('Hãy kéo thả hoặc chọn 1 Ảnh Người Mẫu');
+        if (!state.selectedGarments.length) return showNotice('Hãy kéo thả hoặc chọn ít nhất 1 Ảnh Quần Áo');
+        payload = {
+          ...payload,
+          flow_mode: 'fashion_tryon',
+          image_file: state.selectedModel,
+          garment_images: [...state.selectedGarments],
+          age_group: state.choices.fashionAge,
+          duration: state.choices.fashionDuration,
+          flow_aspect_ratio: state.choices.fashionRatio,
+          fashion_only_image: state.choices.fashionAction === 'only_image',
+          prompt: document.getElementById('fashionPrompt').value.trim(),
+        };
+      } else {
+        const prompt = document.getElementById('grokPrompt').value.trim();
+        const gImg = state.selectedGrokImg || state.selectedModel;
+        if (!gImg) return showNotice('Hãy chọn 1 Ảnh đầu vào cho Grok AI');
+        if (!prompt) return showNotice('Hãy nhập Prompt cho Grok AI');
+        payload = {
+          ...payload,
+          image_file: gImg,
+          video_file: state.selectedVideo || 'Mặc định',
+          prompt,
+        };
+      }
+
+      const { ok } = await api('/api/affiliate/start-render', { method: 'POST', body: JSON.stringify(payload) });
+      if (!ok) return showNotice('Không thêm được job vào hàng đợi');
+      if (autoStart && !state.isRendering) {
+        await api('/api/affiliate/start', { method: 'POST' });
+      }
+      showNotice(autoStart ? 'Đã thêm job & bắt đầu chạy!' : 'Đã thêm job vào hàng đợi');
+      switchTab('queue');
+      loadQueueAndLogs();
+    }
+
+    async function loadChromeProfiles() {
+      const { ok, data } = await api('/api/affiliate/chrome/profiles');
+      if (!ok) return;
+      state.chromeProfiles = data.profiles || [];
+      document.getElementById('chromeGrid').innerHTML = state.chromeProfiles.map(p => {
+        const bName = p.engine === 'firefox' ? 'Firefox' : 'Chrome';
+        const stText = p.status === 'ready' ? 'Đã đăng nhập' : (p.status === 'in_use' ? `Đang mở ${bName}` : 'Chưa đăng nhập');
+        const cls = String(p.id || '').startsWith('google_flow') ? 'flow' : 'grok';
+        return `
+          <div class="card" style="margin:0">
+            <div class="row between">
+              <div><strong>${p.label}</strong><div style="font-size:12px;color:var(--muted)">${p.subtitle}</div></div>
+              <span class="badge ${p.status}">${stText}</span>
+            </div>
+            <div class="meta-box">
+              <div>Dung lượng: <strong>${p.size_mb} MB</strong> · Gần nhất: <strong>${p.last_used || 'Chưa dùng'}</strong></div>
+              <div>URL: <code>${p.login_url}</code></div>
+              <div>Profile: <code>${p.path}</code></div>
+            </div>
+            <div class="row">
+              <button class="btn ${cls}" ${p.in_use ? 'disabled' : ''} onclick="openProfile('${p.id}')">${p.in_use ? 'Đang mở...' : (p.engine === 'firefox' ? 'Mở Firefox & Đăng nhập' : 'Mở Chrome & Đăng nhập')}</button>
+              <button class="btn" ${p.in_use ? 'disabled' : ''} onclick="document.getElementById('ck-${p.id}').classList.toggle('hidden')">Dán Cookie JSON</button>
+              <button class="btn soft-red" ${p.in_use ? 'disabled' : ''} onclick="resetProfile('${p.id}')">Reset phiên</button>
+            </div>
+            <div id="ck-${p.id}" class="hidden" style="margin-top:10px">
+              <textarea id="ck-txt-${p.id}" rows="4" placeholder='Dán mảng Cookie JSON...'></textarea>
+              <div class="row" style="margin-top:6px">
+                <button class="btn flow" onclick="submitCookies('${p.id}')">Nạp Cookie</button>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    async function openProfile(id) {
+      const url = String(id || '').startsWith('google_flow') ? (state.settings.flow_url || '') : '';
+      const { ok, data } = await api(`/api/affiliate/chrome/profiles/${id}/open`, { method: 'POST', body: JSON.stringify({ url }) });
+      showNotice(ok ? (data.message || 'Đã mở trình duyệt') : (data.detail || 'Không thể mở trình duyệt'));
+      loadChromeProfiles();
+    }
+    async function submitCookies(id) {
+      const raw = document.getElementById('ck-txt-' + id).value;
+      const { ok, data } = await api(`/api/affiliate/chrome/profiles/${id}/import-cookies`, { method: 'POST', body: JSON.stringify({ cookies_json: raw }) });
+      showNotice(ok ? (data.message || 'Nạp cookie thành công') : (data.detail || 'Nạp cookie lỗi'));
+      loadChromeProfiles();
+    }
+    async function resetProfile(id) {
+      if (!confirm('Xóa toàn bộ phiên đăng nhập cũ của profile này?')) return;
+      const { ok, data } = await api(`/api/affiliate/chrome/profiles/${id}/reset`, { method: 'POST' });
+      showNotice(ok ? (data.message || 'Đã reset') : (data.detail || 'Lỗi reset'));
+      loadChromeProfiles();
+    }
+
+    async function loadQueueAndLogs() {
+      const [qRes, lRes] = await Promise.all([api('/api/affiliate/queue-status'), api('/api/affiliate/logs?limit=120')]);
+      const wasRendering = state.isRendering;
+      if (qRes.ok) {
+        state.queue = qRes.data.queue || [];
+        state.isRendering = Boolean(qRes.data.is_rendering);
+        if (wasRendering && !state.isRendering) {
+          await loadOutputs();
+          const lastDone = [...state.queue].reverse().find(q => q.status === 'completed' && q.output_file);
+          if (lastDone) showNotice(`Đã tải thành phẩm về web: ${lastDone.output_file}`);
+        }
+        document.getElementById('queueCount').textContent = state.queue.length;
+        const badge = document.getElementById('renderBadge');
+        badge.textContent = state.isRendering ? 'Đang chạy Render...' : 'Hàng chờ dừng';
+        badge.className = 'pill ' + (state.isRendering ? 'running' : 'stopped');
+        const btn = document.getElementById('btnToggleRender');
+        btn.textContent = state.isRendering ? '⏹ Tạm Dừng Hàng Đợi' : '▶ Bắt Đầu Chạy Hàng Đợi';
+        btn.className = 'btn ' + (state.isRendering ? 'red' : 'green');
+
+        const modeLabel = (q) => {
+          if ((q.video_engine || 'flow') === 'grok') return 'Grok AI';
+          if (q.flow_mode === 'custom_main_flow') return q.fashion_only_image ? 'Flow chính · Chỉ ghép ảnh' : `Flow chính · Video (${q.duration || '8s'})`;
+          if (q.flow_mode === 'product_ad') return `Flow · Quảng cáo SP (${q.duration || '30s'})`;
+          return q.fashion_only_image ? 'Flow · Chỉ ghép ảnh thử đồ' : `Flow · Thử đồ (${q.duration || '8s'})`;
+        };
+        const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const optSummary = (q) => {
+          if ((q.video_engine || 'flow') === 'grok') return escHtml(q.image_file);
+          if (q.flow_mode === 'product_ad') {
+            const cfg = q.product_ad_config || {};
+            return escHtml(`${cfg.product_name || 'SP'} · ${cfg.ad_style || ''} · ${q.flow_aspect_ratio || '9:16'} · ${cfg.resolution || '720p'}`);
+          }
+          const base = `${q.age_group || 'Người lớn'} · ${q.image_file} + ${(q.garment_images || []).length} đồ · ${q.flow_aspect_ratio || '9:16'}`;
+          if (q.flow_mode === 'custom_main_flow') {
+            return q.fashion_only_image
+              ? escHtml(`${base} · ${q.flow_image_model || 'Nano Banana 2.1'} · x${q.flow_image_output_count || 1}`)
+              : escHtml(`${base} · ${q.flow_video_model || 'Omni 1.2 Flash'} · x${q.flow_image_output_count || 1}`);
+          }
+          return escHtml(base);
+        };
+        document.getElementById('queueBody').innerHTML = state.queue.length ? state.queue.map((q, i) => `
+          <tr>
+            <td>#${i+1}</td>
+            <td><span class="badge ${q.video_engine || 'flow'}">${modeLabel(q)}</span></td>
+            <td style="font-size:12px">${optSummary(q)}</td>
+            <td><strong>${q.status}</strong></td>
+            <td>
+              <div>${q.note || ''} ${q.status === 'processing' ? `(${q.progress || 0}%)` : ''}</div>
+              ${q.output_file && (q.fashion_only_image || !/\.(png|jpe?g|webp|gif)$/i.test(q.output_file)) ? `
+                <div class="row" style="margin-top:6px;gap:6px">
+                  <button type="button" class="btn btn-xs flow" onclick="switchTab('outputs')">▶ Xem Thành Phẩm</button>
+                  <a class="btn btn-xs green" style="text-decoration:none" href="/api/affiliate/output-file/${encodeURIComponent(q.output_file)}" download="${escHtml(q.output_file)}">⬇ Tải ${escHtml((q.output_file.split('.').pop() || 'FILE').toUpperCase())}</a>
+                </div>` : ''}
+            </td>
+            <td><button class="btn soft-red" ${q.status === 'processing' ? 'disabled' : ''} onclick="removeJob('${q.id}')">Xóa</button></td>
+          </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">Hàng đợi đang trống</td></tr>';
+      }
+      if (lRes.ok) {
+        const logs = lRes.data.logs || [];
+        const box = document.getElementById('liveLogs');
+        box.textContent = logs.length ? logs.join('\n') : 'Chưa có log chạy...';
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    async function toggleRender() {
+      const { ok } = await api(`/api/affiliate/${state.isRendering ? 'stop' : 'start'}`, { method: 'POST' });
+      if (ok) loadQueueAndLogs();
+    }
+    async function removeJob(id) { await api(`/api/affiliate/queue/${encodeURIComponent(id)}`, { method: 'DELETE' }); loadQueueAndLogs(); }
+    async function clearFinished() { await api('/api/affiliate/queue/clear', { method: 'POST' }); loadQueueAndLogs(); }
+
+    async function loadOutputs() {
+      const { ok, data } = await api('/api/affiliate/outputs');
+      if (!ok) return;
+      state.outputs = data.outputs || [];
+      document.getElementById('outputCount').textContent = state.outputs.length;
+      document.getElementById('outputsGrid').innerHTML = state.outputs.length ? state.outputs.map(o => `
+        <div class="card" style="margin:0">
+          ${o.media_type === 'image'
+            ? `<img class="out-img" src="${o.url}" alt="${o.filename}" />`
+            : `<video controls src="${o.url}"></video>`}
+          <div style="margin-top:8px;font-weight:700;font-size:13px;word-break:break-all">${o.filename}</div>
+          <div style="font-size:12px;color:var(--muted);margin:4px 0 10px">${(o.size/1024/1024).toFixed(2)} MB · ${o.created_at}</div>
+          <div class="row">
+            <a class="btn flow" style="text-decoration:none" href="${o.url}" download="${o.filename}">${o.media_type === 'image' ? 'Tải Ảnh PNG' : 'Tải Video MP4'}</a>
+            <button class="btn soft-red" onclick="deleteOutput('${o.filename.replace(/'/g, "\\'")}')">Xóa</button>
+          </div>
+        </div>`).join('') : '<div style="color:var(--muted);font-size:13px">Chưa có thành phẩm nào</div>';
+    }
+    async function deleteOutput(name) {
+      if (!confirm('Xóa file ' + name + '?')) return;
+      await api(`/api/affiliate/output-file/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      loadOutputs();
+    }
+
+    setInterval(() => {
+      if (state.isRendering) { loadQueueAndLogs(); loadOutputs(); }
+    }, 2500);
+
+    document.getElementById('fashionPrompt')?.addEventListener('input', (e) => {
+      state.scenePrompts[0] = e.target.value;
+    });
+    document.getElementById('customMainTaskTypeGroup')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button.choice-card');
+      if (!btn) return;
+      const kind = btn.dataset.val === 'full_video' ? 'full_video' : 'only_image';
+      state.choices.customMainOutputKind = kind;
+      state.choices.fashionAction = kind;
+      try { localStorage.setItem('aff_custom_main_output_kind', kind); } catch {}
+      renderSettings();
+    });
+    document.getElementById('customMainRatio')?.addEventListener('change', (e) => {
+      saveSettingsPatch({ flow_aspect_ratio: e.target.value });
+    });
+    document.getElementById('customMainImageModel')?.addEventListener('change', (e) => {
+      saveSettingsPatch({ flow_image_model: e.target.value });
+    });
+    document.getElementById('customMainVideoModel')?.addEventListener('change', (e) => {
+      saveSettingsPatch({ flow_video_model: e.target.value });
+    });
+    document.getElementById('customMainOutputCountGroup')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button.choice-card');
+      if (!btn) return;
+      const count = Math.min(4, Math.max(1, Number(btn.dataset.val) || 1));
+      saveSettingsPatch({ flow_image_output_count: count });
+    });
+
+    (async () => {
+      await loadSettings();
+      await Promise.all([loadChromeProfiles(), loadFiles(), loadQueueAndLogs(), loadOutputs()]);
+    })();
+  </script>
+</body>
+</html>
