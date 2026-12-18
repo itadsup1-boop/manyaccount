@@ -122,8 +122,77 @@ def is_cloudflare_challenge(page) -> bool:
     return False
 
 
+PROMPT_INPUT_SELECTORS = (
+    '#prompt-textarea',
+    '[data-composer-input] .ProseMirror[contenteditable="true"]',
+    '.ProseMirror[data-composer-markdown][contenteditable="true"]',
+    'div.ProseMirror[role="textbox"][contenteditable="true"]',
+    '[data-composer-footer-responsive] [role="textbox"][contenteditable="true"]',
+    'div[role="textbox"][contenteditable="true"]',
+    '[contenteditable="true"]',
+)
+PROMPT_INPUT_SELECTOR = ", ".join(PROMPT_INPUT_SELECTORS)
+
+
+def _locate_prompt_box(page):
+    for sel in PROMPT_INPUT_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            if cnt == 0:
+                continue
+            for idx in range(min(cnt, 4)):
+                cand = loc.nth(idx)
+                try:
+                    if cand.is_visible(timeout=250):
+                        return cand
+                except Exception:
+                    return cand
+        except Exception:
+            continue
+    return page.locator(PROMPT_INPUT_SELECTOR).first
+
+
+def _dismiss_cookie_banner(page) -> bool:
+    for sel in (
+        'button:has-text("Accept all")',
+        'button:has-text("Chấp nhận tất cả")',
+        'button:has-text("Reject non-essential")',
+    ):
+        try:
+            loc = page.locator(sel)
+            if loc.count() > 0 and loc.first.is_visible(timeout=250):
+                loc.first.click(timeout=1500, force=True)
+                time.sleep(0.3)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _is_chatgpt_logged_out(page) -> bool:
+    try:
+        login_loc = page.locator(
+            '[data-testid="login-button"], button:text-is("Log in"), a:text-is("Log in"), '
+            'button:text-is("Đăng nhập"), a:text-is("Đăng nhập")'
+        )
+        signup_loc = page.locator(
+            '[data-testid="signup-button"], button:has-text("Sign up"), a:has-text("Sign up"), '
+            'button:has-text("Đăng ký"), a:has-text("Đăng ký")'
+        )
+        if login_loc.count() > 0 and login_loc.first.is_visible(timeout=300):
+            if signup_loc.count() > 0 and signup_loc.first.is_visible(timeout=300):
+                return True
+        body_txt = (page.locator("body").inner_text(timeout=1500) or "").lower()
+        if "log in to get answers based on saved chats" in body_txt or "đăng nhập để nhận câu trả lời" in body_txt:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _focus_prompt_box(page, timeout: int = 30000):
-    textarea = page.locator("#prompt-textarea, [contenteditable='true']").first
+    textarea = _locate_prompt_box(page)
     textarea.wait_for(state="visible", timeout=timeout)
     try:
         textarea.click(timeout=15000, force=True)
@@ -151,7 +220,7 @@ def _replace_prompt_text(page, text: str):
         try:
             page.evaluate(
                 """() => {
-                    const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                    const el = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"], [contenteditable="true"]');
                     if (!el) return;
                     el.focus();
                     if (el.isContentEditable) {
@@ -180,7 +249,7 @@ def _replace_prompt_text(page, text: str):
         time.sleep(0.2)
         page.evaluate(
             """(value) => {
-                const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                const el = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"], [contenteditable="true"]');
                 if (!el) throw new Error('prompt textarea not found');
                 el.focus();
                 if (el.isContentEditable) {
@@ -470,14 +539,17 @@ RATE_LIMIT_RETRY_WAIT_SECONDS = 10
 RECOVERY_RELOAD_WAIT_SECONDS = 2
 MAX_RESPONSE_RECOVERY_RETRIES = 3
 RESPONSE_POLL_INTERVAL_SECONDS = 1
-INCOMPLETE_RESPONSE_STUCK_SECONDS = 18
+COMPLETE_RESPONSE_STABLE_SECONDS = 3.0
+COMPLETE_JSON_STUCK_STOP_SECONDS = 25.0
+INCOMPLETE_RESPONSE_STUCK_SECONDS = 35
+ACTIVE_STREAMING_MAX_EXTRA_SECONDS = 120
 try:
     CHATGPT_RESPONSE_TIMEOUT_SECONDS = max(
         60,
-        int(os.environ.get("CHATGPT_RESPONSE_TIMEOUT_SECONDS", "180")),
+        int(os.environ.get("CHATGPT_RESPONSE_TIMEOUT_SECONDS", "240")),
     )
 except (TypeError, ValueError):
-    CHATGPT_RESPONSE_TIMEOUT_SECONDS = 180
+    CHATGPT_RESPONSE_TIMEOUT_SECONDS = 240
 
 
 def dismiss_blocking_dialog(page) -> str:
@@ -580,8 +652,8 @@ def ensure_chat_mode_selected(page, timeout_seconds: float = 6.0) -> bool:
                     """() => {
                         const text = (document.body ? document.body.innerText : '') || '';
                         const isWorkHeadline = text.includes('What should we work on?');
-                        const promptArea = document.querySelector('#prompt-textarea');
-                        const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || '') : '';
+                        const promptArea = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"]');
+                        const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || promptArea.getAttribute('aria-label') || '') : '';
                         const isWorkPlaceholder = placeholder.toLowerCase().includes('work with chatgpt');
 
                         const allButtons = Array.from(document.querySelectorAll('button, [role="tab"], [role="radio"]'));
@@ -683,8 +755,8 @@ def ensure_chat_mode_selected(page, timeout_seconds: float = 6.0) -> bool:
                     verify = page.evaluate(
                         """() => {
                             const text = (document.body ? document.body.innerText : '') || '';
-                            const promptArea = document.querySelector('#prompt-textarea');
-                            const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || '') : '';
+                            const promptArea = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"]');
+                            const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || promptArea.getAttribute('aria-label') || '') : '';
                             return text.includes('What should we work on?') || placeholder.toLowerCase().includes('work with chatgpt');
                         }"""
                     )
@@ -722,40 +794,10 @@ def remember_active_chat_url(page, fallback_url: str, timeout_seconds: int = 0) 
         time.sleep(0.5)
 
 
-def has_complete_json_object(value: str) -> bool:
-    """Return True after the first JSON object is balanced and complete."""
+def _scan_json_objects(value: str) -> tuple[list[str], bool]:
+    """Quét mọi object JSON cấp cao nhất cân bằng ngoặc và kiểm tra còn '{' mở dở ở cuối hay không."""
     text_value = str(value or "")
-    start = text_value.find("{")
-    if start < 0:
-        return False
-    depth = 0
-    in_string = False
-    escaped = False
-    for char in text_value[start:]:
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char == '"':
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return True
-    return False
-
-
-def _extract_last_json_object(value: str) -> str:
-    """Return the last complete top-level JSON object visible in ChatGPT."""
-    text_value = str(value or "")
-    last_object = ""
+    objects: list[str] = []
     object_start = None
     depth = 0
     in_string = False
@@ -784,9 +826,66 @@ def _extract_last_json_object(value: str) -> str:
         elif char == "}":
             depth -= 1
             if depth == 0:
-                last_object = text_value[object_start : index + 1].strip()
+                objects.append(text_value[object_start : index + 1].strip())
                 object_start = None
-    return last_object if has_complete_json_object(last_object) else ""
+    return objects, (object_start is not None)
+
+
+def has_complete_json_object(value: str) -> bool:
+    """Return True only when a top-level JSON object is complete and no trailing '{' remains open."""
+    objects, has_unclosed_tail = _scan_json_objects(value)
+    return bool(objects) and not has_unclosed_tail
+
+
+def _extract_last_json_object(value: str) -> str:
+    """Return the last complete top-level JSON object visible in ChatGPT (empty if trailing '{' is still open)."""
+    objects, has_unclosed_tail = _scan_json_objects(value)
+    if has_unclosed_tail or not objects:
+        return ""
+    return objects[-1]
+
+
+def _is_generated_result_dict(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    return bool(
+        str(data.get("hook") or "").strip()
+        or str(data.get("selected_hook") or "").strip()
+        or str(data.get("script_voice") or "").strip()
+        or str(data.get("title_tiktok") or "").strip()
+        or str(data.get("skip_reason") or "").strip()
+        or data.get("should_make_video") is False
+    )
+
+
+def _try_parse_json_dict(value: str) -> dict | None:
+    cleaned = re.sub(r'^```(?:json)?\s*', '', str(value or ''), flags=re.MULTILINE)
+    cleaned = re.sub(r'\s*```\s*$', '', cleaned, flags=re.MULTILINE).strip()
+    cleaned = cleaned.replace('\u201c', '"').replace('\u201d', '"')
+    cleaned = cleaned.replace('\u2018', "'").replace('\u2019', "'")
+    last_obj = _extract_last_json_object(cleaned)
+    if last_obj:
+        cleaned = last_obj
+    else:
+        match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+        if match:
+            cleaned = match.group(0)
+    sanitized = re.sub(r"\\[\r\n]+\s*", " ", cleaned)
+    sanitized = re.sub(
+        r"[\x00-\x1f\x7f]",
+        lambda match: " " if match.group(0) in "\r\n\t" else "",
+        sanitized,
+    )
+    for candidate in (cleaned, sanitized, re.sub(r',\s*([}\]])', r'\1', sanitized)):
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    return None
 
 
 def _looks_like_generated_result(value: str) -> bool:
@@ -794,16 +893,35 @@ def _looks_like_generated_result(value: str) -> bool:
     try:
         data = json.loads(value)
     except (TypeError, ValueError, json.JSONDecodeError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    return bool(
-        str(data.get("hook") or "").strip()
-        or str(data.get("script_voice") or "").strip()
-        or str(data.get("title_tiktok") or "").strip()
-        or str(data.get("skip_reason") or "").strip()
-        or data.get("should_make_video") is False
-    )
+        data = _try_parse_json_dict(value)
+    return _is_generated_result_dict(data)
+
+
+def _is_complete_generated_response(
+    text: str,
+    *,
+    exclude_json: str = "",
+    allow_repaired: bool = False,
+) -> bool:
+    """Xác nhận text chứa phản hồi JSON hoàn chỉnh do ChatGPT sinh ra (không phải JSON mẫu trong prompt)."""
+    candidate = _extract_last_json_object(text)
+    if candidate:
+        if exclude_json and candidate == exclude_json:
+            return False
+        if _looks_like_generated_result(candidate):
+            return True
+    if allow_repaired and "{" in str(text or "") and "}" in str(text or ""):
+        parsed = _try_parse_json_dict(text)
+        if not _is_generated_result_dict(parsed):
+            return False
+        if exclude_json:
+            try:
+                if parsed == json.loads(exclude_json):
+                    return False
+            except Exception:
+                pass
+        return True
+    return False
 
 
 def scroll_chat_to_bottom(page) -> bool:
@@ -870,20 +988,26 @@ def _read_latest_assistant_text(
                     const nodes = Array.from(document.querySelectorAll(selector));
                     if (nodes.length <= minimumCount) return {text: ''};
                     const node = nodes[nodes.length - 1];
-                    const candidates = [node, ...node.querySelectorAll(
+                    const activitySelector = '[class*="activity-header"], [data-agent-activity], [data-testid*="agent-activity"]';
+                    const cleanText = (el) => {
+                        const clone = el.cloneNode(true);
+                        clone.querySelectorAll(activitySelector).forEach((bad) => bad.remove());
+                        return (clone.innerText || clone.textContent || '').trim();
+                    };
+                    const preferred = Array.from(node.querySelectorAll(
                         '[data-markdown-text-style="assistant-message"], '
                         'pre, code, .markdown, .prose, [class*="markdown"], '
                         '[data-testid*="response"], [data-testid*="message-content"]'
-                    )];
-                    const texts = candidates
-                        .filter((item) => !item.matches(
-                            '[class*="activity-header"], [data-agent-activity], '
-                            '[data-testid*="agent-activity"]'
-                        ))
-                        .map((item) => (item.innerText || item.textContent || '').trim())
-                        .filter(Boolean);
-                    texts.sort((a, b) => b.length - a.length);
-                    return {text: texts[0] || ''};
+                    ))
+                        .filter((item) => !item.matches(activitySelector) && !item.closest(activitySelector))
+                        .map((item) => cleanText(item))
+                        .filter((t) => t && t.includes('{'));
+                    if (preferred.length) {
+                        preferred.sort((a, b) => b.length - a.length);
+                        return {text: preferred[0]};
+                    }
+                    const wholeText = cleanText(node);
+                    return {text: wholeText || ''};
                 }""",
                     {"selector": ASSISTANT_MESSAGE_SELECTOR, "minimumCount": minimum_count},
                 )
@@ -930,15 +1054,60 @@ def _read_latest_assistant_text(
     return ""
 
 
+STOP_BUTTON_SELECTOR = (
+    '[data-testid="stop-button"], '
+    '[data-testid="composer-stop-button"], '
+    '[data-testid*="stop-button"], '
+    'button[aria-label="Stop"], '
+    'button[aria-label="Stop streaming"], '
+    'button[aria-label="Stop generating"], '
+    'button[aria-label="Stop response"], '
+    'button[aria-label*="Stop streaming" i], '
+    'button[aria-label*="Stop generating" i], '
+    'button[aria-label="Dừng tạo"], '
+    'button[aria-label="Dừng phát trực tuyến"], '
+    'button[aria-label="Dừng phản hồi"], '
+    'button[aria-label*="Dừng tạo" i], '
+    'button[aria-label*="Dừng phát" i], '
+    'button[aria-label*="Dừng phản hồi" i], '
+    'button[aria-label="Dừng"]'
+)
+
+
 def _assistant_is_generating(page) -> bool:
     try:
-        stop_btn = page.locator(
-            '[data-testid="stop-button"], button[aria-label="Stop generating"], '
-            'button[aria-label="Stop"], button[aria-label="Dừng"]'
-        ).first
-        return stop_btn.count() > 0 and stop_btn.is_visible(timeout=800)
+        stop_btn = page.locator(STOP_BUTTON_SELECTOR).first
+        if stop_btn.count() > 0 and stop_btn.is_visible(timeout=500):
+            return True
     except Exception:
-        return False
+        pass
+    try:
+        if hasattr(page, "evaluate"):
+            streaming = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    };
+                    const streamingEls = document.querySelectorAll(
+                        '.result-streaming, [data-is-streaming="true"], [data-testid="streaming-indicator"]'
+                    );
+                    for (const el of streamingEls) {
+                        if (isVisible(el)) return true;
+                    }
+                    return false;
+                }"""
+            )
+            if streaming:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def wait_for_assistant_response(
@@ -949,12 +1118,16 @@ def wait_for_assistant_response(
 ) -> tuple[str, bool]:
     """Wait for a new complete response while continuously checking rate limits."""
     start = time.time()
+    hard_deadline = start + timeout_seconds + ACTIVE_STREAMING_MAX_EXTRA_SECONDS
     last_text = ""
     stable_since = None
+    extra_wait_notice_shown = False
 
-    while time.time() - start < timeout_seconds:
+    while True:
         if dismiss_rate_limit_dialog(page):
             return last_text, True
+
+        stop_visible = _assistant_is_generating(page)
 
         text = _read_latest_assistant_text(
             page,
@@ -962,24 +1135,85 @@ def wait_for_assistant_response(
             fallback_to_body=True,
             exclude_json=previous_json_text,
         )
+        if not text and not stop_visible and previous_assistant_count:
+            text = _read_latest_assistant_text(
+                page,
+                0,
+                exclude_json=previous_json_text,
+            )
+
+        now = time.time()
+        text_changed = False
         if text:
             if text != last_text:
                 last_text = text
-                stable_since = time.time()
+                stable_since = now
+                text_changed = True
 
-            # JSON cân bằng là kết quả hoàn chỉnh mà pipeline cần. Lấy ngay
-            # thay vì chờ thêm một khoảng ổn định cố định sau khi ChatGPT xong.
-            if has_complete_json_object(text):
+            stable_seconds = (now - stable_since) if stable_since is not None else 0.0
+            json_complete = _is_complete_generated_response(
+                text,
+                exclude_json=previous_json_text,
+                allow_repaired=not stop_visible,
+            )
+
+            # Chỉ kết thúc khi ChatGPT đã dừng sinh (nút Stop biến mất),
+            # JSON hợp lệ đã hoàn chỉnh VÀ nội dung đứng yên đủ ổn định.
+            if (
+                json_complete
+                and not stop_visible
+                and stable_seconds >= COMPLETE_RESPONSE_STABLE_SECONDS
+            ):
+                final_text = _read_latest_assistant_text(
+                    page,
+                    previous_assistant_count,
+                    fallback_to_body=True,
+                    exclude_json=previous_json_text,
+                ) or text
+                if final_text == text:
+                    return final_text, False
+                last_text = final_text
+                stable_since = time.time()
+                time.sleep(RESPONSE_POLL_INTERVAL_SECONDS)
+                continue
+
+            # Van an toàn: nút Stop kẹt hiển thị dù JSON hợp lệ đã đứng yên rất lâu.
+            if (
+                json_complete
+                and stop_visible
+                and stable_seconds >= COMPLETE_JSON_STUCK_STOP_SECONDS
+            ):
+                print(
+                    "      ℹ️ JSON bài báo đã hoàn chỉnh và đứng yên "
+                    f"{int(stable_seconds)}s dù nút Stop còn hiển thị; tiến hành đọc kết quả.",
+                    flush=True,
+                )
                 return text, False
 
-            if not _assistant_is_generating(page) and stable_since:
-                stable_seconds = time.time() - stable_since
+            if not stop_visible and not json_complete and stable_since is not None:
                 if stable_seconds >= INCOMPLETE_RESPONSE_STUCK_SECONDS:
                     print(
                         "      ⚠️ Phản hồi JSON đứng yên nhưng chưa hoàn chỉnh; "
-                        "sẽ tải lại đúng chat để thử tiếp."
+                        "sẽ tải lại đúng chat để thử tiếp.",
+                        flush=True,
                     )
                     return text, False
+
+        if now - start >= timeout_seconds:
+            actively_streaming = stop_visible or text_changed or (
+                stable_since is not None and (now - stable_since) < 15.0
+            )
+            if actively_streaming and now < hard_deadline:
+                if not extra_wait_notice_shown:
+                    print(
+                        "      ⏳ ChatGPT vẫn đang trả dữ liệu; tiếp tục chờ thêm "
+                        "đến khi sinh xong hoàn toàn...",
+                        flush=True,
+                    )
+                    extra_wait_notice_shown = True
+            else:
+                break
+
         time.sleep(RESPONSE_POLL_INTERVAL_SECONDS)
 
     return last_text, False
@@ -1376,16 +1610,23 @@ def analyze_article_with_chatgpt(
         try:
             raw_text = ""
             chat_url = CHATGPT_HOME_URL
+            previous_json_text = _extract_last_json_object(full_prompt)
             send_selectors = [
                 'button[type="submit"][aria-label="Send"]',
                 'button[type="submit"][aria-label="Send prompt"]',
+                'button[type="submit"][aria-label="Send message"]',
+                'button[type="submit"][aria-label="Gửi tin nhắn"]',
                 'button[type="submit"][aria-label="Gửi lời nhắc"]',
                 'button[type="submit"][aria-label="Gửi"]',
                 '[data-testid="send-button"]',
+                '[data-testid="composer-submit-button"]',
                 '#composer-submit-button',
                 'button[type="submit"].size-token-button-composer',
+                '[data-composer-footer-responsive] button.bg-composer-primary:not([data-composer-voice-start])',
                 'button[aria-label="Send"]',
                 'button[aria-label="Send prompt"]',
+                'button[aria-label="Send message"]',
+                'button[aria-label="Gửi tin nhắn"]',
                 'button[aria-label="Gửi lời nhắc"]',
                 'button[aria-label="Gửi"]',
                 'form button[type="submit"]',
@@ -1400,6 +1641,7 @@ def analyze_article_with_chatgpt(
                     time.sleep(3)
                     continue
                 time.sleep(2)
+                _dismiss_cookie_banner(page)
                 ensure_chat_mode_selected(page, timeout_seconds=4.0)
                 chat_url = remember_active_chat_url(page, chat_url)
 
@@ -1414,13 +1656,20 @@ def analyze_article_with_chatgpt(
 
                 try:
                     page.wait_for_selector(
-                        "#prompt-textarea, [contenteditable='true']", timeout=45000
+                        PROMPT_INPUT_SELECTOR, state="visible", timeout=25000
                     )
                     ensure_chat_mode_selected(page, timeout_seconds=4.0)
                 except Exception:
-                    if page.locator("#prompt-textarea, [contenteditable='true']").count() == 0:
+                    if page.locator(PROMPT_INPUT_SELECTOR).count() == 0 or not _locate_prompt_box(page).is_visible(timeout=500):
                         if is_cloudflare_challenge(page):
                             print("      ❌ Cloudflare chặn! Cần login lại ChatGPT.")
+                            context.close()
+                            return None
+                        if _is_chatgpt_logged_out(page):
+                            print(
+                                "      ❌ Profile ChatGPT Bài Báo đang bị ĐĂNG XUẤT (hiện nút Log in / Đăng nhập)! "
+                                "Vào 'Quản lý Profile Chrome' → bấm 'Mở và đăng nhập (Chromium chuẩn)' hoặc 'Dán Cookie JSON'."
+                            )
                             context.close()
                             return None
                         rate_limited = dismiss_rate_limit_dialog(page)
@@ -1437,17 +1686,46 @@ def analyze_article_with_chatgpt(
                         )
                         continue
 
-                # Sau khi tải lại, ưu tiên lấy kết quả đã hoàn tất trong chính
-                # cuộc chat trước đó thay vì gửi trùng prompt.
+                # Sau khi tải lại, ưu tiên chờ/lấy kết quả trong chính cuộc chat
+                # trước đó thay vì gửi trùng prompt.
                 if attempt > 1 and "/c/" in chat_url:
-                    existing_text = _read_latest_assistant_text(page)
-                    if has_complete_json_object(existing_text):
+                    if _assistant_is_generating(page):
                         print(
-                            "      ✅ Đã lấy được JSON hoàn chỉnh sau khi "
-                            "cuộn xuống cuối chat."
+                            "      ⏳ ChatGPT vẫn đang trả lời bài báo trong cuộc chat này; "
+                            "tiếp tục chờ xong..."
                         )
-                        raw_text = existing_text
-                        break
+                        resumed_text, resumed_rl = wait_for_assistant_response(
+                            page,
+                            0,
+                            timeout_seconds=CHATGPT_RESPONSE_TIMEOUT_SECONDS,
+                            previous_json_text=previous_json_text,
+                        )
+                        if not resumed_rl and _is_complete_generated_response(
+                            resumed_text,
+                            exclude_json=previous_json_text,
+                            allow_repaired=True,
+                        ):
+                            print("      ✅ Đã chờ và lấy đủ JSON bài báo sau khi tải lại chat.")
+                            raw_text = resumed_text
+                            break
+                    else:
+                        existing_text = _read_latest_assistant_text(
+                            page,
+                            0,
+                            fallback_to_body=True,
+                            exclude_json=previous_json_text,
+                        )
+                        if _is_complete_generated_response(
+                            existing_text,
+                            exclude_json=previous_json_text,
+                            allow_repaired=True,
+                        ):
+                            print(
+                                "      ✅ Đã lấy được JSON hoàn chỉnh sau khi "
+                                "cuộn xuống cuối chat."
+                            )
+                            raw_text = existing_text
+                            break
 
                 previous_assistant_count = _assistant_message_count(page)
 
@@ -1556,9 +1834,7 @@ def analyze_article_with_chatgpt(
                         previous_json_text = ""
                     prompt_value = ""
                     try:
-                        prompt_box = page.locator(
-                            "#prompt-textarea, [contenteditable='true']"
-                        ).first
+                        prompt_box = _locate_prompt_box(page)
                         try:
                             prompt_value = prompt_box.input_value(timeout=1000) or ""
                         except Exception:
@@ -1605,7 +1881,7 @@ def analyze_article_with_chatgpt(
                             pass
                         cur_box_len = -1
                         try:
-                            box = page.locator("#prompt-textarea, [contenteditable='true']").first
+                            box = _locate_prompt_box(page)
                             txt = ""
                             try:
                                 txt = box.input_value(timeout=500) or ""
@@ -1736,7 +2012,11 @@ def analyze_article_with_chatgpt(
                     time.sleep(RATE_LIMIT_RETRY_WAIT_SECONDS)
                     continue
 
-                if not raw_text or not has_complete_json_object(raw_text):
+                if not raw_text or not _is_complete_generated_response(
+                    raw_text,
+                    exclude_json=previous_json_text,
+                    allow_repaired=True,
+                ):
                     rate_limited = dismiss_rate_limit_dialog(page)
                     if rate_limited:
                         print(

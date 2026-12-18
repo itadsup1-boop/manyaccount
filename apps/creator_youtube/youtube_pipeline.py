@@ -83,11 +83,11 @@ def _build_channel_source_dict(channel_id: str, yt_source: dict[str, Any], item:
     return {
         "id": str(yt_source.get("id") or f"yt_{channel_id}"),
         "source_type": "youtube",
-        "source_name": f"YouTube · {yt_source.get('name') or item.get('channel_name') or 'Shorts'}",
+        "source_name": str(yt_source.get("name") or item.get("channel_name") or "").strip(),
         "source_url": str(item.get("url") or yt_source.get("channel_url") or ""),
         "id_tiktok": channel_id,
         "target_channels": [channel_id],
-        "sheet_type": "facebook" if str(channel_id or "").strip() == "Adsupnews" else "tong",
+        "sheet_type": "tong",
         "edit_mode": fb_edit_mode,
         "skip_topic_filter": bool(yt_source.get("skip_topic_filter", True)),
         "title_frame_path": intro_frame if os.path.exists(intro_frame) else "",

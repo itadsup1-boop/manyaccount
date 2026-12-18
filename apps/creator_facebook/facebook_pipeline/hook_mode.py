@@ -260,10 +260,12 @@ def build_hook_prompt(
             operator_profiles=operator_profiles,
         ),
         (
-            "Xem video, lời thoại (nếu có) và caption để tạo ĐÚNG MỘT câu hook tiếng Việt tự nhiên cho Voice AI đọc mở đầu:\n"
-            "- Nếu bài viết thiếu dữ liệu và tiêu đề/caption ngắn gọn (≤ 18 từ): dùng sát nội dung tiêu đề bài viết đó làm `hook`.\n"
-            "- Nếu tiêu đề/caption bài viết dài, đầy đủ nội dung (> 18 từ hoặc nhiều câu): biến tấu lại thành 1 đoạn `hook` súc tích, "
-            "thu hút dài 7-18 từ, nêu thẳng chủ thể và sự việc cốt lõi, không dài dòng và không bịa thêm dữ kiện.\n"
+            "Xem video, lời thoại (nếu có) và caption để tạo ĐÚNG MỘT câu `hook` tiếng Việt tự nhiên (9-18 từ) cho Voice AI đọc mở đầu:\n"
+            "- Viết câu `hook` súc tích, thu hút, KHÔNG chép y hệt `title_tiktok` và TUYỆT ĐỐI KHÔNG bịa thêm dữ kiện ngoài caption/lời thoại/video.\n"
+            "- Áp dụng ưu tiên các bài học hiệu suất & mẫu Hook thắng/flop mà Hermes tự học bên dưới (nếu có) để quyết định góc mở và cách dẫn.\n"
+            "- LẰN RANH ĐỎ AN TOÀN BẮT BUỘC:\n"
+            "  + CHÍNH TRỊ & NHÀ NƯỚC: TUYỆT ĐỐI KHÔNG nhắc đến, không ám chỉ, không tạo hiểu lầm hay kích động tranh cãi liên quan tới chính trị, Đảng, Nhà nước, lãnh đạo, cơ quan công quyền.\n"
+            "  + TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người, bệnh hiểm nghèo): bắt buộc viết NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG và tôn trọng nạn nhân.\n"
             "- Giọng TTS chỉ đọc câu này ở đầu video; phần sau giữ nguyên video và âm thanh gốc nên `script_voice` và `beats` bắt buộc "
             "để trống, `have_frame` bắt buộc false.\n"
             "- KHÔNG ĐƯỢC đặt should_make_video=false hay topic_fit=false chỉ vì thiếu dữ kiện, thiếu lời thoại hay video ngắn; "
@@ -276,13 +278,26 @@ def build_hook_prompt(
             f"LỜI THOẠI BÓC TÁCH TỪ VIDEO (WHISPER)\n{whisper_transcript.strip()}"
         )
     try:
-        from shared.core.channel_learning import load_prompt_learning
+        from shared.core.channel_learning import load_prompt_learning_bundle
 
-        learning_lessons = load_prompt_learning(channel_id)
-        if learning_lessons:
+        bundle = load_prompt_learning_bundle(channel_id)
+        learning_lines: list[str] = [f"- {lesson}" for lesson in (bundle.get("prompt_lessons") or [])[:4]]
+        winners = bundle.get("winning_hooks") or []
+        if winners:
+            learning_lines.append(
+                "🔥 MẪU HOOK THẮNG THẬT CỦA KÊNH (học nhịp & góc mở, không chép dữ kiện): "
+                + " | ".join(f'"{h}"' for h in winners[:3])
+            )
+        flops = bundle.get("losing_examples") or []
+        if flops:
+            learning_lines.append(
+                "❄️ MẪU HOOK FLOP CẦN NÉ TUYỆT ĐỐI: "
+                + " | ".join(f'"{h}"' for h in flops[:3])
+            )
+        if learning_lines:
             sections.append(
-                "BÀI HỌC HIỆU SUẤT KÊNH (CHỈ DÙNG ĐỂ VIẾT HOOK HAY HƠN, KHÔNG BỊA DỮ KIỆN)\n"
-                + "\n".join(f"- {lesson}" for lesson in learning_lessons[:6])
+                "BÀI HỌC HIỆU SUẤT KÊNH (ƯU TIÊN ÁP DỤNG ĐỂ VIẾT HOOK TRANH LUẬN KÉO VIEW/LIKE/CMT, KHÔNG BỊA DỮ KIỆN)\n"
+                + "\n".join(learning_lines)
             )
     except Exception:
         pass

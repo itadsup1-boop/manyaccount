@@ -661,24 +661,9 @@ def _scan_downloaded_asset(
 
 
 def _load_gemini_vision_key() -> str:
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = str(os.getenv(env_name) or "").strip()
-        if val:
-            return val
-    env_path = os.path.join(_PROJECT_ROOT, ".env")
-    if os.path.isfile(env_path):
-        try:
-            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    s = line.strip()
-                    for prefix in ("GEMINI_API_KEY=", "GOOGLE_API_KEY="):
-                        if s.startswith(prefix):
-                            v = s.split("=", 1)[1].strip().strip('"').strip("'")
-                            if v:
-                                return v
-        except Exception:
-            pass
-    return ""
+    from shared.core.gemini_keys import get_primary_gemini_api_key
+
+    return get_primary_gemini_api_key()
 
 
 def _verify_image_matches_beat_vision(
@@ -734,31 +719,65 @@ def _verify_image_matches_beat_vision(
         ],
         "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
     }
-    for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            resp = requests.post(url, json=payload, timeout=10.0)
-            if resp.status_code != 200:
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        is_gemini_key_rotatable_error,
+    )
+
+    def _verify_one_key(current_key: str) -> dict[str, Any] | None:
+        rotatable: tuple[int, str, str, int] | None = None
+        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={current_key}"
+                resp = requests.post(url, json=payload, timeout=10.0)
+                if resp.status_code != 200:
+                    should_rot, reason, cd_sec = is_gemini_key_rotatable_error(
+                        resp.status_code, resp.text[:240]
+                    )
+                    if should_rot:
+                        if reason == "invalid_api_key":
+                            raise GeminiKeyRotatableError(
+                                f"{model} HTTP {resp.status_code}",
+                                status_code=resp.status_code,
+                                reason=reason,
+                                cooldown_seconds=cd_sec,
+                            )
+                        if rotatable is None:
+                            rotatable = (resp.status_code, f"{model} HTTP {resp.status_code}", reason, cd_sec)
+                    continue
+                body = resp.json()
+                text = (
+                    (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
+                    or ""
+                ).strip()
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+                parsed = _json.loads(text)
+                if isinstance(parsed, dict) and "match" in parsed:
+                    score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
+                    passed = bool(parsed["match"]) and score >= 55
+                    return {
+                        "passed": passed,
+                        "score": score,
+                        "reason": str(parsed.get("reason") or "")[:160],
+                        "model": model,
+                        "skipped": False,
+                    }
+            except GeminiKeyRotatableError:
+                raise
+            except Exception:
                 continue
-            body = resp.json()
-            text = (
-                (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
-                or ""
-            ).strip()
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
-            parsed = _json.loads(text)
-            if isinstance(parsed, dict) and "match" in parsed:
-                score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
-                passed = bool(parsed["match"]) and score >= 55
-                return {
-                    "passed": passed,
-                    "score": score,
-                    "reason": str(parsed.get("reason") or "")[:160],
-                    "model": model,
-                    "skipped": False,
-                }
-        except Exception:
-            continue
+        if rotatable is not None:
+            code, msg, reason, cd_sec = rotatable
+            raise GeminiKeyRotatableError(msg, status_code=code, reason=reason, cooldown_seconds=cd_sec)
+        return None
+
+    try:
+        res = execute_with_gemini_keys(_verify_one_key, purpose="Media Vision Verify")
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        pass
     return {"passed": True, "score": 100, "reason": "vision_api_unavailable", "skipped": True}
 
 

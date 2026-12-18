@@ -1,0 +1,502 @@
+/* ==========================================================================
+   VERCEL-INSPIRED CLEAN EDITORIAL DESIGN SYSTEM (from awesome-design-md)
+   Replaces generic purple-indigo AI gradients & loud pastel badges with
+   crisp ink-on-paper contrast, 1px hairline structure & calm semantic color.
+   ========================================================================== */
+
+:root {
+  --bg-color: #fafafa;
+  --bg-gradient: none;
+  --sidebar-bg: #ffffff;
+  --card-bg: #ffffff;
+  --card-hover: #fafafa;
+  --text-primary: #171717;
+  --text-secondary: #4d4d4d;
+  --text-muted: #666666;
+  --accent: #171717;
+  --accent-hover: #000000;
+  --accent-glow: none;
+  --link-accent: #0070f3;
+  --success: #047857;
+  --success-glow: none;
+  --danger: #c50000;
+  --danger-glow: none;
+  --warning: #ab570a;
+  --border: #ebebeb;
+  --border-subtle: #f2f2f2;
+  --border-strong: #d4d4d4;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.06);
+  --radius: 8px;
+  --radius-lg: 10px;
+}
+
+body,
+.app-shell,
+.app-container {
+  background: #fafafa !important;
+  background-image: none !important;
+  color: #171717;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* Tabular numbers across stats, counters, tables & badges */
+table,
+.ticker-item strong,
+.yt-balance-chip,
+.status-pill,
+.yt-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- HEADER & TICKER (Crisp white + 1px hairline, zero purple glow) --- */
+.header-white {
+  background: #ffffff;
+  border-bottom: 1px solid #ebebeb;
+  box-shadow: none;
+}
+
+.header-white__top {
+  border-bottom: 1px solid #f2f2f2;
+  padding: 0.65rem 1.5rem;
+}
+
+.header-white__logo-badge {
+  width: 34px;
+  height: 34px;
+  background: #171717;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.header-white__title {
+  font-size: 1.02rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #171717;
+}
+
+.header-white__subtitle {
+  font-size: 0.76rem;
+  color: #666666;
+}
+
+.status-pill {
+  padding: 0.28rem 0.68rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.status-pill--success {
+  background: #f0fdf4;
+  color: #047857;
+  border: 1px solid #bbf7d0;
+}
+
+.status-pill--info {
+  background: #f5f5f5;
+  color: #171717;
+  border: 1px solid #e5e5e5;
+}
+
+.ticker-white {
+  background: #fafafa;
+  border-bottom: 1px solid #ebebeb;
+  height: 30px;
+  font-size: 0.76rem;
+}
+
+.ticker-white__label {
+  background: #171717;
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+}
+
+.ticker-item {
+  color: #4d4d4d;
+}
+
+.ticker-item strong {
+  color: #171717;
+  font-weight: 600;
+}
+
+.ticker-divider {
+  color: #d4d4d4;
+}
+
+/* --- SIDEBAR (Minimalist neutral navigation, no boxed lavender cards) --- */
+.sidebar-white {
+  width: 244px;
+  min-width: 244px;
+  background: #ffffff;
+  border-right: 1px solid #ebebeb;
+  padding: 0.85rem 0.65rem;
+}
+
+.sidebar-white__brand {
+  border-bottom: 1px solid #f2f2f2;
+  padding: 0.35rem 0.55rem 0.85rem;
+  margin-bottom: 0.65rem;
+}
+
+.brand-icon {
+  color: #171717;
+}
+
+.brand-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: #171717;
+  letter-spacing: -0.02em;
+}
+
+.sidebar-white__nav {
+  gap: 0.25rem;
+}
+
+.tool-dropdown-group {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none !important;
+}
+
+.tool-dropdown-group.is-active {
+  border-color: #ebebeb;
+  background: #fafafa;
+  box-shadow: none !important;
+}
+
+.tool-dropdown-header {
+  padding: 0.52rem 0.65rem;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.tool-dropdown-header:hover {
+  background: #f5f5f5;
+}
+
+.tool-dropdown-header.active-header {
+  background: #f5f5f5;
+}
+
+.tool-title-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #171717;
+}
+
+.tool-icon-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.arrow-btn {
+  color: #888888;
+}
+
+.arrow-btn:hover {
+  color: #171717;
+}
+
+.tool-dropdown-subitems {
+  padding: 0.25rem 0.35rem 0.4rem 1.75rem;
+  border-top: 1px solid #f0f0f0;
+  background: transparent;
+}
+
+.subitem-link {
+  padding: 0.38rem 0.65rem;
+  border-radius: 6px;
+  color: #4d4d4d;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.subitem-link:hover {
+  background: #f0f0f0;
+  color: #171717;
+}
+
+.subitem-link.subitem-active {
+  background: #171717;
+  color: #ffffff;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.nav-item:hover {
+  background: #f5f5f5;
+  color: #171717;
+}
+
+.nav-item.active {
+  background: #171717;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.sidebar-white__footer {
+  border-top: 1px solid #f2f2f2;
+  color: #888888;
+}
+
+/* --- BUTTONS & FORM CONTROLS (Vercel crisp ink buttons, zero neon glow) --- */
+.btn {
+  border-radius: 7px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.01em;
+  box-shadow: none !important;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.btn-primary {
+  background: #171717 !important;
+  color: #ffffff !important;
+  border: 1px solid #171717 !important;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #333333 !important;
+  border-color: #333333 !important;
+}
+
+.btn-success {
+  background: #047857 !important;
+  color: #ffffff !important;
+  border: 1px solid #047857 !important;
+}
+
+.btn-success:hover:not(:disabled) {
+  background: #065f46 !important;
+  border-color: #065f46 !important;
+}
+
+.btn-danger {
+  background: #ffffff !important;
+  color: #c50000 !important;
+  border: 1px solid #f5b5b5 !important;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #fef2f2 !important;
+  border-color: #c50000 !important;
+}
+
+.btn-ghost {
+  background: #ffffff !important;
+  color: #171717 !important;
+  border: 1px solid #e5e5e5 !important;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: #f5f5f5 !important;
+  border-color: #d4d4d4 !important;
+}
+
+.form-input,
+.form-select,
+.form-textarea {
+  background: #ffffff;
+  border: 1px solid #d4d4d4 !important;
+  border-radius: 7px !important;
+  color: #171717 !important;
+  box-shadow: none !important;
+}
+
+.form-input:focus,
+.form-select:focus,
+.form-textarea:focus {
+  border-color: #171717 !important;
+  box-shadow: 0 0 0 2px rgba(23, 23, 23, 0.1) !important;
+  outline: none;
+}
+
+/* --- CARDS & SURFACES --- */
+.media-column-card,
+.editorial-card,
+.yt-card {
+  background: #ffffff;
+  border: 1px solid #ebebeb !important;
+  border-radius: 10px !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03) !important;
+}
+
+/* --- TOOL YOUTUBE SHORTS POLISH (Calm monochrome structure, readable badges) --- */
+.yt-tabs-bar {
+  background: #ffffff;
+  border: 1px solid #ebebeb;
+  border-radius: 10px;
+  padding: 0.35rem;
+}
+
+.yt-tab-btn {
+  border-radius: 7px;
+  color: #4d4d4d;
+  font-weight: 500;
+}
+
+.yt-tab-btn:hover {
+  background: #f5f5f5;
+  color: #171717;
+}
+
+.yt-tab-btn.active {
+  background: #171717;
+  border-color: #171717;
+  color: #ffffff;
+}
+
+.yt-card__title {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #171717;
+}
+
+.yt-card__sub {
+  color: #666666;
+}
+
+.yt-options-row {
+  border-top: 1px solid #f0f0f0;
+}
+
+.yt-choice-pill {
+  border-radius: 6px;
+  border: 1px solid #e5e5e5;
+  background: #ffffff;
+  color: #4d4d4d;
+  font-weight: 500;
+}
+
+.yt-choice-pill:hover {
+  border-color: #a1a1a1;
+  color: #171717;
+  background: #fafafa;
+}
+
+.yt-choice-pill.active {
+  background: #171717 !important;
+  border-color: #171717 !important;
+  color: #ffffff !important;
+}
+
+.yt-ch-chip,
+.yt-src-chip {
+  border-radius: 6px;
+  border: 1px solid #e5e5e5;
+  background: #ffffff;
+  color: #4d4d4d;
+  font-weight: 500;
+}
+
+.yt-ch-chip:hover,
+.yt-src-chip:hover {
+  border-color: #a1a1a1;
+  color: #171717;
+}
+
+.yt-ch-chip.selected,
+.yt-src-chip.selected {
+  background: #171717 !important;
+  border-color: #171717 !important;
+  color: #ffffff !important;
+}
+
+.yt-multi-bar {
+  background: #fafafa !important;
+  border: 1px solid #e5e5e5 !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+
+.yt-multi-hint {
+  background: #f5f5f5 !important;
+  color: #4d4d4d !important;
+  border: 1px solid #e5e5e5 !important;
+  font-weight: 500 !important;
+}
+
+.yt-source-card {
+  background: #ffffff;
+  border: 1px solid #ebebeb !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+
+.yt-source-card--selected {
+  border-color: #171717 !important;
+  background: #ffffff !important;
+  box-shadow: inset 3px 0 0 #171717 !important;
+}
+
+.yt-badge {
+  background: #f5f5f5;
+  color: #4d4d4d;
+  border: 1px solid #e5e5e5;
+  font-weight: 500;
+  border-radius: 6px;
+}
+
+.yt-badge--all {
+  background: #f0fdf4;
+  color: #047857;
+  border-color: #bbf7d0;
+}
+
+.yt-badge--blue {
+  background: #eff6ff;
+  color: #0761d1;
+  border-color: #bfdbfe;
+}
+
+.yt-badge--red {
+  background: #fafafa;
+  color: #171717;
+  border-color: #d4d4d4;
+}
+
+.yt-balance-strip {
+  background: #fafafa;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+}
+
+.yt-balance-chip {
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  color: #171717;
+  font-weight: 500;
+  border-radius: 6px;
+}
+
+.yt-log-box {
+  background: #111111;
+  border: 1px solid #262626;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.yt-stream-pill {
+  border-radius: 7px;
+  border: 1px solid #e5e5e5;
+  background: #ffffff;
+  color: #4d4d4d;
+}
+
+.yt-stream-pill.active {
+  background: #171717 !important;
+  border-color: #171717 !important;
+  color: #ffffff !important;
+}
+
+.yt-checkbox {
+  accent-color: #171717;
+}

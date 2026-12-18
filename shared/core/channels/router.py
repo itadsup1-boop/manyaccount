@@ -298,8 +298,14 @@ def _ai_route_with_gemini(
     routing_rules_path: str | Path | None = None,
     project_root: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        has_any_gemini_api_key,
+        is_gemini_key_rotatable_error,
+    )
+
+    if not has_any_gemini_api_key():
         return None
     try:
         import requests
@@ -331,20 +337,40 @@ def _ai_route_with_gemini(
         f"- Lời thoại bóc tách: {(transcript or '')[:900]}\n\n"
         'Chỉ trả về JSON thuần: {"channel_id": "...", "confidence": 0.0-1.0, "reason": "1 câu tiếng Việt ngắn gọn"}'
     )
-    model = os.environ.get("VNEGO_ROUTER_GEMINI_MODEL", "gemini-2.5-flash")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    preferred_model = os.environ.get("VNEGO_ROUTER_GEMINI_MODEL", "").strip()
+    model_chain = [m for m in (preferred_model, "gemini-3.5-flash-lite", "gemini-2.5-flash") if m]
+    req_body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    }
+
+    def _call_one_key(api_key: str) -> dict[str, Any] | None:
+        rotatable: tuple[int, str, str, int] | None = None
+        for model in model_chain:
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            resp = requests.post(endpoint, json=req_body, timeout=15)
+            if resp.status_code == 200:
+                return resp.json()
+            should_rot, reason, cd_sec = is_gemini_key_rotatable_error(resp.status_code, resp.text[:300])
+            if should_rot:
+                if reason == "invalid_api_key":
+                    raise GeminiKeyRotatableError(
+                        f"{model} HTTP {resp.status_code}",
+                        status_code=resp.status_code,
+                        reason=reason,
+                        cooldown_seconds=cd_sec,
+                    )
+                if rotatable is None:
+                    rotatable = (resp.status_code, f"{model} HTTP {resp.status_code}", reason, cd_sec)
+        if rotatable is not None:
+            code, msg, reason, cd_sec = rotatable
+            raise GeminiKeyRotatableError(msg, status_code=code, reason=reason, cooldown_seconds=cd_sec)
+        return None
+
     try:
-        resp = requests.post(
-            endpoint,
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-            },
-            timeout=15,
-        )
-        if resp.status_code != 200:
+        data = execute_with_gemini_keys(_call_one_key, purpose="Channel Router")
+        if not data:
             return None
-        data = resp.json()
         raw_text = (
             data.get("candidates", [{}])[0]
             .get("content", {})

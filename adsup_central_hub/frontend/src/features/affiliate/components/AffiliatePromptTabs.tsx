@@ -26,8 +26,8 @@ export function AffiliateGrokTab({
     <div className="tab-pane-content">
       <div className="clean-white-card">
         <div className="card-section-header">
-          <h3><BrainCircuit size={18} /> Phân Tích Prompt & Chuyển Động (Grok AI)</h3>
-          <p>Trích xuất mô tả chuyển động camera, cử chỉ nhân vật và ánh sáng từ video mẫu.</p>
+          <h3><BrainCircuit size={18} /> Phân Tích Video & Tạo Prompt Chuyển Động (Gemini AI)</h3>
+          <p>Trích xuất mô tả chuyển động camera, cử chỉ nhân vật và ánh sáng từ video mẫu để gửi sang Google Flow hoặc Grok AI.</p>
         </div>
 
         <div className="card-section-body">
@@ -63,11 +63,11 @@ export function AffiliateGrokTab({
           >
             {isGrokAnalyzing ? (
               <>
-                <RefreshCw size={16} className="animate-spin" /> Đang Phân Tích Grok AI...
+                <RefreshCw size={16} className="animate-spin" /> Đang Phân Tích Video...
               </>
             ) : (
               <>
-                <Sparkles size={16} /> Kích Hoạt Phân Tích Grok AI
+                <Sparkles size={16} /> Phân Tích Video → Tạo Prompt (Gemini AI)
               </>
             )}
           </button>

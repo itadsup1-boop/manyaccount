@@ -209,7 +209,10 @@ class FacebookRendererWiringTests(unittest.TestCase):
             # 1) Untouched mode: no override kwargs injected
             edit_with_frame = MagicMock(return_value={"final_path": final_mp4})
             edit_no_frame = MagicMock(return_value={"final_path": final_mp4})
-            with patch.object(fb_render_stage, "run_video_qa", return_value=fake_qa):
+            with (
+                patch.object(fb_render_stage, "run_video_qa", return_value=fake_qa),
+                patch.object(fb_render_stage, "apply_source_credit", return_value=final_mp4),
+            ):
                 fb_render_stage.dispatch_fb_render_and_qa(
                     lifecycle=lifecycle,
                     dl={"path": "/tmp/src.mp4"},
@@ -246,7 +249,10 @@ class FacebookRendererWiringTests(unittest.TestCase):
 
             # 2) Customized mode: enables subtitles, disables BGM & delogo, hides body title
             edit_with_frame.reset_mock()
-            with patch.object(fb_render_stage, "run_video_qa", return_value=fake_qa):
+            with (
+                patch.object(fb_render_stage, "run_video_qa", return_value=fake_qa),
+                patch.object(fb_render_stage, "apply_source_credit", return_value=final_mp4),
+            ):
                 fb_render_stage.dispatch_fb_render_and_qa(
                     lifecycle=lifecycle,
                     dl={"path": "/tmp/src.mp4"},

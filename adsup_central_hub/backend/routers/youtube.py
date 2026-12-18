@@ -697,3 +697,41 @@ def get_youtube_status(request: Request):
         "logs": merged_logs,
         "workers": workers_payload,
     }
+
+
+@router.get("/api/youtube/cookies/status")
+def youtube_cookies_status():
+    from apps.creator_youtube.config import get_youtube_cookies_status
+
+    return get_youtube_cookies_status()
+
+
+@router.post("/api/youtube/cookies")
+async def upload_youtube_cookies(request: Request):
+    from apps.creator_youtube.config import save_youtube_cookies
+
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        raise HTTPException(status_code=403, detail="Chỉ quản trị viên mới có quyền cập nhật Cookie YouTube máy chủ.")
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload không hợp lệ.")
+    raw_text = str(body.get("raw_cookies") or body.get("cookies") or "").strip()
+    try:
+        info = save_youtube_cookies(raw_text)
+        return {"status": "success", **info}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/api/youtube/cookies")
+def clear_youtube_cookies(request: Request):
+    from apps.creator_youtube.config import delete_youtube_cookies
+
+    user = get_request_user(request)
+    if user is not None and not is_admin_user(user):
+        raise HTTPException(status_code=403, detail="Chỉ quản trị viên mới có quyền xóa Cookie YouTube máy chủ.")
+
+    removed = delete_youtube_cookies()
+    return {"status": "success", "removed": removed}

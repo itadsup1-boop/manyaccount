@@ -809,6 +809,93 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         self.assertEqual(r_post.status_code, 200, r_post.text)
         self.assertEqual(r_post.json()["source"]["distribution_mode"], "auto_route")
 
+    def test_youtube_cookies_json_netscape_and_pure_quantity_skips_probe(self):
+        from apps.creator_youtube import config as yt_cfg
+        from apps.creator_youtube import youtube_crawler as yt_crawl
+
+        cookies_file = os.path.join(self._tmp.name, "youtube_cookies.txt")
+        with patch.object(yt_cfg, "COOKIES_PATH", cookies_file):
+            # 1) Save Cookie-Editor JSON -> Netscape file with domain filtering + auth detection
+            raw_json = json.dumps(
+                [
+                    {
+                        "domain": ".youtube.com",
+                        "name": "SAPISID",
+                        "value": "fake_sapisid_value",
+                        "path": "/",
+                        "secure": True,
+                        "expirationDate": 1900000000.5,
+                    },
+                    {
+                        "domain": ".youtube.com",
+                        "name": "VISITOR_INFO1_LIVE",
+                        "value": "visitor123",
+                        "path": "/",
+                        "secure": True,
+                        "expirationDate": 0,
+                    },
+                    {
+                        "domain": ".unrelated.example.com",
+                        "name": "IGNORE_ME",
+                        "value": "nope",
+                    },
+                ]
+            )
+            saved = yt_cfg.save_youtube_cookies(raw_json, cookies_path=cookies_file)
+            self.assertTrue(saved["has_cookies"])
+            self.assertEqual(saved["cookie_count"], 2)
+            self.assertTrue(saved["has_auth_cookie"])
+            self.assertEqual(saved["source_format"], "json")
+
+            with open(cookies_file, "r", encoding="utf-8") as cookie_handle:
+                txt_content = cookie_handle.read()
+            self.assertIn("# Netscape HTTP Cookie File", txt_content)
+            self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tfake_sapisid_value", txt_content)
+            self.assertNotIn("IGNORE_ME", txt_content)
+
+            # 2) Auth opts pick up cookiefile automatically
+            auth_opts = yt_crawl._build_ytdlp_auth_opts(use_cookies=True)
+            self.assertEqual(auth_opts.get("cookiefile"), cookies_file)
+            self.assertEqual(auth_opts.get("js_runtimes"), {"node": {}})
+            self.assertEqual(auth_opts.get("remote_components"), ["ejs:github"])
+
+            # 3) API status + POST + DELETE
+            login_admin = self.client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+            headers = {"Authorization": f"Bearer {login_admin.json()['token']}"}
+
+            r_st = self.client.get("/api/youtube/cookies/status", headers=headers)
+            self.assertEqual(r_st.status_code, 200)
+            self.assertTrue(r_st.json()["has_cookies"])
+            self.assertEqual(r_st.json()["cookie_count"], 2)
+
+            r_del = self.client.delete("/api/youtube/cookies", headers=headers)
+            self.assertEqual(r_del.status_code, 200)
+            self.assertTrue(r_del.json()["removed"])
+            self.assertFalse(self.client.get("/api/youtube/cookies/status", headers=headers).json()["has_cookies"])
+
+            # 4) Pure quantity crawl (`lookback_days=0`) skips per-video network probing completely
+            probe_calls = {"n": 0}
+
+            def fail_if_called(_url: str):
+                probe_calls["n"] += 1
+                raise AssertionError("Should not probe metadata when lookback_days == 0")
+
+            with patch.object(yt_crawl, "_probe_single_short_meta", side_effect=fail_if_called):
+                res = yt_crawl.crawl_youtube_shorts(
+                    "https://www.youtube.com/@TINNHANH.OFFICIAL",
+                    lookback_days=0,
+                    max_items=2,
+                    flat_extract_fn=lambda _u, _m: {
+                        "channel": "Tin nhanh",
+                        "entries": [
+                            {"id": "vid_q1", "title": "Short 1"},
+                            {"id": "vid_q2", "title": "Short 2"},
+                        ],
+                    },
+                )
+            self.assertEqual(probe_calls["n"], 0)
+            self.assertEqual(len(res["items"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

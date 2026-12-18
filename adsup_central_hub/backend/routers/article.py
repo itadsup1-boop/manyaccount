@@ -1347,7 +1347,7 @@ def get_edit_mode_usage(channel_id: str, request: Request):
                         ukey = _norm_url_key(raw_url)
                         if ukey:
                             tiktok_existing_urls.add(ukey)
-                        short_name = raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url or f"Nguồn TikTok #{ch_idx + 1}"
+                        short_name = str(ch_item.get("source_name") or "").strip() or raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url or f"Nguồn TikTok #{ch_idx + 1}"
                         tiktok_sources.append(
                             {
                                 "source_id": str(ch_idx),
@@ -1364,7 +1364,7 @@ def get_edit_mode_usage(channel_id: str, request: Request):
                         ukey = _norm_url_key(raw_url)
                         if not ukey:
                             continue
-                        short_name = raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url
+                        short_name = str(ch_item.get("source_name") or "").strip() or raw_url.split("?")[0].rstrip("/").split("/")[-1] or raw_url
                         tiktok_pool.append(
                             {
                                 "key": ukey,
@@ -2064,6 +2064,7 @@ async def quick_add_source_for_tool(channel_id: str, request: Request):
 
         new_ch_item = {
             "url": norm_tt_url,
+            "source_name": raw_name,
             "limit": limit_val,
             "render_settings": {
                 "edit_mode": legacy_tt_label,
@@ -2102,7 +2103,7 @@ async def quick_add_source_for_tool(channel_id: str, request: Request):
                     "channels": updated_channels,
                 }
             ).execute()
-        added_name = norm_tt_url.split("?")[0].rstrip("/").split("/")[-1] or norm_tt_url
+        added_name = raw_name or norm_tt_url.split("?")[0].rstrip("/").split("/")[-1] or norm_tt_url
 
     elif tool_id == "youtube":
         if not raw_url:

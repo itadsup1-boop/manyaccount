@@ -4,6 +4,9 @@ export interface ChromeProfile {
   key: string;
   source_id: string;
   source_label: string;
+  auth_family?: string;
+  used_by_tools?: string[];
+  role_description?: string;
   name: string;
   channel: string;
   path: string;
@@ -19,10 +22,14 @@ export interface ChromeProfile {
 export interface ChromeProfileSource {
   id: string;
   label: string;
+  auth_family?: string;
+  tools?: string[];
+  description?: string;
   count: number;
 }
 
 export interface ChromeProfilesResponse {
   profiles: ChromeProfile[];
   sources: ChromeProfileSource[];
+  known_channels?: string[];
 }

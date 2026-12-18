@@ -24,6 +24,7 @@ interface AffiliateQueueTabProps {
   onToggleRender: () => void;
   onRefreshQueue: () => void;
   onRemoveItem: (id: string) => void;
+  onClearFinished: () => void;
 }
 
 export function AffiliateQueueTab({
@@ -32,10 +33,11 @@ export function AffiliateQueueTab({
   onToggleRender,
   onRefreshQueue,
   onRemoveItem,
+  onClearFinished,
 }: AffiliateQueueTabProps) {
   return (
     <div className="tab-pane-content">
-      <div className="queue-action-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+      <div className="queue-action-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
         <button
           type="button"
           className={`btn-render-toggle ${isRendering ? 'stop' : 'start'}`}
@@ -64,14 +66,24 @@ export function AffiliateQueueTab({
           )}
         </button>
 
-        <button
-          type="button"
-          className="btn-refresh-subtle"
-          onClick={onRefreshQueue}
-          style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid var(--border)', background: '#ffffff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}
-        >
-          <RefreshCw size={14} /> Làm Mới Trạng Thái
-        </button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button
+            type="button"
+            className="btn-refresh-subtle"
+            onClick={onClearFinished}
+            style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid var(--border)', background: '#ffffff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}
+          >
+            <Trash2 size={14} /> Dọn Job Đã Xong
+          </button>
+          <button
+            type="button"
+            className="btn-refresh-subtle"
+            onClick={onRefreshQueue}
+            style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid var(--border)', background: '#ffffff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}
+          >
+            <RefreshCw size={14} /> Làm Mới Trạng Thái
+          </button>
+        </div>
       </div>
 
       <div className="clean-white-card">
@@ -80,50 +92,79 @@ export function AffiliateQueueTab({
             <thead>
               <tr>
                 <th>STT</th>
+                <th>Engine</th>
                 <th>Ảnh Nhân Vật</th>
                 <th>Video Mẫu</th>
                 <th>Voice</th>
                 <th>Trạng Thái</th>
-                <th>Ghi Chú</th>
+                <th>Tiến Độ & Ghi Chú</th>
                 <th>Thao Tác</th>
               </tr>
             </thead>
             <tbody>
               {queue.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="empty-table-row" style={{ textAlign: 'center', padding: '30px', color: 'var(--text-muted)' }}>
-                    Hàng chờ hiện đang trống. Vui lòng thêm media từ tab "Quản Lý Kho Media".
+                  <td colSpan={8} className="empty-table-row" style={{ textAlign: 'center', padding: '30px', color: 'var(--text-muted)' }}>
+                    Hàng chờ hiện đang trống. Chọn Engine (Google Flow hoặc Grok AI) rồi thêm media từ tab "Quản Lý Kho Media".
                   </td>
                 </tr>
               ) : (
-                queue.map((item, index) => (
-                  <tr key={item.id}>
-                    <td>#{index + 1}</td>
-                    <td>📸 {item.image_file}</td>
-                    <td>🎬 {item.video_file}</td>
-                    <td>🎙️ {item.audio_file}</td>
-                    <td>
-                      <span className={`status-tag status-${item.status}`}>
-                        {item.status === 'completed' && <CheckCircle2 size={12} />}
-                        {item.status === 'processing' && <RefreshCw size={12} className="animate-spin" />}
-                        {item.status === 'pending' && <Clock size={12} />}
-                        {item.status === 'failed' && <AlertCircle size={12} />}
-                        {item.status}
-                      </span>
-                    </td>
-                    <td>{item.note}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn-trash-icon"
-                        onClick={() => onRemoveItem(item.id)}
-                        style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#ef4444' }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                queue.map((item, index) => {
+                  const isFlowJob = (item.video_engine || 'flow') === 'flow';
+                  return (
+                    <tr key={item.id}>
+                      <td>#{index + 1}</td>
+                      <td>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            padding: '3px 9px',
+                            borderRadius: '999px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            backgroundColor: isFlowJob ? '#ccfbf1' : '#dbeafe',
+                            color: isFlowJob ? '#0f766e' : '#1d4ed8',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isFlowJob ? 'Google Flow' : 'Grok AI'}
+                        </span>
+                      </td>
+                      <td>📸 {item.image_file}</td>
+                      <td>🎬 {item.video_file}</td>
+                      <td>🎙️ {item.audio_file}</td>
+                      <td>
+                        <span className={`status-tag status-${item.status}`}>
+                          {item.status === 'completed' && <CheckCircle2 size={12} />}
+                          {item.status === 'processing' && <RefreshCw size={12} className="animate-spin" />}
+                          {item.status === 'pending' && <Clock size={12} />}
+                          {item.status === 'failed' && <AlertCircle size={12} />}
+                          {item.status}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: '13px' }}>{item.note}</div>
+                        {item.status === 'processing' && item.progress > 0 && (
+                          <div style={{ marginTop: '4px', height: '5px', width: '100%', backgroundColor: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                            <div style={{ height: '100%', width: `${Math.min(100, item.progress)}%`, backgroundColor: '#0f766e', transition: 'width 0.3s ease' }} />
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-trash-icon"
+                          disabled={item.status === 'processing'}
+                          title={item.status === 'processing' ? 'Đang chạy' : 'Xóa khỏi hàng đợi'}
+                          onClick={() => onRemoveItem(item.id)}
+                          style={{ border: 'none', background: 'transparent', cursor: item.status === 'processing' ? 'not-allowed' : 'pointer', color: '#ef4444', opacity: item.status === 'processing' ? 0.4 : 1 }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -136,11 +177,13 @@ export function AffiliateQueueTab({
 interface AffiliateOutputsTabProps {
   outputs: OutputVideoItem[];
   onRefreshOutputs: () => void;
+  onDeleteOutput: (filename: string) => void;
 }
 
 export function AffiliateOutputsTab({
   outputs,
   onRefreshOutputs,
+  onDeleteOutput,
 }: AffiliateOutputsTabProps) {
   return (
     <div className="tab-pane-content">
@@ -195,7 +238,7 @@ export function AffiliateOutputsTab({
                       </div>
                     </div>
 
-                    <div style={{ marginTop: '14px', display: 'flex', gap: '10px' }}>
+                    <div style={{ marginTop: '14px', display: 'flex', gap: '8px' }}>
                       <a
                         href={out.url}
                         download={out.filename}
@@ -216,6 +259,24 @@ export function AffiliateOutputsTab({
                       >
                         <Download size={14} /> Tải Video MP4
                       </a>
+                      <button
+                        type="button"
+                        title="Xóa video này"
+                        onClick={() => onDeleteOutput(out.filename)}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: '1px solid #fecaca',
+                          backgroundColor: '#fef2f2',
+                          color: '#dc2626',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </div>
                   </div>
                 </div>

@@ -11,9 +11,9 @@ DEFAULT_GENERAL_SHEET = "tổng"
 
 
 def resolve_target_sheet_name(channel_id: str) -> str:
-    """Resolve the Google Sheet tab name for a channel (``facebook`` for Adsupnews, ``tổng`` otherwise)."""
-    clean = str(channel_id or "").replace("@", "").strip()
-    return DEFAULT_FACEBOOK_SHEET if clean == "Adsupnews" else DEFAULT_GENERAL_SHEET
+    """Resolve the Google Sheet tab name for a channel (unified on ``tổng`` for all channels)."""
+    _ = channel_id
+    return DEFAULT_GENERAL_SHEET
 
 
 def build_facebook_sheet_payload(

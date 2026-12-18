@@ -8,12 +8,73 @@ import html as html_lib
 import os
 import re
 import subprocess
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from apps.creator_youtube.config import VN_TZ, normalize_youtube_shorts_url
+from apps.creator_youtube.config import (
+    VN_TZ,
+    normalize_youtube_shorts_url,
+    resolve_youtube_cookies_file,
+)
 from apps.creator_youtube.ytsave_downloader import download_via_ytsave
+
+
+_YOUTUBE_IP_BLOCK_UNTIL_TS: float = 0.0
+_YOUTUBE_IP_BLOCK_COOLDOWN_SEC: int = 180
+
+
+def get_youtube_block_remaining_seconds() -> int:
+    rem = int(round(_YOUTUBE_IP_BLOCK_UNTIL_TS - time.time()))
+    return rem if rem > 0 else 0
+
+
+def mark_youtube_ip_blocked(cooldown_sec: int = _YOUTUBE_IP_BLOCK_COOLDOWN_SEC) -> int:
+    global _YOUTUBE_IP_BLOCK_UNTIL_TS
+    dur = max(15, int(cooldown_sec))
+    _YOUTUBE_IP_BLOCK_UNTIL_TS = time.time() + dur
+    return dur
+
+
+def clear_youtube_ip_block() -> None:
+    global _YOUTUBE_IP_BLOCK_UNTIL_TS
+    _YOUTUBE_IP_BLOCK_UNTIL_TS = 0.0
+
+
+def _is_youtube_bot_check_error(exc: Exception | str) -> bool:
+    msg = str(exc or "").lower()
+    return (
+        "confirm you're not a bot" in msg
+        or "confirm you’re not a bot" in msg
+        or "sign in to confirm" in msg
+    )
+
+
+def _build_ytdlp_auth_opts(
+    *,
+    use_cookies: bool = True,
+    player_clients: list[str] | None = None,
+    enable_ejs: bool = True,
+) -> dict[str, Any]:
+    """Build yt-dlp authentication, JS challenge solver (EJS), & player_client options."""
+    opts: dict[str, Any] = {}
+    if enable_ejs:
+        # yt-dlp 2026+ requires remote EJS solver (runs on local Node.js) to solve YouTube n/sig challenges
+        # and avoid HTTP 403 Forbidden on tv_embedded/web streams.
+        opts["js_runtimes"] = {"node": {}}
+        opts["remote_components"] = ["ejs:github"]
+    if use_cookies:
+        cookie_file = resolve_youtube_cookies_file()
+        if cookie_file:
+            opts["cookiefile"] = cookie_file
+        else:
+            browser_spec = str(os.getenv("YOUTUBE_COOKIES_FROM_BROWSER") or "").strip()
+            if browser_spec:
+                opts["cookiesfrombrowser"] = tuple(part.strip() for part in browser_spec.split(":") if part.strip())
+    if player_clients:
+        opts["extractor_args"] = {"youtube": {"player_client": list(player_clients)}}
+    return opts
 
 
 def _parse_upload_datetime(info: dict[str, Any]) -> datetime | None:
@@ -116,7 +177,7 @@ def _probe_single_short_meta_http(video_url: str) -> dict[str, Any]:
 
 
 def _probe_single_short_meta_ytdlp(video_url: str) -> dict[str, Any]:
-    """Fallback yt-dlp metadata probe with tight timeouts."""
+    """Fallback yt-dlp metadata probe with tight timeouts and YouTube cookies if configured."""
     import yt_dlp
 
     opts = {
@@ -129,6 +190,7 @@ def _probe_single_short_meta_ytdlp(video_url: str) -> dict[str, Any]:
         "retries": 1,
         "extractor_retries": 1,
         "check_formats": False,
+        **_build_ytdlp_auth_opts(use_cookies=False, player_clients=["mediaconnect", "android_vr"], enable_ejs=False),
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -191,6 +253,7 @@ def crawl_youtube_shorts(
             "socket_timeout": 15,
             "retries": 1,
             "extractor_retries": 1,
+            **_build_ytdlp_auth_opts(use_cookies=True),
         }
         with yt_dlp.YoutubeDL(flat_opts) as ydl:
             playlist_info = ydl.extract_info(shorts_url, download=False) or {}
@@ -313,12 +376,19 @@ def crawl_youtube_shorts(
         )
         return False
 
-    if not use_parallel:
+    # Pure quantity mode (`lookback_days == 0`) does not need upload_date filtering; skipping
+    # per-video yt-dlp probes avoids firing 40+ parallel requests that trip YouTube bot-checks.
+    skip_network_probe = (eff_lookback <= 0) and (probe_fn is None)
+
+    if not use_parallel or skip_network_probe:
         for entry in candidates:
             if len(collected) >= max_items:
                 break
             vid = str(entry.get("id") or "").strip()
-            needs_probe = (_parse_upload_datetime(entry) is None) or (entry.get("duration") is None)
+            needs_probe = (
+                not skip_network_probe
+                and ((_parse_upload_datetime(entry) is None) or (entry.get("duration") is None))
+            )
             full_meta = meta_prober(f"https://www.youtube.com/shorts/{vid}") if needs_probe else None
             if needs_probe:
                 probed_count += 1
@@ -456,7 +526,7 @@ def download_youtube_short(item: dict[str, Any], output_dir: str) -> dict[str, A
         except OSError:
             pass
 
-    ydl_opts = {
+    base_ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -471,17 +541,66 @@ def download_youtube_short(item: dict[str, Any], output_dir: str) -> dict[str, A
         "retries": 2,
     }
 
+    has_cookie_file = bool(resolve_youtube_cookies_file() or str(os.getenv("YOUTUBE_COOKIES_FROM_BROWSER") or "").strip())
+    attempts: list[tuple[str, dict[str, Any]]] = [
+        (
+            "mediaconnect",
+            _build_ytdlp_auth_opts(use_cookies=False, player_clients=["mediaconnect"], enable_ejs=True),
+        ),
+        (
+            "android_sdkless",
+            _build_ytdlp_auth_opts(use_cookies=False, player_clients=["android_sdkless"], enable_ejs=False),
+        ),
+        (
+            "tv_embedded+ejs",
+            _build_ytdlp_auth_opts(use_cookies=False, player_clients=["tv_embedded"], enable_ejs=True),
+        ),
+        (
+            "android_vr",
+            _build_ytdlp_auth_opts(use_cookies=False, player_clients=["android_vr"], enable_ejs=True),
+        ),
+    ]
+    if has_cookie_file:
+        attempts.append(("cookie+ejs", _build_ytdlp_auth_opts(use_cookies=True, enable_ejs=True)))
+
     info: dict[str, Any] = {}
     provider = "yt-dlp"
-    yt_dlp_failed = False
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            extracted = ydl.extract_info(video_url, download=True)
-            if isinstance(extracted, dict):
-                info = extracted
-    except Exception as exc:
-        print(f"   ❌ [YouTube] yt-dlp tải {video_url} lỗi: {exc}")
-        yt_dlp_failed = True
+    yt_dlp_failed = True
+    saw_bot_check = False
+    last_error = ""
+
+    blocked_rem = get_youtube_block_remaining_seconds()
+    if blocked_rem > 0:
+        print(
+            f"   ⚡ [YouTube] yt-dlp đang tạm chuyển thẳng sang Web bên thứ 3 ({blocked_rem}s còn lại do YouTube chặn Bot)..."
+        )
+    else:
+        for attempt_idx, (label, auth_opts) in enumerate(attempts):
+            if attempt_idx > 0:
+                cleanup_youtube_download_artifacts(output_dir, vid)
+            ydl_opts = {**base_ydl_opts, **auth_opts}
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    extracted = ydl.extract_info(video_url, download=True)
+                    if isinstance(extracted, dict):
+                        info = extracted
+                yt_dlp_failed = False
+                clear_youtube_ip_block()
+                break
+            except Exception as exc:
+                last_error = str(exc)
+                if _is_youtube_bot_check_error(exc):
+                    saw_bot_check = True
+                if attempt_idx < len(attempts) - 1:
+                    print(f"   ⚠️ [YouTube] yt-dlp ({label}) lỗi → thử client dự phòng...")
+                else:
+                    print(f"   ❌ [YouTube] yt-dlp tải {video_url} lỗi: {last_error}")
+
+    if yt_dlp_failed and saw_bot_check:
+        cooldown = mark_youtube_ip_blocked()
+        print(
+            f"   🌐 [YouTube] Tất cả client yt-dlp bị YouTube chặn Bot → kích hoạt tải qua Web bên thứ 3 (tạm ưu tiên Web {cooldown}s)."
+        )
 
     final_path = target_mp4 if os.path.exists(target_mp4) else ""
     if not final_path:
@@ -497,12 +616,12 @@ def download_youtube_short(item: dict[str, Any], output_dir: str) -> dict[str, A
         if not fallback:
             return None
         final_path = str(fallback["path"])
-        provider = "ytsave"
+        provider = str(fallback.get("provider") or "ytsave")
         info = {}
 
     w, h, dur = _probe_media_dimensions(final_path)
-    if provider == "ytsave" and (w <= 0 or h <= 0 or dur <= 0):
-        print("   ❌ [YTSave] File nhận được không vượt qua kiểm tra ffprobe")
+    if provider != "yt-dlp" and (w <= 0 or h <= 0 or dur <= 0):
+        print(f"   ❌ [{provider}] File nhận được không vượt qua kiểm tra ffprobe")
         try:
             os.remove(final_path)
         except OSError:

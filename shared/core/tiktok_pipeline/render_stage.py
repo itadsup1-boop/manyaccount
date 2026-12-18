@@ -16,6 +16,7 @@ from modules.video_remix import create_video_from_source_video
 from services.sheet_api import update_voice_links
 from services.supabase_api import SupabaseAPI
 from services.tts_api import create_voice_full_pipeline
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.tiktok_pipeline.config import (
     FONT_DIR,
     FRAME_DIR,
@@ -163,6 +164,7 @@ def voice_render_and_qa(
     paths: dict,
     vid_url: str,
     src_url: str,
+    source_name: str,
     target_tid: str,
     target_voice_id: str,
     target_render_settings: dict,
@@ -356,6 +358,17 @@ def voice_render_and_qa(
             "RENDER_FAILED",
             "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
         )
+    clean_source_name = str(source_name or "").strip()
+    if clean_source_name:
+        try:
+            final_path = apply_source_credit(final_path, clean_source_name)
+            ctx.logger.info(f"   🏷️ Đã gắn nguồn: {clean_source_name}")
+        except SourceCreditError as exc:
+            raise PipelineStageError(
+                "rendered",
+                "SOURCE_CREDIT_FAILED",
+                f"Không chèn được tên nguồn lên video: {exc}",
+            ) from exc
     lifecycle.advance("rendered")
 
     render_subtitle_path = (

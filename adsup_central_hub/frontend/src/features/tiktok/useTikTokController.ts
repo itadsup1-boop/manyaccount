@@ -24,7 +24,7 @@ export function useTikTokController() {
   const [selectedProfileAccountId, setSelectedProfileAccountId] = useState('');
   const [profileDraft, setProfileDraft] = useState<Record<string, string>>(buildSuggestedContentProfile());
   const [savedProfileDraft, setSavedProfileDraft] = useState<Record<string, string>>(emptyContentProfile);
-  const [newChannel, setNewChannel] = useState({ url: '', limit: 3 });
+  const [newChannel, setNewChannel] = useState({ url: '', source_name: '', limit: 3 });
   const [cloneLogs, setCloneLogs] = useState<string[]>(['[Hệ thống] Sẵn sàng...']);
   const [isCloneRunning, setIsCloneRunning] = useState(false);
   const [scheduleTimes, setScheduleTimes] = useState<string[]>([]);
@@ -309,6 +309,7 @@ export function useTikTokController() {
 
   const {
     handleAddChannel,
+    handleUpdateChannelSourceName,
     handleDeleteChannel,
     handleChannelEditMode,
     handleChannelSubtitlePosition,
@@ -422,6 +423,7 @@ export function useTikTokController() {
     handleRestoreSavedProfile,
     handleSaveAccountInstruction,
     handleAddChannel,
+    handleUpdateChannelSourceName,
     handleDeleteChannel,
     handleChannelEditMode,
     handleChannelSubtitlePosition,

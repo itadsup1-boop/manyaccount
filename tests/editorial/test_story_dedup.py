@@ -79,6 +79,52 @@ class TestStoryVectorDedup(unittest.TestCase):
         )
         self.assertFalse(diff.is_duplicate)
 
+    def test_false_positive_regressions_are_never_blocked(self):
+        """Chặn tuyệt đối các lỗi nhận nhầm thực tế: chữ 'năm'!=5, hashtag #theanh28, số ngày 12, tin thời tiết cách ngày."""
+        import time
+        from shared.core.story_dedup import extract_key_numbers, extract_named_entities
+
+        # 1. Chữ 'năm' (year) không bao giờ bị biến thành số '5'
+        nums_year = extract_key_numbers("Quê nhà đón thầy giáo ra trận trở về sau 56 năm")
+        self.assertIn("56", nums_year)
+        self.assertNotIn("5", nums_year)
+
+        # 2. Hashtag kênh nguồn (#theanh28, #thethao247) và âm tiết lẻ ('ninh', 'lan') không bị hút làm thực thể
+        ents = extract_named_entities(
+            "Hiện trường vụ cháy nhà thờ hơn 100 năm tuổi ở Ninh Bình #theanh28 #thethao247",
+            "Tin mới về Thái Lan và Ninh Bình.",
+        )
+        self.assertNotIn("theanh28", ents)
+        self.assertNotIn("thethao247", ents)
+        self.assertNotIn("ninh", ents)
+        self.assertNotIn("lan", ents)
+        self.assertIn("ninh binh", ents)
+
+        # 3. Hai bài báo tài chính tháng 12 chỉ chung 'sjc'/'usd' + ngày '12' nhưng nội dung khác -> không trùng
+        record_processed_story(
+            title="Giá vàng SJC ngày 12/12 tăng sốc lập đỉnh mới trên thị trường",
+            body="Sáng 12/12, giá vàng miếng SJC và tỷ giá USD biến động mạnh khi Fed giữ nguyên lãi suất.",
+            url="https://dantri.com.vn/kinh-doanh/gia-vang-12-12.htm",
+            channel_id="taichinh24444h",
+            store_path=self.tmp_file,
+        )
+        # Giả lập bài cũ đã qua 3 ngày -> bản tin thời tiết / giá vàng định kỳ hôm nay không bị chặn
+        import json
+        with open(self.tmp_file, "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        saved[-1]["created_at"] = time.time() - (3 * 86400)
+        with open(self.tmp_file, "w", encoding="utf-8") as fh:
+            json.dump(saved, fh, ensure_ascii=False)
+
+        fresh_gold = check_duplicate_story(
+            title="Giá vàng SJC ngày 15/12 bất ngờ quay đầu giảm mạnh theo giá thế giới",
+            body="Phiên sáng 15/12, giá vàng SJC và USD điều chỉnh sâu.",
+            url="https://dantri.com.vn/kinh-doanh/gia-vang-15-12.htm",
+            channel_id="taichinh24444h",
+            store_path=self.tmp_file,
+        )
+        self.assertFalse(fresh_gold.is_duplicate, msg=fresh_gold.reason)
+
     def test_video_visual_vector_detects_reup_with_frame_and_trim(self):
         """Video Re-up bị đè frame trên/dưới, cắt bớt đầu/cuối và nén lại vẫn bị bắt bởi Video Vector."""
         import shutil

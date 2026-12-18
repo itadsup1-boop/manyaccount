@@ -42,12 +42,12 @@ def analyze_article_with_ai(
         print("      ❌ Chưa cài google-generativeai: pip install google-generativeai")
         return None
 
-    if not api_key:
+    from shared.core.gemini_keys import execute_with_gemini_keys, has_any_gemini_api_key
+
+    if not api_key and not has_any_gemini_api_key():
         print("      ❌ GEMINI_API_KEY chưa điền trong .env")
         return None
 
-    genai.configure(api_key=api_key)
-    
     user_message = f"""BÀI BÁO:
 {article_text}
 
@@ -66,16 +66,23 @@ Hãy xử lý và BẮT BUỘC trả về JSON, và BẮT BUỘC thêm trường
         experiment_assignment=experiment_assignment,
     )
 
-    model = genai.GenerativeModel("gemini-2.0-flash")
-
     print(f"      🤖 Gửi bài báo cho AI xử lý...")
     try:
-        response = model.generate_content(
-            [prompt],
-            generation_config=genai.GenerationConfig(
-                temperature=0.7,
-                max_output_tokens=2048,
-            ),
+        def _run_with_key(current_key: str):
+            genai.configure(api_key=current_key)
+            model = genai.GenerativeModel("gemini-2.0-flash")
+            return model.generate_content(
+                [prompt],
+                generation_config=genai.GenerationConfig(
+                    temperature=0.7,
+                    max_output_tokens=2048,
+                ),
+            )
+
+        response = execute_with_gemini_keys(
+            _run_with_key,
+            explicit_api_key=api_key,
+            purpose="Article AI Script",
         )
 
         raw_text = response.text.strip()

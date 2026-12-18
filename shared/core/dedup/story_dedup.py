@@ -47,13 +47,14 @@ STORY_RETENTION_DAYS = 14
 MAX_STORED_STORIES = 600
 
 # Quy đổi chữ số tiếng Việt thường gặp trên tiêu đề báo sang số chuẩn
+# LƯU Ý: KHÔNG quy đổi "năm" -> "5" vì "năm" trong tiếng Việt hầu hết là đơn vị thời gian
+# ("40 năm", "56 năm", "năm 2026", "cuối năm") khiến mọi bài đều bị nhồi thêm số '5'!
 _VIET_NUMBER_WORDS = {
     "một": "1",
     "hai": "2",
     "ba": "3",
     "bốn": "4",
     "tư": "4",
-    "năm": "5",
     "sáu": "6",
     "bảy": "7",
     "tám": "8",
@@ -63,6 +64,34 @@ _VIET_NUMBER_WORDS = {
     "thập kỷ": "10 năm",
     "thập niên": "10 năm",
 }
+
+_TRIVIAL_CALENDAR_NUMBERS = {str(n) for n in range(1, 32)} | {"2024", "2025", "2026", "2027"}
+
+_RECURRING_DAILY_PATTERNS = (
+    "thoi tiet dem",
+    "thoi tiet ngay",
+    "du bao thoi tiet",
+    "khong khi lanh",
+    "gia vang",
+    "vang sjc",
+    "ty gia",
+    "gia xang",
+    "gia dau",
+    "gia ca phe",
+    "gia ho tieu",
+    "gia heo hoi",
+    "gia lon hoi",
+    "chung khoan hom nay",
+    "vn-index",
+    "vnindex",
+)
+RECURRING_DAILY_RETENTION_SECONDS = 30 * 3600  # 30 giờ (cùng ngày vẫn chặn, qua ngày mới cho lấy!)
+
+
+def is_recurring_daily_news(title: str, body: str = "") -> bool:
+    """Nhận diện tin cập nhật định kỳ theo ngày (thời tiết, giá vàng, tỷ giá, giá nông sản...)."""
+    sample = _strip_accents(f"{title or ''} {(body or '')[:180]}")
+    return any(pat in sample for pat in _RECURRING_DAILY_PATTERNS)
 
 # Quy đổi các cụm từ đồng nghĩa báo chí phổ biến về dạng chuẩn
 _SYNONYM_REPLACEMENTS = (
@@ -104,7 +133,20 @@ _COMMON_SENTENCE_STARTERS = {
     "ảnh", "video", "thông", "tin", "bất", "ngờ", "xôn", "xao", "mới", "đây",
     "vừa", "qua", "khi", "nếu", "với", "cho", "được", "đang", "sẽ", "đã",
     "tại", "từ", "đến", "về", "cách", "lô", "dàn", "loạt", "nhóm", "đội",
+    "thầy", "cô", "chị", "anh", "ông", "bà", "bé", "em", "bạn", "chàng",
+    "trường", "phòng", "nhà", "khu", "làng", "quê", "thời", "cảnh", "cháy",
+    "lũ", "mưa", "bão", "nổ", "vụ", "vì", "sao", "làm", "xem", "ngắm",
+    "cận", "toàn", "diễn", "biến", "nhìn", "để", "từ", "lập", "bắt", "khởi",
+    "doanh", "giá", "bảng", "tổng", "chọn", "mua", "bán", "tăng", "giảm",
+    "kinh", "phản", "trào", "cộng", "học", "sinh", "viên", "nữ", "nam",
 }
+
+_SOURCE_CHANNEL_NOISE_RE = re.compile(
+    r"^(?:theanh\d*|thethao\d+|auto\d+|j4f|vtv\d*|vtc\d*|k\d+|dt\d+|24h|tinnhanh\w*|yannews\w*|"
+    r"kienthuc\w*|thongtin\w*|sportsontiktok|beatvn|kenh14|cafef|cafebiz|vnexpress|dantri|"
+    r"tuoitre|thanhnien|vietnamnet|laodong|tienphong|znews|soha|tiktok\w*|shorts?|reels?|fyp)$",
+    re.IGNORECASE,
+)
 
 
 def _strip_accents(text: str) -> str:
@@ -125,8 +167,14 @@ def _normalize_text_for_matching(text: str) -> str:
 
 
 def extract_named_entities(title: str, body: str = "") -> set[str]:
-    """Trích xuất tên riêng / thương hiệu / mã hiệu (VD: 'toyota highlander', 'hai phong', 'xl7')."""
-    combined = f"{title or ''}. {(body or '')[:800]}"
+    """Trích xuất tên riêng / thương hiệu / mã hiệu (VD: 'toyota highlander', 'ninh binh', 'xl7').
+
+    Tự động bỏ qua hashtag/handle kênh nguồn (#theanh28, #thethao247...), từ viết hoa đầu câu
+    và không xé lẻ cụm danh từ Việt thành các âm tiết đơn gây nhiễu ('ninh', 'lan', 'mai', 'gia').
+    """
+    combined_raw = f"{title or ''}. {(body or '')[:800]}"
+    # Loại bỏ hashtag (#theanh28, #shorts) & handle (@tenkenh) trước khi trích thực thể
+    combined = re.sub(r"[#@][A-Za-z0-9_.\-]+", " ", combined_raw)
     entities: set[str] = set()
 
     # 1. Bắt chuỗi 2-4 từ viết hoa liên tiếp (Tên người, Địa danh, Tổ chức, Thương hiệu)
@@ -137,6 +185,7 @@ def extract_named_entities(title: str, body: str = "") -> set[str]:
         r"[a-zA-Z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\-]*)+)",
         combined,
     )
+    phrase_words_seen: set[str] = set()
     for phrase in cap_phrases:
         words = phrase.strip().split()
         # Bỏ từ đầu câu thông thường nếu đứng đầu cụm
@@ -145,26 +194,48 @@ def extract_named_entities(title: str, body: str = "") -> set[str]:
         if not words:
             continue
         norm = _strip_accents(" ".join(words)).strip()
-        if len(norm) >= 4:
+        if len(norm) >= 4 and norm not in _GENERIC_ENTITIES and not _SOURCE_CHANNEL_NOISE_RE.match(norm):
             entities.add(norm)
-            for w in norm.split():
-                if len(w) >= 5 and w not in _GENERIC_ENTITIES:
-                    entities.add(w)
+            norm_parts = norm.split()
+            for w in norm_parts:
+                phrase_words_seen.add(w)
+            # Giữ cụm 2 từ kề nhau cho chuỗi tên dài (VD: 'Thuận An Bình Dương' -> 'thuan an', 'binh duong'),
+            # tuyệt đối KHÔNG tách thành 1 âm tiết đơn ('ninh', 'lan', 'mai', 'gia').
+            if len(norm_parts) >= 3:
+                for i in range(len(norm_parts) - 1):
+                    bigram_ent = f"{norm_parts[i]} {norm_parts[i + 1]}"
+                    if (
+                        len(bigram_ent) >= 5
+                        and bigram_ent not in _GENERIC_ENTITIES
+                        and not _SOURCE_CHANNEL_NOISE_RE.match(bigram_ent)
+                    ):
+                        entities.add(bigram_ent)
 
-    # 2. Bắt các từ đơn viết hoa đặc trưng (Thương hiệu, Tên viết tắt, Mã model: Toyota, Xiaomi, XL7, SU7, CX-5, FIFA...)
-    single_caps = re.findall(
-        r"\b([A-Z][A-Za-z0-9\-]{2,}|[A-Za-z]+[\-]?\d+[A-Za-z0-9]*)\b",
+    # 2. Bắt từ viết tắt in hoa (BMW, FIFA, UAV, SJC...), mã sản phẩm/model (XL7, SU7, CX-5, XTC-03)
+    #    và tên riêng nước ngoài / thương hiệu đứng GIỮA câu (không lấy từ viết hoa đầu câu tiếng Việt!)
+    for m in re.finditer(
+        r"\b([A-Z]{2,}[A-Za-z0-9\-]*|[A-Za-z]{1,6}[\-]?\d+[A-Za-z0-9\-]*|[A-Z][a-z]{3,}(?:-[A-Za-z]+)?)\b",
         combined,
-    )
-    for token in single_caps:
+    ):
+        token = m.group(1)
         low = token.lower()
         if low in _COMMON_SENTENCE_STARTERS or low in _STOPWORDS:
             continue
         if token.isdigit():
             continue
         norm_tok = _strip_accents(low).replace("-", "")
-        if len(norm_tok) >= 3:
-            entities.add(norm_tok)
+        if len(norm_tok) < 3 or norm_tok in _GENERIC_ENTITIES or _SOURCE_CHANNEL_NOISE_RE.match(norm_tok):
+            continue
+        # Bỏ qua từ đơn đã thuộc cụm 2+ từ (tránh tách 'Ninh Bình' -> 'ninh', 'Thái Lan' -> 'lan')
+        is_acronym_or_code = token.isupper() or bool(re.search(r"\d", token))
+        if not is_acronym_or_code:
+            # Bỏ qua từ viết hoa ngay đầu chuỗi / sau dấu chấm, dấu gạch đứng, ngoặc kép, hai chấm
+            prefix_ctx = combined[max(0, m.start() - 3) : m.start()]
+            if m.start() == 0 or re.search(r"[.!?\n|:\"“'‘]\s*$", prefix_ctx):
+                continue
+            if norm_tok in phrase_words_seen:
+                continue
+        entities.add(norm_tok)
 
     return entities
 
@@ -175,13 +246,15 @@ def extract_key_numbers(title: str, body: str = "") -> set[str]:
     body_norm = _normalize_text_for_matching((body or "")[:600])
 
     nums: set[str] = set()
-    # Mọi con số xuất hiện ngay trên Tiêu đề đều rất quan trọng (VD: "4 chiếc", "10 năm", "1.6 tỷ", "15 nhân tố")
-    for match in re.findall(r"\b\d+(?:\.\d+)?\b", title_norm):
+    # Mọi con số xuất hiện ngay trên Tiêu đề đều rất quan trọng (VD: "4 chiếc", "2000m2", "1.6 tỷ")
+    # Hỗ trợ cả số dính đơn vị đo (2000m2, 500kg, 150km) nhưng không ăn mã chữ-số (XL7, SU7, U17)
+    num_pat = r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?=$|[^0-9.,]|[.,](?:\s|$))"
+    for match in re.findall(num_pat, title_norm):
         if match not in {"2025", "2026"}:
             nums.add(match)
 
     # Trong phần mở bài, lấy các số >= 2 chữ số hoặc số thập phân (tránh nhiễu số 1, 2)
-    for match in re.findall(r"\b\d+(?:\.\d+)?\b", body_norm):
+    for match in re.findall(num_pat, body_norm):
         if match in {"2025", "2026"}:
             continue
         if "." in match or len(match) >= 2:
@@ -376,10 +449,13 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     inter = len(a & b)
     if inter == 0:
         return 0.0
-    denom = min(len(a), len(b))
     union = len(a | b)
-    # Kết hợp Overlap Coefficient (khi 1 bài ngắn, 1 bài dài) và Jaccard
-    return 0.6 * (inter / denom) + 0.4 * (inter / union)
+    pure_jaccard = inter / union
+    # Chỉ pha thêm tỷ lệ overlap nhẹ khi có ít nhất 3 từ trùng để không phồng giả tiêu đề ngắn
+    if inter < 3:
+        return pure_jaccard
+    denom = min(len(a), len(b))
+    return 0.25 * (inter / denom) + 0.75 * pure_jaccard
 
 
 @dataclass(frozen=True)
@@ -393,24 +469,39 @@ class StoryMatchResult:
 
 _GENERIC_ENTITIES = {
     # Địa danh/quốc gia quá rộng (hàng chục tin khác nhau mỗi ngày)
-    "viet nam", "vietnam", "viet", "nam", "ha noi", "ha_noi", "tphcm", "tp hcm",
+    "viet nam", "vietnam", "viet", "nam", "ha noi", "ha_noi", "tphcm", "tp hcm", "hcm",
     "ho chi minh", "sai gon", "da nang", "hai phong", "can tho",
     "mien bac", "mien nam", "mien trung", "bac bo", "nam bo", "trung bo",
     "dong nam a", "chau au", "chau a", "trung dong",
-    "trung quoc", "hoa ky", "my", "nhat ban", "han quoc", "thai lan",
-    "anh", "duc", "phap", "nga", "uc",
+    "trung quoc", "hoa ky", "my", "nhat ban", "han quoc", "thai lan", "an do",
+    "philippines", "indonesia", "malaysia", "singapore", "campuchia", "lao",
+    "anh", "duc", "phap", "nga", "uc", "peru", "canada", "brazil",
     "tp", "the gioi", "quoc te", "trong nuoc", "thu do", "nguoi viet",
     "nguoi", "quoc gia", "chinh phu", "nha nuoc", "bo", "tinh",
     "thanh pho", "huyen", "quan", "phuong", "xa", "duong", "pho",
+    # Cơ quan, tiền tệ, loại sản phẩm/từ phổ thông hay xuất hiện ở nhiều bài khác vụ việc
+    "usd", "vnd", "suv", "mpv", "top", "camera", "video", "clip", "news", "media",
+    "bo cong", "bo cong an", "cuc canh", "cuc canh sat", "bo y", "bo y te",
+    "so tai", "so giao thong", "ubnd", "tand", "vksnd", "csgt", "pccc", "bhxh",
+    "doanh", "nhi", "gia", "thay", "trang", "chi", "truong", "ban", "phong",
+    "quy", "thu", "thao", "khu", "kinh", "khanh", "mai", "lan", "loan", "thy", "tam",
     # Họ/chữ lót Việt Nam & từ đơn hay bị tách ra từ cụm viết hoa
     "nguyen", "tran", "pham", "hoang", "huynh", "phan", "dang", "bui",
     "duong", "thanh", "minh", "quoc", "trung", "dong", "tay", "bac",
     "hung", "long", "quang", "thinh", "phuc", "tien", "tuan", "linh",
     "sang", "chieu", "toi", "dem", "ngay", "thang", "mua", "the", "may",
     "giang", "ninh", "binh", "hoa", "son", "hai", "van", "duc",
-    # Tên nguồn/nền tảng không phải tên sự kiện
-    "mxh", "mxh o", "tiktok", "facebook", "youtube", "vnexpress",
-    "dantri", "dan tri", "dt360", "tuoi tre", "thanh nien", "vtv", "vov",
+    # Tên nguồn/kênh/nền tảng/hashtag tuyệt đối không phải tên sự kiện
+    "mxh", "mxh o", "tiktok", "tiktoker", "facebook", "youtube", "youtuber",
+    "vnexpress", "bao vnexpress", "dantri", "dan tri", "bao dan tri", "bao dantri", "dt360",
+    "tuoi tre", "bao tuoi tre", "thanh nien", "bao thanh nien", "bao lao dong",
+    "vtv", "vov", "vtv24", "vtc", "vtcnews", "cafef", "cafebiz", "kenh14", "beatvn", "yannews",
+    "tinnhanh", "theanh28", "theanh28news", "thethao247", "sportsontiktok",
+    "auto5", "j4f", "kienthuckinhte28", "thongtinkinhte", "znews", "soha",
+    "vietnamnet", "laodong", "tienphong", "short", "shorts", "reels", "viral", "trending",
+    # Chủ đề chung & mảnh tách từ địa danh lớn
+    "chi minh", "ho chi", "showbiz", "pov", "the thao", "noel", "giang sinh",
+    "ceo", "bo dao", "dao nha", "bao", "mang", "nhan",
 }
 
 
@@ -444,8 +535,14 @@ def compare_story_fingerprints(
     e_ttok = set(existing_fp.get("title_tokens") or [])
 
     shared_entities = c_ent & e_ent
-    specific_shared_entities = {e for e in shared_entities if e not in _GENERIC_ENTITIES}
+    specific_shared_entities = {
+        e for e in shared_entities
+        if e not in _GENERIC_ENTITIES and not _SOURCE_CHANNEL_NOISE_RE.match(e)
+    }
     shared_numbers = c_num & e_num
+    specific_shared_numbers = {
+        n for n in shared_numbers if str(n).strip() not in _TRIVIAL_CALENDAR_NUMBERS
+    }
     shared_title_tokens = c_ttok & e_ttok
 
     ent_sim = _jaccard(c_ent, e_ent)
@@ -464,35 +561,49 @@ def compare_story_fingerprints(
     vec_e = _reconstruct_vector(existing_fp)
     content_vec_sim = vector_cosine_similarity(vec_c, vec_e)
 
-    # Nếu cả hai bài đều có tên riêng/thực thể rõ ràng nhưng KHÔNG chung bất kỳ thực thể
-    # đặc thù nào hay từ khóa tiêu đề quan trọng nào -> khác chủ đề (VD: Toyota Hilux vs Mazda CX-5)
-    if c_ent and e_ent and not specific_shared_entities and title_sim < 0.35 and title_vec_sim < 0.40:
+    # Nếu cả hai bài đều có thực thể đặc thù rõ ràng nhưng KHÔNG chung thực thể đặc thù nào
+    # hay độ tương đồng tiêu đề thấp -> khác vụ việc (VD: cháy Ninh Bình vs cháy Bắc Ninh)
+    c_spec_ent = {e for e in c_ent if e not in _GENERIC_ENTITIES and not _SOURCE_CHANNEL_NOISE_RE.match(e)}
+    e_spec_ent = {e for e in e_ent if e not in _GENERIC_ENTITIES and not _SOURCE_CHANNEL_NOISE_RE.match(e)}
+    if c_spec_ent and e_spec_ent and not specific_shared_entities and title_sim < 0.40 and title_vec_sim < 0.45:
         return StoryMatchResult(False, round(min(content_vec_sim, tok_sim) * 0.3, 3))
 
     # Công thức điểm sự kiện tổng hợp kết hợp cả Title Vector lẫn Content Vector:
     score = (
-        0.25 * content_vec_sim
-        + 0.22 * title_vec_sim
-        + 0.23 * ent_sim
+        0.28 * content_vec_sim
+        + 0.25 * title_vec_sim
+        + 0.20 * ent_sim
         + 0.14 * title_sim
         + 0.08 * tok_sim
-        + 0.08 * num_sim
+        + 0.05 * num_sim
     )
 
-    # Chốt A: Riêng Title Vector rất gần nhau (>= 0.60) + chung chủ thể/số liệu
-    if title_vec_sim >= 0.60 and (specific_shared_entities or shared_numbers or len(shared_title_tokens) >= 3):
+    # Chốt A: Riêng Title Vector rất gần nhau (>= 0.60) + chung chủ thể/số liệu đặc thù
+    if title_vec_sim >= 0.60 and (specific_shared_entities or specific_shared_numbers or len(shared_title_tokens) >= 4):
         score = max(score, title_vec_sim, 0.75)
-    # Chốt B: Title giật tít khác nhau nhưng Content Vector rất gần nhau (>= 0.58) + chung chủ thể
-    if content_vec_sim >= 0.58 and (specific_shared_entities or len(shared_numbers) >= 2):
+    # Chốt B: Title giật tít khác nhau nhưng Content Vector rất gần nhau (>= 0.56) + chung chủ thể/số liệu đặc thù
+    if content_vec_sim >= 0.56 and (specific_shared_entities or len(specific_shared_numbers) >= 2):
         score = max(score, content_vec_sim, 0.76)
-    # Chốt C: Trùng >= 2 thực thể đặc thù + >= 1 số liệu + nội dung liên quan
-    if len(specific_shared_entities) >= 2 and len(shared_numbers) >= 1 and (content_vec_sim >= 0.32 or title_vec_sim >= 0.32 or tok_sim >= 0.22):
+    # Chốt C: Trùng >= 2 thực thể đặc thù + >= 1 số liệu đặc thù (KHÔNG tính ngày 1..31) + vector thực sự gần (>= 0.28)
+    if (
+        len(specific_shared_entities) >= 2
+        and len(specific_shared_numbers) >= 1
+        and (content_vec_sim >= 0.28 or title_vec_sim >= 0.28)
+    ):
         score = max(score, 0.80, content_vec_sim, title_vec_sim)
-    # Chốt D: Trùng >= 1 thực thể đặc thù + >= 2 con số đặc trưng của vụ việc
-    elif len(specific_shared_entities) >= 1 and len(shared_numbers) >= 2 and (content_vec_sim >= 0.32 or title_vec_sim >= 0.32 or tok_sim >= 0.22):
+    # Chốt D: Trùng >= 1 thực thể đặc thù + >= 2 số liệu đặc thù (KHÔNG tính ngày 1..31) + vector thực sự gần (>= 0.28)
+    elif (
+        len(specific_shared_entities) >= 1
+        and len(specific_shared_numbers) >= 2
+        and (content_vec_sim >= 0.28 or title_vec_sim >= 0.28)
+    ):
         score = max(score, 0.76, content_vec_sim, title_vec_sim)
-    # Chốt E: Tiêu đề trùng khớp từ vựng cao (>= 58%)
-    elif title_sim >= 0.58 and (specific_shared_entities or shared_numbers or len(shared_title_tokens) >= 4):
+    # Chốt E: Tiêu đề trùng khớp từ vựng cao (>= 62%) VÀ vector cũng gần (>= 0.42)
+    elif (
+        title_sim >= 0.62
+        and (title_vec_sim >= 0.42 or content_vec_sim >= 0.42)
+        and (specific_shared_entities or specific_shared_numbers or len(shared_title_tokens) >= 4)
+    ):
         score = max(score, 0.72)
 
     score = round(min(1.0, score), 3)
@@ -501,10 +612,10 @@ def compare_story_fingerprints(
             f"title_vec={int(title_vec_sim * 100)}%",
             f"content_vec={int(content_vec_sim * 100)}%",
         ]
-        if shared_entities:
-            details.append(f"thực thể={sorted(shared_entities)[:4]}")
-        if shared_numbers:
-            details.append(f"số liệu={sorted(shared_numbers)[:4]}")
+        if specific_shared_entities:
+            details.append(f"thực thể={sorted(specific_shared_entities)[:4]}")
+        if specific_shared_numbers:
+            details.append(f"số liệu={sorted(specific_shared_numbers)[:4]}")
         reason_str = f"Độ trùng sự kiện {int(score * 100)}% ({', '.join(details)})"
         return StoryMatchResult(
             is_duplicate=True,
@@ -623,11 +734,17 @@ def check_duplicate_story(
 
     best_match = StoryMatchResult(False, 0.0)
     clean_channel = str(channel_id or "").strip().lower()
+    recurring_daily = is_recurring_daily_news(title, body)
+    recurring_cutoff = time.time() - RECURRING_DAILY_RETENTION_SECONDS
 
     for existing in reversed(pool):
         if scope == "channel" and clean_channel:
             ex_ch = str(existing.get("channel_id") or "").strip().lower()
             if ex_ch and ex_ch != clean_channel:
+                continue
+        if recurring_daily:
+            ex_ts = float(existing.get("created_at") or 0.0)
+            if ex_ts > 0 and ex_ts < recurring_cutoff:
                 continue
         res = compare_story_fingerprints(cand_fp, existing, threshold=threshold)
         if res.is_duplicate:
@@ -654,6 +771,7 @@ def check_duplicate_story(
                 numbers=cand_fp.get("numbers") or (),
                 tokens=cand_fp.get("tokens") or (),
                 db_path=semantic_db_path or DEFAULT_VECTOR_DB_PATH,
+                retention_hours=30 if recurring_daily else None,
             )
             if sem.is_duplicate:
                 return StoryMatchResult(

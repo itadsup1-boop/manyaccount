@@ -247,6 +247,7 @@ def run_worker_process(account_id: str) -> None:
                     paths=dl["paths"],
                     vid_url=vid_url,
                     src_url=src_url,
+                    source_name=str(channel.get("source_name") or ""),
                     target_tid=target_tid,
                     target_voice_id=route["target_voice_id"],
                     target_render_settings=route["target_render_settings"],

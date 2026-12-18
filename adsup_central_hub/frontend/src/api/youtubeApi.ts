@@ -183,4 +183,25 @@ export const youtubeApi = {
       '/api/youtube/stop',
       sourceId ? { source_id: sourceId } : {},
     ),
+  getCookiesStatus: () =>
+    apiGet<{
+      has_cookies: boolean;
+      cookie_count: number;
+      has_auth_cookie: boolean;
+      updated_at: string | null;
+    }>('/api/youtube/cookies/status'),
+  saveCookies: (rawCookies: string) =>
+    apiRequestJson<{
+      status?: string;
+      has_cookies?: boolean;
+      cookie_count?: number;
+      has_auth_cookie?: boolean;
+      source_format?: string;
+      updated_at?: string;
+      detail?: string;
+    }>('/api/youtube/cookies', {
+      method: 'POST',
+      body: JSON.stringify({ raw_cookies: rawCookies }),
+    }),
+  deleteCookies: () => apiDelete<{ status?: string; removed?: boolean }>('/api/youtube/cookies'),
 };

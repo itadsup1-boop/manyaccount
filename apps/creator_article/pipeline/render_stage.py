@@ -19,6 +19,7 @@ from apps.creator_article.pipeline.processed_store import normalize_article_url
 from shared.core.channel_editorial import TARGET_VOICE_SPEED, get_channel_voice_speed
 from shared.core.pipeline_state import PipelineStageError
 from shared.core.rights_guard import guard_image_assets
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_qa import run_video_qa
 from shared.core.vietnamese_accent import is_vietnamese_accented_valid
 from shared.services.tts_api import create_voice_full_pipeline, probe_audio_duration
@@ -560,6 +561,17 @@ def render_legacy_slideshow_video(
 
     if not os.path.exists(output_video_path):
         raise PipelineStageError("rendered", "RENDER_FAILED", "Render FFmpeg không tạo ra file MP4.")
+    article_source_name = str(article_data.get("source_name") or "").strip()
+    if article_source_name:
+        try:
+            apply_source_credit(output_video_path, article_source_name)
+            print(f"   [KÊNH {id_tiktok}] 🏷️ Đã gắn nguồn: {article_source_name}")
+        except SourceCreditError as exc:
+            raise PipelineStageError(
+                "rendered",
+                "SOURCE_CREDIT_FAILED",
+                f"Không chèn được tên nguồn lên video: {exc}",
+            ) from exc
     lifecycle.advance("rendered")
     trace_pipeline_step(
         id_tiktok, article_url, "render", "completed",
@@ -602,6 +614,8 @@ def render_legacy_slideshow_video(
                 beats=ai_result.get("beats"),
                 subtitle_style=ai_result.get("subtitle_style", "keyword_highlight"),
             )
+            if article_source_name:
+                apply_source_credit(output_video_path, article_source_name)
             qa_result = run_video_qa(
                 output_video_path,
                 subtitle_ass_path=subtitle_ass_path if os.path.exists(subtitle_ass_path) else "",

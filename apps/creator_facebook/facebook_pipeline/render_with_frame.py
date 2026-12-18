@@ -350,13 +350,23 @@ def edit_video_with_frame(
     )
 
     raw_logo = source.get("logo_path")
-    logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
-    if not (logo_path and os.path.exists(logo_path)):
-        _ch_logo = os.path.join(
-            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "logo.png"
-        )
-        if os.path.exists(_ch_logo):
-            logo_path = _ch_logo
+    _clean_ch = str(channel_id or "").strip().lstrip("@")
+    _ch_logo = (
+        os.path.join(PROJECT_ROOT, "assets", "channels", _clean_ch, "logo.png")
+        if _clean_ch
+        else ""
+    )
+    if is_tele_bot and raw_logo:
+        logo_path = download_asset_safe("logo", raw_logo)
+    elif raw_logo and os.path.exists(str(raw_logo)):
+        logo_path = str(raw_logo)
+    elif _ch_logo and os.path.exists(_ch_logo):
+        logo_path = _ch_logo
+    elif not _clean_ch or _clean_ch.lower() == "adsupnews":
+        # assets/logo.png là logo riêng của Adsupnews — TUYỆT ĐỐI không gắn đè lên kênh khác
+        logo_path = LOGO_PATH
+    else:
+        logo_path = ""
 
     has_title_frame = (
         False

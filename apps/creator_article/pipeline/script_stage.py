@@ -121,8 +121,13 @@ def generate_and_validate_article_script(
         )
         return {"status": "skipped", "source_metadata": source_metadata}
 
+    production_source = {
+        **ai_result,
+        "source_url": str(article_data.get("source_url") or article_url or ""),
+        "source_name": str(article_data.get("source_name") or "").strip(),
+    }
     prod_job_id, prod_report = save_production_job_snapshot(
-        id_tiktok, article_url, ai_result, editorial_profile
+        id_tiktok, article_url, production_source, editorial_profile
     )
 
     topic_fit = True  # TẠM THỜI TẮT LỌC NỘI DUNG THEO YÊU CẦU

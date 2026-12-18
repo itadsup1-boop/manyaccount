@@ -210,8 +210,8 @@ def publish_or_stage_fb_video(
 
     print("      📊 [6/6] Lưu kết quả lên Google Sheet & Database...")
     target_channel = get_source_target_channel(source)
-    sheet_type = source.get("sheet_type")
-    write_to_tong = (str(target_channel or "").strip() != "Adsupnews") or (sheet_type == "tong")
+    # Gộp chung tất cả nguồn (Facebook, VNE-GO, YouTube Shorts, Telegram Bot) và tất cả kênh vào duy nhất tab 'tổng'
+    write_to_tong = True
 
     if write_to_tong:
         from shared.services.sheet_api import save_to_sheet, update_final_result

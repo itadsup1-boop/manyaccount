@@ -53,9 +53,6 @@
     },
     "custom_edit_modes": [],
     "tool_edit_modes": {},
-    "source_edit_modes": {
-        "youtube:yt_6dfb8c64": "full_ai_voiceover",
-        "youtube:yt_f916a4bf": "full_ai_voiceover"
-    },
+    "source_edit_modes": {},
     "frame_content_disabled": true
 }

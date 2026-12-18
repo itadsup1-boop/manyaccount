@@ -21,7 +21,8 @@ def start_daily_self_learning_scheduler():
     global _daily_learning_thread_started
     if _daily_learning_thread_started:
         return
-    if str(os.environ.get("AUTO_DAILY_LEARNING", "on")).strip().lower() in {"0", "false", "off", "no"}:
+    # Tự học do Hermes Agent đảm nhiệm (hermes cron); chỉ bật vòng Python nội bộ nếu set AUTO_DAILY_LEARNING=on
+    if str(os.environ.get("AUTO_DAILY_LEARNING", "off")).strip().lower() in {"0", "false", "off", "no"}:
         return
     _daily_learning_thread_started = True
     interval_hours = max(4.0, float(os.environ.get("LEARNING_CYCLE_HOURS", "12") or "12"))
@@ -196,4 +197,50 @@ def clone_shared_chatgpt_profiles():
 @router.post("/api/gemini/clone-profiles")
 def clone_shared_gemini_profiles():
     return {"status": "success", "message": "Hệ thống đã tự động dùng 1 Profile duy nhất (chrome_gemini) cho tất cả các kênh để bảo vệ phiên đăng nhập."}
+
+
+@router.get("/api/learning/gemini-keys")
+def get_gemini_keys_pool():
+    from shared.core.gemini_keys import get_gemini_key_pool_status
+
+    return get_gemini_key_pool_status()
+
+
+@router.post("/api/learning/gemini-keys")
+def update_gemini_keys_pool(payload: dict):
+    from shared.core.gemini_keys import (
+        load_gemini_key_pool,
+        parse_raw_keys_input,
+        save_gemini_key_pool,
+    )
+
+    mode = str(payload.get("mode") or "append").strip().lower()
+    raw_input = payload.get("keys")
+    if raw_input is None:
+        raw_input = payload.get("raw_text", "")
+    incoming = parse_raw_keys_input(raw_input if isinstance(raw_input, (str, list)) else "")
+    if not incoming:
+        raise HTTPException(
+            status_code=400,
+            detail="Không tìm thấy API key hợp lệ (mỗi key tối thiểu 12 ký tự, bỏ qua mã project gen-lang-client-*).",
+        )
+    if mode == "append":
+        existing = [slot.api_key for slot in load_gemini_key_pool()]
+        final_keys = parse_raw_keys_input(existing + incoming)
+    else:
+        final_keys = incoming
+    try:
+        res = save_gemini_key_pool(final_keys, sync_hermes=True)
+        return {"status": "success", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/learning/gemini-keys/reset")
+def reset_gemini_keys_pool():
+    from shared.core.gemini_keys import get_gemini_key_pool_status, reset_gemini_key_cooldowns
+
+    reset_info = reset_gemini_key_cooldowns(reset_hermes_pool=True)
+    return {"status": "success", "reset": reset_info, **get_gemini_key_pool_status()}
+
 

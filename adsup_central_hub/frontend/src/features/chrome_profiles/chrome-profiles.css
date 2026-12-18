@@ -59,6 +59,27 @@
 .cpm-actions .cpm-btn--danger { margin-left: auto; }
 .cpm-modal-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(15,23,42,.48); }
 .cpm-modal { position: relative; width: min(450px, 100%); padding: 24px; border-radius: 15px; background: #fff; box-shadow: 0 24px 64px rgba(15,23,42,.24); }
+.cpm-modal--wide { width: min(720px, 100%); }
+.cpm-tool-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.cpm-tool-tags--lg { gap: 6px; margin-top: 8px; }
+.cpm-tool-tag { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px; background: #f1f5f9; border: 1px solid #e2e8f0; color: #334155; font-size: 11px; font-weight: 600; }
+.cpm-tool-tag--lg { padding: 4px 9px; font-size: 12px; background: #fff; }
+.cpm-usage-box { margin-top: 16px; padding: 13px 14px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.cpm-usage-box__header { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #0f172a; }
+.cpm-usage-box__desc { margin: 8px 0 0; font-size: 12px; color: #475569; line-height: 1.5; }
+.cpm-preset-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.cpm-chip-btn { padding: 6px 10px; border-radius: 8px; border: 1px solid #d0d5dd; background: #f8fafc; color: #1e293b; font-size: 12px; font-weight: 600; cursor: pointer; }
+.cpm-chip-btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+.cpm-target-scroll { max-height: 340px; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 12px; }
+.cpm-target-group__title { font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 7px; }
+.cpm-target-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 7px; }
+.cpm-target-item { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 9px; border: 1px solid #e2e8f0; background: #fff; color: #0f172a; text-align: left; cursor: pointer; }
+.cpm-target-item:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+.cpm-target-item.is-checked { background: #f5f3ff; border-color: #8b5cf6; }
+.cpm-target-item.is-disabled { opacity: .5; cursor: not-allowed; }
+.cpm-target-item__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cpm-target-item__info strong { font-size: 13px; }
+.cpm-target-item__info span { font-size: 11px; color: #64748b; overflow-wrap: anywhere; }
 .cpm-modal__close { position: absolute; top: 13px; right: 13px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: #f2f4f7; cursor: pointer; }
 .cpm-modal__icon { display: grid; place-items: center; width: 43px; height: 43px; border-radius: 10px; background: #ede9fe; color: #6d28d9; }
 .cpm-modal__icon.is-danger { background: #fee4e2; color: #b42318; }

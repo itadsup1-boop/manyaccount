@@ -80,6 +80,28 @@ class TestVietnameseAccentDetection(unittest.TestCase):
             ok, h_ratio, h_reason = is_vietnamese_accented_valid(hook, max_unaccented_ratio=0.30)
             self.assertTrue(ok, msg=f"Hook should pass: {hook!r} -> {h_reason} ({h_ratio:.2%})")
 
+    def test_short_accented_vietnamese_hooks_with_level_tones_and_proper_names_pass(self):
+        # Các ca báo oan thực tế khi chế độ Hook + Video gốc chỉ có câu hook 15-17 từ
+        # chứa nhiều âm tiết thanh ngang hợp lệ (ai, theo, nghe, con, anh, em...) và tên riêng không dấu.
+        for hook in (
+            "Vy Cát Lai ăn mực theo Việt Phương Thoa, ai ngờ lại bị nghi ăn mực giả.",
+            "Vy Cát Lai chi 250 nghìn ăn mực, ai ngờ lại bị so sánh với Việt Phương Thoa.",
+            "Tưởng chỉ nghe chim hót, ai ngờ du khách lại được nghe cả lời trêu chọc.",
+            "Tưởng các con đánh nhau, người mẹ bất ngờ trước màn kịch của ba anh em.",
+            "Tập cầu hôn hay chuẩn bị đoạn phim chia tay, chàng trai đang làm gì?",
+        ):
+            ok, h_ratio, h_reason = is_vietnamese_accented_valid(hook, max_unaccented_ratio=0.30)
+            self.assertTrue(ok, msg=f"Accented hook should pass: {hook!r} -> {h_reason} ({h_ratio:.2%})")
+
+    def test_short_genuinely_unaccented_or_mixed_hooks_still_blocked(self):
+        for bad_hook in (
+            "Vy Cat Lai an muc theo Viet Phuong Thoa, ai ngo lai bi nghi an muc gia.",
+            "Tưởng các con đánh nhau, nguoi me bat ngo truoc man kich cua ba anh em.",
+            "Chiếc thuyền cổ có niên đại hàng trăm năm đã được bảo tồn. ba con ra bo song xem.",
+        ):
+            ok, h_ratio, h_reason = is_vietnamese_accented_valid(bad_hook, max_unaccented_ratio=0.30)
+            self.assertFalse(ok, msg=f"Unaccented hook must be blocked: {bad_hook!r} ({h_ratio:.2%}, {h_reason})")
+
 
 class TestContentValidatorAccentRule(unittest.TestCase):
     def test_unaccented_script_fails_validation(self):

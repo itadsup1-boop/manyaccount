@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from apps.creator_youtube.youtube_crawler import download_youtube_short
 from apps.creator_youtube.ytsave_downloader import (
+    YTSAVE_INPUT_SELECTOR,
+    is_cloudflare_challenge,
     parse_quality_height,
     select_best_quality_index,
 )
@@ -25,6 +27,29 @@ class YTSaveQualitySelectionTests(unittest.TestCase):
         labels = ["2160p", "720p", "480p"]
         self.assertEqual(select_best_quality_index(labels, max_height=1080), 1)
 
+    def test_current_url_input_name_is_supported(self) -> None:
+        self.assertIn('input[name="url"]', YTSAVE_INPUT_SELECTOR)
+
+
+class YTSaveChallengeDetectionTests(unittest.TestCase):
+    def test_detects_vietnamese_cloudflare_title(self) -> None:
+        self.assertTrue(is_cloudflare_challenge(title="Chờ một chút..."))
+
+    def test_detects_vietnamese_security_verification_body(self) -> None:
+        self.assertTrue(is_cloudflare_challenge(body_text="Thực hiện xác minh bảo mật"))
+
+    def test_detects_cloudflare_dom_marker(self) -> None:
+        self.assertTrue(is_cloudflare_challenge(marker_count=1))
+
+    def test_does_not_flag_normal_ytsave_page(self) -> None:
+        self.assertFalse(
+            is_cloudflare_challenge(
+                title="YouTube Video Downloader",
+                url="https://app.ytsave.to/vi2/",
+                body_text="Dán link video YouTube và tải về",
+            )
+        )
+
 
 class YouTubeDownloadFallbackTests(unittest.TestCase):
     @patch("apps.creator_youtube.youtube_crawler._probe_media_dimensions")
@@ -41,7 +66,13 @@ class YouTubeDownloadFallbackTests(unittest.TestCase):
         )
         probe_dimensions.return_value = (1080, 1920, 42.5)
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with patch(
+            "apps.creator_youtube.youtube_crawler.get_youtube_block_remaining_seconds",
+            return_value=0,
+        ), patch(
+            "apps.creator_youtube.youtube_crawler.mark_youtube_ip_blocked",
+            return_value=30,
+        ), tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir) / "yt_abc123.mp4"
 
             def create_fallback(*_args, **_kwargs):
@@ -82,7 +113,12 @@ class YouTubeDownloadFallbackTests(unittest.TestCase):
         youtube_dl: MagicMock,
         ytsave_download: MagicMock,
     ) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with patch(
+            "apps.creator_youtube.youtube_crawler.get_youtube_block_remaining_seconds",
+            return_value=0,
+        ), patch(
+            "apps.creator_youtube.youtube_crawler.clear_youtube_ip_block"
+        ), tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir) / "yt_ok.mp4"
 
             def create_download(*_args, **_kwargs):

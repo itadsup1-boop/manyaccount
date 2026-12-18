@@ -34,6 +34,22 @@ FLAT_DESCRIPTIVE_HOOK_MARKERS = (
     "người mặc áo mưa",
     "du khách liên tục thốt lên",
     "du khách bất ngờ trước",
+    "khiến dân mạng thích thú",
+    "khiến nhiều người thích thú",
+    "thu hút sự quan tâm",
+    "khiến cộng đồng mạng xôn xao",
+    "gây bão mạng",
+)
+
+BUREAUCRATIC_SCRIPT_OPENERS = (
+    "vụ việc xảy ra tại",
+    "vụ việc xảy ra trên",
+    "vụ tai nạn xảy ra vào",
+    "sự việc xảy ra khi",
+    "sự việc bắt đầu khi",
+    "theo nội dung được đăng tải",
+    "theo thông tin ban đầu",
+    "theo nội dung giới thiệu",
 )
 
 GENERIC_CTAS = (
@@ -414,6 +430,17 @@ def validate_content(
 
     script = _compact(content.get("script_voice"))
     script_words = _words(script)
+
+    if script:
+        _script_head = _key(script[:120])
+        if any(_script_head.startswith(opener) for opener in BUREAUCRATIC_SCRIPT_OPENERS):
+            add_warning(
+                "SCRIPT_BUREAUCRATIC_OPENER",
+                "Thân bài đang mở kiểu biên bản hành chính ('Vụ việc xảy ra tại...', 'Sự việc bắt đầu khi...'); hãy đi thẳng vào diễn biến hoặc xung đột đắt giá nhất.",
+                "script_voice",
+                "script",
+                8,
+            )
 
     is_valid_script, unacc_ratio_script, script_reason = is_vietnamese_accented_valid(
         script, max_unaccented_ratio=0.30, min_words_to_check=15

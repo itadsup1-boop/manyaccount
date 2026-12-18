@@ -227,7 +227,7 @@ def route_candidate_channel(
             "target_render_settings": target_render_settings,
             "target_voice_id": target_voice_id,
             "rerouted_bundle": rerouted_bundle,
-            "target_sheet_name": "facebook" if target_tid == "Adsupnews" else "tổng",
+            "target_sheet_name": "tổng",
         }
 
     try:
@@ -279,5 +279,5 @@ def route_candidate_channel(
         "target_render_settings": target_render_settings,
         "target_voice_id": target_voice_id,
         "rerouted_bundle": rerouted_bundle,
-        "target_sheet_name": "facebook" if target_tid == "Adsupnews" else "tổng",
+        "target_sheet_name": "tổng",
     }

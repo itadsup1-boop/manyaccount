@@ -25,6 +25,7 @@ from shared.core.context import AccountContext
 from shared.core.worker import handle_tts_and_update_sheet
 from shared.core.pipeline_state import PipelineLifecycle, PipelineStageError
 from shared.core.quality_log import append_quality_event
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_qa import run_video_qa
 from shared.core.social_quality_gate import (
     evaluate_social_render_contract,
@@ -347,6 +348,17 @@ class AutoCloneWorkerPage:
                 raise PipelineStageError(
                     "rendered", "RENDER_FAILED", "Lỗi ghép Render Video.",
                 )
+            source_name = str(channel_data.get("source_name") or "").strip()
+            if source_name:
+                try:
+                    final_path = apply_source_credit(final_path, source_name)
+                    self.log(f"🏷️ Đã gắn nguồn: {source_name}")
+                except SourceCreditError as exc:
+                    raise PipelineStageError(
+                        "rendered",
+                        "SOURCE_CREDIT_FAILED",
+                        f"Không chèn được tên nguồn lên video: {exc}",
+                    ) from exc
             lifecycle.advance("rendered")
 
             render_subtitle_path = (

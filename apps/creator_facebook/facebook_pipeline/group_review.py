@@ -214,7 +214,8 @@ def approve_group_review(
     payload = record.get("review_payload") or {}
     ai_result = payload.get("ai_result") or {}
     target_channel = str(payload.get("id_tiktok") or "Adsupnews").strip() or "Adsupnews"
-    use_tong_sheet = (target_channel != "Adsupnews") and (save_sheet_fn is None)
+    # Gộp chung toàn bộ duyệt video Facebook Group về duy nhất tab 'tổng' (mọi kênh kể cả Adsupnews)
+    use_tong_sheet = save_sheet_fn is None
 
     if not use_tong_sheet and any(
         function is None

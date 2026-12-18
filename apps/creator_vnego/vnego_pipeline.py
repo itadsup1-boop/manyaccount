@@ -86,7 +86,7 @@ def _resolve_channel_source_dict(channel_id: str, item: dict[str, Any], edit_mod
         "source_url": item.get("url") or "https://vnexpress.net/vne-go",
         "id_tiktok": channel_id,
         "target_channels": [channel_id],
-        "sheet_type": "facebook" if str(channel_id or "").strip() == "Adsupnews" else "tong",
+        "sheet_type": "tong",
         "edit_mode": fb_edit_mode,
         "title_frame_path": intro_frame if os.path.exists(intro_frame) else "",
         "content_frame_path": content_frame if os.path.exists(content_frame) else "",

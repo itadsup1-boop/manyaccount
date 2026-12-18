@@ -647,6 +647,12 @@ def build_prompt(
         )
 
     sections.append(NEWSROOM_SCRIPT_STANDARD)
+    sections.append(
+        "LẰN RANH ĐỎ AN TOÀN BẮT BUỘC\n"
+        "- CHÍNH TRỊ & NHÀ NƯỚC: TUYỆT ĐỐI KHÔNG nhắc đến, không ám chỉ, không gây hiểu lầm hay kích động tranh cãi liên quan tới chính trị, Đảng, Nhà nước, lãnh đạo, cơ quan công quyền.\n"
+        "- TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người, bệnh hiểm nghèo): bắt buộc giữ giọng NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG và tôn trọng nạn nhân.\n"
+        "- Góc mở, nhịp kể và cách kéo tương tác ưu tiên bám theo BÀI HỌC HIỆU SUẤT & MẪU THẮNG/FLOP do Hermes tự học phía trên."
+    )
 
     tiktok_topic_gate_enabled = str(
         os.environ.get("TIKTOK_TOPIC_GATE", "off")

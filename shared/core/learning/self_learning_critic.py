@@ -30,6 +30,12 @@ from shared.core.channel_learning import (
     DEFAULT_CHANNEL_LEARNING_PATH,
     ChannelLearningStore,
 )
+from shared.core.gemini_keys import (
+    GeminiKeyRotatableError,
+    execute_with_gemini_keys,
+    has_any_gemini_api_key,
+    is_gemini_key_rotatable_error,
+)
 from shared.core.metrics_collector import (
     DEFAULT_SYNCED_METRICS_PATH,
     HUB_TO_ANALYTICS_CHANNELS,
@@ -42,9 +48,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PLAYBOOKS_PATH = PROJECT_ROOT / "data" / "ai_learning_playbooks.json"
 DEFAULT_TOPIC_CACHE_PATH = PROJECT_ROOT / "data" / "topic_classification_cache.json"
 DEFAULT_MODELS = (
+    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
     "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
 )
 MIN_VALID_SAMPLES_FOR_PROMPT = 30
 MIN_COMPARISON_GROUP_SIZE = 10
@@ -104,11 +110,7 @@ def call_gemini_text_json(
     models: tuple[str, ...] | None = None,
     timeout: float = 45.0,
 ) -> tuple[dict[str, Any], str]:
-    """Gọi Gemini API (chỉ TEXT) với cơ chế tự fallback Gemini 3 Flash -> Gemini 2.5 Flash."""
-    key = (api_key or _load_env_value("GEMINI_API_KEY")).strip()
-    if not key:
-        raise RuntimeError("Chưa cấu hình GEMINI_API_KEY trong TiktokNews/.env.")
-
+    """Gọi Gemini API (chỉ TEXT) với tự động xoay vòng nhiều API Key khi hết quota + fallback model."""
     configured = _load_env_value("GEMINI_LEARNING_MODEL")
     model_chain: list[str] = []
     if configured:
@@ -128,43 +130,76 @@ def call_gemini_text_json(
         ensure_ascii=False,
     ).encode("utf-8")
 
-    last_error = ""
-    for model_name in model_chain:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={key}"
-        )
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            method="POST",
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
-            candidates = body.get("candidates") or []
-            if not candidates:
-                raise RuntimeError(f"Model {model_name} không trả về candidates.")
-            parts = ((candidates[0].get("content") or {}).get("parts") or [])
-            raw_text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, Mapping))
-            return _extract_json_object(raw_text), model_name
-        except urllib.error.HTTPError as http_err:
-            err_body = ""
+    def _call_with_key(current_key: str) -> tuple[dict[str, Any], str]:
+        last_error = ""
+        rotatable_error: tuple[int | None, str, str, int] | None = None
+        for model_name in model_chain:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={current_key}"
+            )
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
             try:
-                err_body = http_err.read().decode("utf-8", errors="replace")[:300]
-            except Exception:
-                pass
-            last_error = f"{model_name} HTTP {http_err.code}: {err_body}"
-            # 404 (model chưa bật/đổi tên), 429 (chạm Free Tier), 500/503 -> thử model kế tiếp
-            if http_err.code in {400, 404, 429, 500, 503}:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    raise RuntimeError(f"Model {model_name} không trả về candidates.")
+                parts = ((candidates[0].get("content") or {}).get("parts") or [])
+                raw_text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, Mapping))
+                return _extract_json_object(raw_text), model_name
+            except urllib.error.HTTPError as http_err:
+                err_body = ""
+                try:
+                    err_body = http_err.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    pass
+                last_error = f"{model_name} HTTP {http_err.code}: {err_body}"
+                should_rotate, reason, cooldown_sec = is_gemini_key_rotatable_error(
+                    http_err.code, err_body
+                )
+                if should_rotate:
+                    # Invalid key fails immediately across all models -> rotate key right away
+                    if reason == "invalid_api_key":
+                        raise GeminiKeyRotatableError(
+                            last_error,
+                            status_code=http_err.code,
+                            reason=reason,
+                            cooldown_seconds=cooldown_sec,
+                        ) from http_err
+                    if rotatable_error is None:
+                        rotatable_error = (http_err.code, last_error, reason, cooldown_sec)
+                # 404 (model chưa bật/đổi tên), 402/403/429 (hết credit/quota), 500/503 -> thử model/key kế tiếp
+                if http_err.code in {400, 402, 403, 404, 429, 500, 503}:
+                    continue
+                raise RuntimeError(last_error) from http_err
+            except Exception as exc:
+                last_error = f"{model_name}: {exc}"
+                should_rotate, reason, cooldown_sec = is_gemini_key_rotatable_error(None, last_error)
+                if should_rotate and rotatable_error is None:
+                    rotatable_error = (None, last_error, reason, cooldown_sec)
                 continue
-            raise RuntimeError(last_error) from http_err
-        except Exception as exc:
-            last_error = f"{model_name}: {exc}"
-            continue
 
-    raise RuntimeError(f"Tất cả model Gemini đều thất bại. Lỗi cuối: {last_error}")
+        if rotatable_error is not None:
+            code, msg, reason, cd_sec = rotatable_error
+            raise GeminiKeyRotatableError(
+                msg,
+                status_code=code,
+                reason=reason,
+                cooldown_seconds=cd_sec,
+            )
+        raise RuntimeError(f"Tất cả model Gemini đều thất bại. Lỗi cuối: {last_error}")
+
+    return execute_with_gemini_keys(
+        _call_with_key,
+        explicit_api_key=api_key,
+        purpose="Gemini Text JSON",
+    )
 
 
 def _topic_video_key(item: Mapping[str, Any]) -> str:
@@ -358,7 +393,7 @@ def classify_ambiguous_videos_batch_gemini(
 
     caller = gemini_fn
     if caller is None:
-        if not _load_env_value("GEMINI_API_KEY"):
+        if not has_any_gemini_api_key():
             return ch_cache
         caller = call_gemini_text_json
 
@@ -634,6 +669,29 @@ def build_critic_prompt(
     top_videos = _enrich_videos_with_recent_scripts(channel_id, top_videos)
     bottom_videos = _enrich_videos_with_recent_scripts(channel_id, bottom_videos)
 
+    # Nhóm riêng: Top kéo Like & Comment (tỷ lệ tương tác/tranh luận cao nhất đúng chủ đề)
+    engagement_pool = clean_all if all_videos else top_videos
+    top_engagement_videos = sorted(
+        [
+            v
+            for v in engagement_pool
+            if (int(v.get("comments", 0) or 0) >= 1 or int(v.get("likes", 0) or 0) >= 5)
+            and int(v.get("views", 0) or 0) >= 50
+        ],
+        key=lambda v: (
+            (
+                int(v.get("comments", 0) or 0) * 8.0
+                + int(v.get("shares", 0) or 0) * 5.0
+                + int(v.get("likes", 0) or 0)
+            )
+            / max(100.0, float(v.get("views", 0) or 0)),
+            int(v.get("comments", 0) or 0),
+            int(v.get("likes", 0) or 0),
+        ),
+        reverse=True,
+    )[:3]
+    top_engagement_videos = _enrich_videos_with_recent_scripts(channel_id, top_engagement_videos)
+
     # Tầng 1: Chọn tối đa 3 video đa nguồn có view vượt trội chỉ để học cấu trúc Hook/Open Loop
     median_v = float(channel_metrics.get("median_views", 0) or 0)
     craft_threshold = max(250.0, median_v * 1.2)
@@ -678,6 +736,13 @@ def build_critic_prompt(
 
     top_block = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(top_videos)) or "(Chưa có)"
     bottom_block = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(bottom_videos)) or "(Chưa có)"
+    engagement_block = ""
+    if top_engagement_videos:
+        eng_lines = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(top_engagement_videos))
+        engagement_block = (
+            "\nTOP VIDEO KÉO LIKE & BÌNH LUẬN CAO NHẤT (PHÂN TÍCH ĐIỂM GÂY TRANH LUẬN / CẢM XÚC):\n"
+            f"{eng_lines}\n"
+        )
     craft_block = ""
     if craft_winners:
         craft_lines = "\n".join(_fmt_video(v, i + 1) for i, v in enumerate(craft_winners))
@@ -713,12 +778,12 @@ def build_critic_prompt(
         )
 
     schema = {
-        "summary": "Tóm tắt 2-3 câu tình hình hiệu suất kênh, hiệu quả so với phiên bản trước và phát hiện quan trọng nhất.",
+        "summary": "Tóm tắt 2-3 câu tình hình hiệu suất kênh, hiệu quả so với phiên bản trước và phát hiện quan trọng nhất về yếu tố kéo View + Like/Comment.",
         "do_rules": [
-            "Quy tắc NÊN LÀM cụ thể về góc kể chuyện, cấu trúc hook/script (tối đa 5 dòng, tiếng Việt chuẩn)"
+            "Công thức VIẾT CỤ THỂ (cấu trúc câu Hook gây tranh luận 2 chiều, cách tạo nút thắt, câu chốt kéo bình luận — tối đa 5 dòng, KHÔNG viết khẩu hiệu chung chung)"
         ],
         "avoid_rules": [
-            "Lỗi CẦN TRÁNH rút từ nhóm video flop (tả cảnh nhạt, liệt kê năm khô, mở đầu vòng vo... tối đa 5 dòng)"
+            "Lỗi CÂU CHỮ cụ thể rút từ nhóm Flop cần cấm (VD: lặp tiêu đề, dùng cụm sáo 'gây chú ý/khiến dân mạng thích thú', mở thân bài kiểu 'Vụ việc xảy ra tại...' — tối đa 5 dòng)"
         ],
         "winning_hooks": [
             "2-3 mẫu câu Hook 10-16 từ trích từ đúng Top video thắng ĐÚNG CHỦ ĐỀ của kênh"
@@ -728,15 +793,15 @@ def build_critic_prompt(
         ],
         "source_advice": "Nhận xét nguồn nào (Bài Báo / FB Page / FB Group / TikTok / YouTube / VNE-GO / DT360) đang kéo hiệu suất tốt nhất.",
         "prompt_lessons": [
-            "ĐÚNG 2-3 chỉ dẫn cốt lõi nhất, sắc gọn (KHÔNG viết quá 3 bài học để tránh công thức hóa kênh; không mâu thuẫn chuẩn 50-55s)."
+            "ĐÚNG 2-3 CÔNG THỨC VIẾT THỰC CHIẾN sắc gọn, áp dụng được ngay cho MỌI bài (ưu tiên Hook mở đầu tạo tranh luận/tranh cãi 2 chiều kéo Like & Comment, kèm ví dụ đối chiếu Nhạt -> Cuốn; TUYỆT ĐỐI KHÔNG viết lại luật thời lượng 50-55s hay khẩu hiệu chung chung)."
         ],
     }
 
     return (
         f"Bạn là Giám đốc nội dung (Hermes Content Critic Agent) của kênh TikTok '{display_name}' ({channel_id}).\n"
         f"ĐỊNH VỊ CHỦ ĐỀ CỨNG CỦA KÊNH: {identity_guard}\n\n"
-        "Nhiệm vụ: Đối chiếu câu chữ thực tế (Hook + Script) giữa nhóm Top Win và Bottom Flop đã lọc đúng chủ đề "
-        "để rút ra Playbook nâng chất lượng kể chuyện cho các video sắp tới.\n\n"
+        "Nhiệm vụ: Đối chiếu câu chữ thực tế (Hook + Script) giữa nhóm Top View, Top Like/Comment và Bottom Flop "
+        "để rút ra CÔNG THỨC VIẾT THỰC CHIẾN giúp tăng mạnh View, Like và Bình luận.\n\n"
         f"TỔNG QUAN KÊNH:\n"
         f"- Tổng video phân tích: {channel_metrics.get('total_videos', 0)} "
         f"(khớp kịch bản gốc: {channel_metrics.get('matched_videos', 0)} | đã tách riêng video lệch chủ đề: {filtered_off_topic})\n"
@@ -745,18 +810,18 @@ def build_critic_prompt(
         f"- Hiệu suất theo từng nguồn: {source_block}\n"
         f"- Khung giờ đăng hiệu quả nhất: {hours_block}\n"
         f"{prev_block}\n"
-        f"TOP VIDEO THẮNG ĐẬM NHẤT (ĐÚNG CHỦ ĐỀ KÊNH):\n{top_block}\n\n"
+        f"TOP VIDEO THẮNG ĐẬM NHẤT (ĐÚNG CHỦ ĐỀ KÊNH):\n{top_block}\n"
+        f"{engagement_block}\n"
         f"TOP VIDEO HIỆU SUẤT THẤP NHẤT (FLOP):\n{bottom_block}\n"
         f"{craft_block}\n"
         "YÊU CẦU BẮT BUỘC:\n"
         "1. TUYỆT ĐỐI bám đúng định vị chủ đề kênh ở trên; KHÔNG bao giờ đưa ví dụ hay bài học chủ đề từ video lệch ngành.\n"
-        "2. KHÔNG mâu thuẫn với chuẩn thời lượng bản tin 50-55 giây (140-150 từ) và cấm bịa dữ kiện.\n"
-        "3. ĐỪNG chỉ học tin tức cứng — hãy mổ xẻ sâu 5 CHÌA KHÓA THU HÚT NGƯỜI NGHE từ nhóm Top Win so với Flop:\n"
-        "   - Cú móc tâm lý 2 giây đầu (nghịch lý, tương phản con số, đánh thẳng túi tiền/quyền lợi người nghe).\n"
-        "   - Nhịp văn nói & độ cuốn khi đọc thành tiếng (câu ngắn giàu động từ, ngắt nhịp rõ, bỏ văn hành chính).\n"
-        "   - Kỹ thuật giữ chân đến cuối (treo nút thắt Open Loop ở mở bài, tạo bước ngoặt ở giữa bài thay vì kể đều đều).\n"
-        "   - Đòn bẩy cảm xúc & lý do khiến người xem muốn chia sẻ / bình luận tự nhiên (không dùng CTA sáo rỗng).\n"
-        "   - Điểm gãy khiến người nghe lướt đi ở nhóm Flop (tả cảnh nhạt, liệt kê mốc năm khô, vào đề vòng vo).\n"
+        "2. CẤM VIẾT KHẨU HIỆU MƠ HỒ trong `prompt_lessons`: KHÔNG lặp lại quy định thời lượng 50-55s (hệ thống đã có sẵn), KHÔNG chỉ khuyên chọn đề tài chung chung.\n"
+        "3. MỖI MỤC trong `prompt_lessons` phải là 1 CÔNG THỨC CÂU CHỮ ÁP DỤNG ĐƯỢC NGAY để kéo View + Like + Comment:\n"
+        "   - Hook 2 giây đầu (tin thường): BẮT BUỘC tạo TÒ MÒ / DỄ HIỂU LẦM NHẸ MUỐN XEM CHO RÕ hoặc TRANH LUẬN 2 CHIỀU ngay từ câu mở đầu (VD: 'A hay B?', 'Đáng khen hay quá đà?', 'Tưởng ... ai ngờ ...', đối chiếu con số gây sốc) — dựa trên dữ kiện thật, cấm bịa.\n"
+        "   - LẰN RANH ĐỎ: TUYỆT ĐỐI KHÔNG đề xuất bài học hay ví dụ nhắc đến/ám chỉ chính trị, Đảng, Nhà nước, cơ quan công quyền; với TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người) bắt buộc giữ giọng NGHIÊM TÚC, CHUẨN XÁC, không gây hiểu lầm hay câu tranh cãi.\n"
+        "   - Chỉ rõ cụm sáo rỗng / lối mở biên bản hành chính cần CẤM từ nhóm Flop (VD: 'gây chú ý', 'khiến dân mạng thích thú', 'Vụ việc xảy ra tại...').\n"
+        "   - Nêu cách chốt cuối bài bằng 1 câu hỏi/quan điểm 2 chiều tự nhiên cho tin thường (và lời kết trang trọng cho tin buồn) để kích hoạt người xem vào bình luận & bấm tim (không CTA sáo rỗng).\n"
         "4. Trả về DUY NHẤT JSON thuần đúng cấu trúc:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )

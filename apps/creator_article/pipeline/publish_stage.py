@@ -85,7 +85,7 @@ def upload_and_publish_article(
         )
 
     try:
-        sheet_name = "facebook" if id_tiktok == "Adsupnews" else "tổng"
+        sheet_name = "tổng"
         link_saved = update_article_drive_link(sheet_row, drive_link, sheet_name)
     except Exception as error:
         raise PipelineStageError(

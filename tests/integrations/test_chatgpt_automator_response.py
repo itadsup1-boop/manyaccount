@@ -2,22 +2,29 @@ import json
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from apps.creator_facebook import chatgpt_automator as fb_cgpt
 from apps.creator_facebook.chatgpt_automator import (
+    ASSISTANT_MESSAGE_SELECTORS as FB_ASSISTANT_SELECTORS,
     SEND_BUTTON_SELECTORS,
     click_send_button,
+    extract_last_json_object as fb_extract_last_json_object,
+    has_complete_json_object as fb_has_complete_json_object,
     replace_prompt_text,
 )
+from apps.creator_article import article_chatgpt_automator as art_cgpt
 from apps.creator_article.article_chatgpt_automator import (
     _extract_last_json_object,
     _looks_like_generated_result,
     build_article_plugin_package,
     ensure_chat_mode_selected,
     ensure_work_mode_selected,
+    has_complete_json_object as art_has_complete_json_object,
 )
 
 
@@ -335,6 +342,132 @@ class ChatGPTAutomatorPluginTests(unittest.TestCase):
         replace_prompt_text(page, new_prompt)
         self.assertIn("Tin mới về kinh tế Việt Nam năm 2026", page.box_text)
         self.assertNotIn("iPhone 11", page.box_text)
+
+    def test_assistant_selectors_exclude_generic_markdown_root(self):
+        self.assertNotIn('[class*="MarkdownRoot"]', FB_ASSISTANT_SELECTORS)
+
+    def test_has_complete_json_object_rejects_trailing_unclosed_stream(self):
+        streaming_with_prefix = (
+            '{"step": "analyzed"}\n'
+            '{"schema_version": 1, "hook": "Bản tin đang được ChatGPT sinh dở'
+        )
+        self.assertFalse(fb_has_complete_json_object(streaming_with_prefix))
+        self.assertEqual(fb_extract_last_json_object(streaming_with_prefix), "")
+        self.assertFalse(art_has_complete_json_object(streaming_with_prefix))
+        self.assertEqual(_extract_last_json_object(streaming_with_prefix), "")
+
+        complete_payload = json.dumps(
+            {"schema_version": 1, "hook": "Câu mở đầu đầy đủ", "script_voice": "Nội dung đầy đủ."},
+            ensure_ascii=False,
+        )
+        self.assertTrue(fb_has_complete_json_object(complete_payload))
+        self.assertTrue(art_has_complete_json_object(complete_payload))
+
+    def test_fb_wait_for_assistant_response_waits_for_stop_and_stability(self):
+        schema_json = json.dumps(
+            {"schema_version": 1, "title_tiktok": "", "hook": "", "script_voice": "", "should_make_video": True},
+            ensure_ascii=False,
+        )
+        partial_json = '{"schema_version": 1, "hook": "Đang stream'
+        early_balanced = json.dumps(
+            {"schema_version": 1, "hook": "Bản nháp ngắn", "script_voice": ""},
+            ensure_ascii=False,
+        )
+        full_json = json.dumps(
+            {
+                "schema_version": 1,
+                "hook": "Câu hook hoàn chỉnh sau khi stream xong",
+                "script_voice": "Toàn bộ nội dung bản tin đã được ChatGPT trả về đầy đủ.",
+                "beats": [{"beat_number": 1, "role": "hook"}],
+            },
+            ensure_ascii=False,
+        )
+        # Timeline: (stop_visible, assistant_text)
+        timeline = [
+            (True, schema_json),
+            (True, partial_json),
+            (True, early_balanced),  # Phải tiếp tục chờ vì nút Stop vẫn đang hiện
+            (False, full_json),      # Đã tắt Stop → phải giữ thêm đến khi ổn định
+            (False, full_json),
+            (False, full_json),
+            (False, full_json),
+        ]
+        state = {"idx": 0}
+
+        def fake_is_generating(_page):
+            return timeline[min(state["idx"], len(timeline) - 1)][0]
+
+        def fake_read(_page, *_args, **_kwargs):
+            val = timeline[min(state["idx"], len(timeline) - 1)][1]
+            state["idx"] += 1
+            return val
+
+        with (
+            patch.object(fb_cgpt, "dismiss_rate_limit_dialog", return_value=False),
+            patch.object(fb_cgpt, "_is_assistant_generating", side_effect=fake_is_generating),
+            patch.object(fb_cgpt, "read_latest_assistant_text", side_effect=fake_read),
+            patch.object(fb_cgpt, "assistant_activity_count", return_value=0),
+            patch.object(fb_cgpt, "RESPONSE_POLL_INTERVAL_SECONDS", 0.01),
+            patch.object(fb_cgpt, "COMPLETE_RESPONSE_STABLE_SECONDS", 0.02),
+        ):
+            raw_text, rate_limited = fb_cgpt.wait_for_assistant_response(
+                object(),
+                timeout_seconds=5,
+                previous_assistant_count=0,
+                previous_json_text=schema_json,
+            )
+
+        self.assertFalse(rate_limited)
+        self.assertEqual(raw_text, full_json)
+
+    def test_article_wait_for_assistant_response_waits_for_stop_and_extends_active_stream(self):
+        partial_1 = '{"schema_version": 1, "title_tiktok": "Tin nóng'
+        partial_2 = '{"schema_version": 1, "title_tiktok": "Tin nóng", "script_voice": "Đang viết tiếp'
+        full_json = json.dumps(
+            {
+                "schema_version": 1,
+                "title_tiktok": "Tin nóng mới nhất",
+                "hook": "Câu mở đầu bài báo hoàn chỉnh.",
+                "script_voice": "Toàn bộ nội dung bài báo được ChatGPT trả về đầy đủ.",
+            },
+            ensure_ascii=False,
+        )
+        timeline = [
+            (True, partial_1),
+            (True, partial_2),
+            (False, full_json),
+            (False, full_json),
+            (False, full_json),
+            (False, full_json),
+        ]
+        state = {"idx": 0}
+
+        def fake_generating(_page):
+            return timeline[min(state["idx"], len(timeline) - 1)][0]
+
+        def fake_read(_page, *_args, **_kwargs):
+            val = timeline[min(state["idx"], len(timeline) - 1)][1]
+            state["idx"] += 1
+            return val
+
+        with (
+            patch.object(art_cgpt, "dismiss_rate_limit_dialog", return_value=False),
+            patch.object(art_cgpt, "_assistant_is_generating", side_effect=fake_generating),
+            patch.object(art_cgpt, "_read_latest_assistant_text", side_effect=fake_read),
+            patch.object(art_cgpt, "RESPONSE_POLL_INTERVAL_SECONDS", 0.01),
+            patch.object(art_cgpt, "COMPLETE_RESPONSE_STABLE_SECONDS", 0.02),
+            patch.object(art_cgpt, "ACTIVE_STREAMING_MAX_EXTRA_SECONDS", 5),
+        ):
+            # Đặt timeout_seconds rất nhỏ (0.015s) để xác minh cơ chế gia hạn khi đang stream hoạt động.
+            raw_text, rate_limited = art_cgpt.wait_for_assistant_response(
+                object(),
+                previous_assistant_count=0,
+                timeout_seconds=0.015,
+                previous_json_text="",
+            )
+
+        self.assertFalse(rate_limited)
+        self.assertEqual(raw_text, full_json)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ DATA_DIR = os.path.join(APP_DIR, "data")
 TEMP_DIR = os.path.join(APP_DIR, "temp")
 SOURCES_PATH = os.path.join(DATA_DIR, "youtube_sources.json")
 HISTORY_PATH = os.path.join(DATA_DIR, "youtube_history.json")
+COOKIES_PATH = os.path.join(DATA_DIR, "youtube_cookies.txt")
 VN_TZ = timezone(timedelta(hours=7))
 
 VALID_DISTRIBUTION_MODES = {"round_robin", "broadcast", "auto_route"}
@@ -720,3 +721,190 @@ def resolve_available_channels_for_youtube(
         return filtered or owned
     except Exception:
         return all_channels
+
+
+_YOUTUBE_COOKIE_DOMAINS = ("youtube.com", "google.com", "googlevideo.com", "youtu.be")
+_YOUTUBE_AUTH_COOKIE_NAMES = {
+    "SAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PAPISID",
+    "LOGIN_INFO",
+    "SID",
+    "HSID",
+    "SSID",
+    "__Secure-3PSID",
+    "__Secure-1PSID",
+}
+
+
+def _is_youtube_cookie_domain(domain: str) -> bool:
+    clean = str(domain or "").strip().lower().lstrip(".")
+    return any(clean == d or clean.endswith(f".{d}") for d in _YOUTUBE_COOKIE_DOMAINS)
+
+
+def resolve_youtube_cookies_file() -> str:
+    """Return path to an existing non-empty Netscape YouTube cookies file (env override or default)."""
+    env_path = str(os.getenv("YOUTUBE_COOKIES_FILE") or "").strip()
+    for candidate in (env_path, COOKIES_PATH):
+        if candidate and os.path.isfile(candidate) and os.path.getsize(candidate) > 32:
+            return candidate
+    return ""
+
+
+def _parse_netscape_cookie_lines(text: str) -> list[tuple[str, str, str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        http_only = line.startswith("#HttpOnly_")
+        body = line[len("#HttpOnly_") :] if http_only else line
+        parts = body.split("\t")
+        if len(parts) < 7:
+            continue
+        domain, flag, path, secure, expires, name, value = parts[:7]
+        if not domain or not name:
+            continue
+        if not _is_youtube_cookie_domain(domain):
+            continue
+        out_domain = f"#HttpOnly_{domain}" if http_only else domain
+        rows.append((out_domain, flag, path or "/", secure or "TRUE", expires or "0", name, value))
+    return rows
+
+
+def _convert_json_cookies_to_netscape(raw_list: list[Any]) -> list[tuple[str, str, str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        domain = str(item.get("domain") or "").strip()
+        name = str(item.get("name") or "").strip()
+        value = str(item.get("value") or "")
+        if not domain or not name or not _is_youtube_cookie_domain(domain):
+            continue
+        include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+        path = str(item.get("path") or "/").strip() or "/"
+        secure = "TRUE" if bool(item.get("secure", True)) else "FALSE"
+        raw_exp = item.get("expirationDate") if item.get("expirationDate") is not None else item.get("expires", 0)
+        try:
+            expires_int = max(0, int(float(raw_exp or 0)))
+        except (TypeError, ValueError):
+            expires_int = 0
+        rows.append((domain, include_sub, path, secure, str(expires_int), name, value))
+    return rows
+
+
+def save_youtube_cookies(raw_text: str, *, cookies_path: str | None = None) -> dict[str, Any]:
+    """Accept Cookie-Editor JSON array OR Netscape `cookies.txt` and persist Netscape file for yt-dlp."""
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Chưa nhập nội dung Cookie YouTube (dán JSON từ Cookie-Editor hoặc file cookies.txt).")
+
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    source_format = "netscape"
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON Cookie không hợp lệ: {exc}") from exc
+        if isinstance(parsed, dict) and isinstance(parsed.get("cookies"), list):
+            parsed = parsed["cookies"]
+        if not isinstance(parsed, list):
+            raise ValueError("JSON Cookie phải là danh sách mảng [...] xuất từ Cookie-Editor.")
+        rows = _convert_json_cookies_to_netscape(parsed)
+        source_format = "json"
+    else:
+        rows = _parse_netscape_cookie_lines(text)
+        source_format = "netscape"
+
+    if not rows:
+        raise ValueError(
+            "Không tìm thấy cookie thuộc youtube.com / google.com hợp lệ. "
+            "Hãy mở youtube.com đã đăng nhập rồi xuất cookie bằng Cookie-Editor (JSON) hoặc Get cookies.txt LOCALLY."
+        )
+
+    cookie_names = {r[5] for r in rows}
+    has_auth = bool(cookie_names & _YOUTUBE_AUTH_COOKIE_NAMES)
+
+    target_path = cookies_path or COOKIES_PATH
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    lines = [
+        "# Netscape HTTP Cookie File",
+        "# Generated by Adsup Central Hub for yt-dlp",
+        "",
+        *("\t".join(row) for row in rows),
+        "",
+    ]
+    with _youtube_state_lock(target_path):
+        fd, tmp_path = tempfile.mkstemp(prefix=".yt_ck_", suffix=".tmp", dir=os.path.dirname(target_path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, target_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    return {
+        "has_cookies": True,
+        "cookie_count": len(rows),
+        "has_auth_cookie": has_auth,
+        "source_format": source_format,
+        "file_path": target_path,
+        "updated_at": datetime.now(VN_TZ).isoformat(),
+    }
+
+
+def get_youtube_cookies_status(*, cookies_path: str | None = None) -> dict[str, Any]:
+    """Inspect current YouTube cookies file status without exposing cookie values."""
+    target_path = cookies_path or resolve_youtube_cookies_file()
+    if not target_path or not os.path.isfile(target_path):
+        return {
+            "has_cookies": False,
+            "cookie_count": 0,
+            "has_auth_cookie": False,
+            "updated_at": None,
+            "file_path": cookies_path or COOKIES_PATH,
+        }
+    try:
+        with open(target_path, "r", encoding="utf-8", errors="ignore") as fh:
+            content = fh.read()
+        rows = _parse_netscape_cookie_lines(content)
+        cookie_names = {r[5] for r in rows}
+        mtime = datetime.fromtimestamp(os.path.getmtime(target_path), tz=timezone.utc).astimezone(VN_TZ).isoformat()
+        return {
+            "has_cookies": len(rows) > 0,
+            "cookie_count": len(rows),
+            "has_auth_cookie": bool(cookie_names & _YOUTUBE_AUTH_COOKIE_NAMES),
+            "updated_at": mtime,
+            "file_path": target_path,
+        }
+    except Exception:
+        return {
+            "has_cookies": False,
+            "cookie_count": 0,
+            "has_auth_cookie": False,
+            "updated_at": None,
+            "file_path": target_path,
+        }
+
+
+def delete_youtube_cookies(*, cookies_path: str | None = None) -> bool:
+    target_path = cookies_path or COOKIES_PATH
+    with _youtube_state_lock(target_path):
+        if os.path.isfile(target_path):
+            try:
+                os.remove(target_path)
+                return True
+            except OSError:
+                return False
+        return False

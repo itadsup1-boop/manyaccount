@@ -1,5 +1,5 @@
 .channel-create-grid {
-  grid-template-columns: minmax(210px, 0.8fr) minmax(280px, 1.5fr) 88px auto;
+  grid-template-columns: minmax(190px, 0.8fr) minmax(190px, 0.9fr) minmax(260px, 1.4fr) 88px auto;
 }
 
 .channel-workspace {
@@ -55,9 +55,76 @@
   font-size: 0.71rem;
 }
 
+.source-name-missing-badge {
+  width: fit-content;
+  padding: 0.16rem 0.42rem;
+  border-radius: 999px;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 0.66rem;
+  font-style: normal;
+  font-weight: 700;
+}
+
 .channel-editor__header {
   padding-bottom: 0.8rem;
   border-bottom: 1px solid var(--tiktok-border);
+}
+
+.source-name-editor {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.9rem 0 1rem;
+  padding: 0.85rem;
+  border: 1px solid #c7d2fe;
+  border-radius: 12px;
+  background: #f8faff;
+}
+
+.source-name-editor.is-missing {
+  border-color: #fdba74;
+  background: #fffaf4;
+}
+
+.source-name-editor__copy {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.source-name-editor__copy strong {
+  color: var(--tiktok-text);
+  font-size: 0.82rem;
+}
+
+.source-name-editor__copy span {
+  color: var(--tiktok-subtle);
+  font-size: 0.74rem;
+}
+
+.source-name-editor__controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.55rem;
+}
+
+.source-name-editor__success,
+.source-name-editor__error {
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+
+.source-name-editor__success {
+  color: #047857;
+}
+
+.source-name-editor__error {
+  color: var(--tiktok-danger);
+}
+
+@media (max-width: 720px) {
+  .source-name-editor__controls {
+    grid-template-columns: 1fr;
+  }
 }
 
 .subtitle-lock {
@@ -120,5 +187,4 @@
   color: var(--tiktok-subtle);
   font-size: 0.78rem;
 }
-
 

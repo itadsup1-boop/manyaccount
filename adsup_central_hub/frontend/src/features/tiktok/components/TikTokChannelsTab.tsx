@@ -26,6 +26,9 @@ function channelLabel(url: string) {
 export default function TikTokChannelsTab({ controller }: Props) {
   const [selectedChannelIndex, setSelectedChannelIndex] = useState(0);
   const [activeFrameTab, setActiveFrameTab] = useState<'intro' | 'content'>('intro');
+  const [sourceNameDraft, setSourceNameDraft] = useState('');
+  const [sourceNameSaveState, setSourceNameSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [sourceNameError, setSourceNameError] = useState('');
   const [studioOverrides, setStudioOverrides] = useState<Record<string, EditModeOverrides>>({});
   const [studioCustomModes, setStudioCustomModes] = useState<CustomEditModeRecord[]>([]);
   const account = useMemo(
@@ -66,6 +69,24 @@ export default function TikTokChannelsTab({ controller }: Props) {
   useEffect(() => {
     if (selectedChannelIndex >= channels.length) setSelectedChannelIndex(Math.max(0, channels.length - 1));
   }, [channels.length, selectedChannelIndex]);
+  useEffect(() => {
+    setSourceNameDraft(String(channel?.source_name || ''));
+    setSourceNameSaveState('idle');
+    setSourceNameError('');
+  }, [controller.selectedAccountId, selectedChannelIndex, channel?.source_name, channel?.url]);
+
+  const saveSourceName = async () => {
+    setSourceNameSaveState('saving');
+    setSourceNameError('');
+    try {
+      const savedName = await controller.handleUpdateChannelSourceName(selectedChannelIndex, sourceNameDraft);
+      setSourceNameDraft(savedName);
+      setSourceNameSaveState('saved');
+    } catch (error) {
+      setSourceNameSaveState('error');
+      setSourceNameError(error instanceof Error ? error.message : 'Không lưu được tên nguồn.');
+    }
+  };
 
   const titleSettings = {
     ...DEFAULT_TITLE_TEXT_SETTINGS,
@@ -88,6 +109,7 @@ export default function TikTokChannelsTab({ controller }: Props) {
         <div className="tiktok-card__header"><div><h3>Chọn tài khoản đích và kênh nguồn</h3><p>Mỗi tài khoản có danh sách nguồn và bố cục title riêng.</p></div></div>
         <div className="channel-create-grid">
           <label><span>Tài khoản TikTok đích</span><select className="tiktok-select" value={controller.selectedAccountId} onChange={(event) => controller.setSelectedAccountId(event.target.value)}><option value="">Chọn tài khoản</option>{controller.accounts.map((item) => <option value={item.tiktok_id} key={item.tiktok_id}>{item.tiktok_id}</option>)}</select></label>
+          <label><span>Tên nguồn</span><input className="tiktok-input" value={controller.newChannel.source_name} onChange={(event) => controller.setNewChannel({ ...controller.newChannel, source_name: event.target.value })} placeholder="VD: Tin nhanh 3 phút" /></label>
           <label className="channel-url-field"><span>URL kênh nguồn</span><input className="tiktok-input" value={controller.newChannel.url} onChange={(event) => controller.setNewChannel({ ...controller.newChannel, url: event.target.value })} placeholder="https://tiktok.com/@..." /></label>
           <label><span>Limit</span><input className="tiktok-input" type="number" min="1" value={controller.newChannel.limit} onChange={(event) => controller.setNewChannel({ ...controller.newChannel, limit: Number.parseInt(event.target.value) || 0 })} /></label>
           <button className="tiktok-btn tiktok-btn--primary" type="button" onClick={controller.handleAddChannel} disabled={!controller.selectedAccountId}>Thêm kênh</button>
@@ -103,7 +125,9 @@ export default function TikTokChannelsTab({ controller }: Props) {
             <div className="channel-list__items">
               {channels.map((item: any, index: number) => (
                 <button className={`channel-list-item ${selectedChannelIndex === index ? 'is-active' : ''}`} type="button" key={`${item.url}-${index}`} onClick={() => setSelectedChannelIndex(index)}>
-                  <strong>{channelLabel(item.url)}</strong><span>Limit: {item.limit} video</span>
+                  <strong>{String(item.source_name || '').trim() || channelLabel(item.url)}</strong>
+                  <span>{channelLabel(item.url)} · Limit: {item.limit} video</span>
+                  {!String(item.source_name || '').trim() && <em className="source-name-missing-badge">Thiếu tên nguồn</em>}
                 </button>
               ))}
               {!channels.length && <span className="tiktok-empty-inline">Tài khoản chưa có kênh nguồn.</span>}
@@ -115,6 +139,40 @@ export default function TikTokChannelsTab({ controller }: Props) {
               <div className="tiktok-card__header channel-editor__header">
                 <div><h3>Chỉnh dạng Edit & bố cục Frame Intro / Frame Content</h3><p>{channelLabel(channel.url)}</p></div>
                 <button className="icon-action is-danger" type="button" onClick={() => controller.handleDeleteChannel(selectedChannelIndex)} aria-label="Xóa kênh đang chọn"><Trash2 size={17} /></button>
+              </div>
+
+              <div className={`source-name-editor ${String(channel.source_name || '').trim() ? '' : 'is-missing'}`}>
+                <div className="source-name-editor__copy">
+                  <strong>Tên nguồn hiển thị trên video</strong>
+                  <span>
+                    {String(channel.source_name || '').trim()
+                      ? 'Tên này sẽ được dùng cho dòng “Nguồn: …”.'
+                      : 'Nguồn này chưa có source_name. Hãy nhập tên đúng của kênh TikTok.'}
+                  </span>
+                </div>
+                <div className="source-name-editor__controls">
+                  <input
+                    className="tiktok-input"
+                    value={sourceNameDraft}
+                    onChange={(event) => {
+                      setSourceNameDraft(event.target.value);
+                      setSourceNameSaveState('idle');
+                      setSourceNameError('');
+                    }}
+                    placeholder={`Tên của ${channelLabel(channel.url)}`}
+                    aria-label={`Tên nguồn cho ${channelLabel(channel.url)}`}
+                  />
+                  <button
+                    className="tiktok-btn tiktok-btn--primary"
+                    type="button"
+                    disabled={!sourceNameDraft.trim() || sourceNameSaveState === 'saving'}
+                    onClick={() => void saveSourceName()}
+                  >
+                    {sourceNameSaveState === 'saving' ? 'Đang lưu...' : 'Lưu tên nguồn'}
+                  </button>
+                </div>
+                {sourceNameSaveState === 'saved' && <span className="source-name-editor__success" role="status">Đã lưu source_name.</span>}
+                {sourceNameSaveState === 'error' && <span className="source-name-editor__error" role="alert">{sourceNameError}</span>}
               </div>
 
               <div style={{ marginBottom: 16 }}>

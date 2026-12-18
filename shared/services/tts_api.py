@@ -24,12 +24,8 @@ _ALIAS_MAP = {
 }
 
 
-def _voicebox_api_key(explicit_key=None):
-    """Resolve the TTS credential without ever logging it."""
-    environment_key = str(os.environ.get("VOICEBOX_API_KEY") or "").strip()
-    if environment_key:
-        return environment_key
-
+def _read_env_voicebox_api_key():
+    """Read VOICEBOX_API_KEY directly from the project .env file."""
     project_root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
@@ -47,6 +43,18 @@ def _voicebox_api_key(explicit_key=None):
                         return file_key
     except OSError:
         pass
+    return ""
+
+
+def _voicebox_api_key(explicit_key=None):
+    """Resolve the TTS credential without ever logging it."""
+    file_key = _read_env_voicebox_api_key()
+    if file_key:
+        return file_key
+
+    environment_key = str(os.environ.get("VOICEBOX_API_KEY") or "").strip()
+    if environment_key:
+        return environment_key
 
     return str(explicit_key or "").strip()
 

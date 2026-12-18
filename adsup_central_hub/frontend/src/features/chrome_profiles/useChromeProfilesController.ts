@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { chromeProfilesApi } from '../../api/chromeProfilesApi';
 import type { ChromeProfile, ChromeProfilesResponse } from './types';
 
-const EMPTY_DATA: ChromeProfilesResponse = { profiles: [], sources: [] };
+const EMPTY_DATA: ChromeProfilesResponse = { profiles: [], sources: [], known_channels: [] };
 
 export function useChromeProfilesController() {
   const [data, setData] = useState<ChromeProfilesResponse>(EMPTY_DATA);
@@ -28,13 +28,19 @@ export function useChromeProfilesController() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const filteredProfiles = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return data.profiles.filter((profile) => {
-      const matchesText = !keyword || [profile.name, profile.channel, profile.source_label]
-        .some((value) => value.toLowerCase().includes(keyword));
+      const toolSearch = (profile.used_by_tools || []).join(' ');
+      const matchesText =
+        !keyword ||
+        [profile.name, profile.channel, profile.source_label, toolSearch].some((value) =>
+          value.toLowerCase().includes(keyword),
+        );
       const matchesSource = sourceFilter === 'all' || profile.source_id === sourceFilter;
       const matchesStatus = statusFilter === 'all' || profile.status === statusFilter;
       return matchesText && matchesSource && matchesStatus;
@@ -51,15 +57,16 @@ export function useChromeProfilesController() {
     }
   }, [filteredProfiles, selectedKey]);
 
-  const selectedProfile = filteredProfiles.find((profile) => profile.key === selectedKey) || null;
+  const selectedProfile =
+    filteredProfiles.find((profile) => profile.key === selectedKey) || null;
 
-  const run = async (action: string, work: () => Promise<unknown>, success: string) => {
+  const run = async (action: string, work: () => Promise<string>) => {
     setBusyAction(action);
     setError('');
     setNotice('');
     try {
-      await work();
-      setNotice(success);
+      const msg = await work();
+      setNotice(msg);
       await load();
       return true;
     } catch (err) {
@@ -70,26 +77,74 @@ export function useChromeProfilesController() {
     }
   };
 
-  const openProfile = (profile: ChromeProfile) => run(
-    `open:${profile.key}`,
-    () => chromeProfilesApi.open(profile.source_id, profile.name),
-    `Đã mở Chrome bằng profile ${profile.name}.`,
-  );
-  const cloneProfile = (profile: ChromeProfile, channel: string) => run(
-    `clone:${profile.key}`,
-    () => chromeProfilesApi.clone(profile.source_id, profile.name, channel),
-    `Đã nhân bản profile cho kênh ${channel}.`,
-  );
-  const deleteProfile = (profile: ChromeProfile, confirmation: string) => run(
-    `delete:${profile.key}`,
-    () => chromeProfilesApi.remove(profile.source_id, profile.name, confirmation),
-    `Đã xóa profile ${profile.name}.`,
-  );
+  const openProfile = (profile: ChromeProfile) =>
+    run(`open:${profile.key}`, async () => {
+      await chromeProfilesApi.open(profile.source_id, profile.name);
+      return `Đã mở cửa sổ Chrome bằng profile ${profile.name}.`;
+    });
+
+  const syncProfileToTargets = (
+    profile: ChromeProfile,
+    targetKeys: string[],
+    newChannels: string[] = [],
+  ) =>
+    run(`sync:${profile.key}`, async () => {
+      const res = await chromeProfilesApi.syncToTargets(
+        profile.source_id,
+        profile.name,
+        targetKeys,
+        newChannels,
+      );
+      const skipNote = res.skipped_running?.length
+        ? ` (bỏ qua ${res.skipped_running.length} profile đang mở trình duyệt)`
+        : '';
+      return `Đã nhân bản từ "${profile.name}" sang ${res.cloned_count} profile thành công${skipNote}.`;
+    });
+
+  const deleteProfile = (profile: ChromeProfile, confirmation: string) =>
+    run(`delete:${profile.key}`, async () => {
+      await chromeProfilesApi.remove(profile.source_id, profile.name, confirmation);
+      return `Đã xóa profile ${profile.name}.`;
+    });
+
+  const importCookiesToProfile = (
+    profile: ChromeProfile,
+    rawCookies: string,
+    targetKeys: string[] = [],
+  ) =>
+    run(`cookies:${profile.key}`, async () => {
+      const res = await chromeProfilesApi.importCookies(
+        profile.source_id,
+        profile.name,
+        rawCookies,
+        targetKeys,
+      );
+      const syncMsg = res.synced_count
+        ? ` và nhân bản luôn sang ${res.synced_count} profile khác`
+        : '';
+      return `Đã nạp ${res.added} cookie chuẩn Playwright vào "${profile.name}"${syncMsg}.`;
+    });
 
   return {
-    data, loading, error, notice, query, setQuery, sourceFilter, setSourceFilter,
-    statusFilter, setStatusFilter, selectedKey, setSelectedKey, filteredProfiles,
-    selectedProfile, busyAction, load, openProfile, cloneProfile, deleteProfile,
+    data,
+    loading,
+    error,
+    notice,
+    query,
+    setQuery,
+    sourceFilter,
+    setSourceFilter,
+    statusFilter,
+    setStatusFilter,
+    selectedKey,
+    setSelectedKey,
+    filteredProfiles,
+    selectedProfile,
+    busyAction,
+    load,
+    openProfile,
+    syncProfileToTargets,
+    importCookiesToProfile,
+    deleteProfile,
   };
 }
-

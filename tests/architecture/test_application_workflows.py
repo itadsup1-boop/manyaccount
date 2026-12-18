@@ -184,7 +184,7 @@ class TestApplicationWorkflows(unittest.TestCase):
                 job_id=job_id,
             )
         )
-        self.assertEqual(res["sheet_name"], "facebook")
+        self.assertEqual(res["sheet_name"], "tổng")
         self.assertEqual(res["row"], 42)
         self.assertTrue(res["sheet_updated"])
         self.assertEqual(len(notifier.messages), 1)

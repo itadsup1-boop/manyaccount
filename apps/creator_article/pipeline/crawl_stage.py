@@ -82,14 +82,27 @@ def select_category_candidates(
                 extra_fingerprints=batch_fingerprints,
             )
             if dup_story.is_duplicate:
+                dup_msg = (
+                    f"Trùng sự kiện ({dup_story.reason}) với bài đã có: "
+                    f"'{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
+                )
+                trace_pipeline_step(
+                    id_tiktok,
+                    normalized_cand_url,
+                    "story_dedup_pre",
+                    "skipped",
+                    normalize_url_fn=normalize_article_url,
+                    message=dup_msg,
+                )
                 print(
                     f"[KÊNH {id_tiktok}] ⏭️ [Chống trùng sự kiện] Bỏ qua bài cùng vụ việc "
                     f"({dup_story.reason}) với bài đã có: '{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
                 )
-                try:
-                    mark_processed_fn(normalized_cand_url)
-                except Exception:
-                    pass
+                if dup_story.similarity >= 0.85:
+                    try:
+                        mark_processed_fn(normalized_cand_url)
+                    except Exception:
+                        pass
                 handled_urls.add(normalized_cand_url)
                 continue
 

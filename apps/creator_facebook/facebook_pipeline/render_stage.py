@@ -17,6 +17,7 @@ from apps.creator_facebook.facebook_pipeline.config import (
 from apps.creator_facebook.facebook_pipeline.hook_mode import filter_qa_blocking_errors
 from shared.core.channel_editorial import TARGET_VOICE_SPEED, get_channel_voice_speed
 from shared.core.pipeline_state import PipelineStageError
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_qa import run_video_qa
 from shared.modules.subtitle_renderer import generate_text_ass
 from shared.modules.video_remix import conform_video_passthrough, create_video_title_script_mode
@@ -412,9 +413,13 @@ def dispatch_fb_render_and_qa(
                 channel_id=target_tiktok_id,
                 beats=ai_result.get("beats"),
                 preserve_full_source_audio=(
-                    (mode_cfg.get("body_audio") == "original")
-                    if (is_customized and mode_cfg)
-                    else (hook_then_original or title_only)
+                    True
+                    if (hook_then_original or title_only or not str(script_voice or "").strip())
+                    else (
+                        (mode_cfg.get("body_audio") == "original")
+                        if (is_customized and mode_cfg)
+                        else False
+                    )
                 ),
                 title_on_body=bool(no_frame_body_frame_path),
                 body_start_sec=no_frame_body_start_sec,
@@ -440,6 +445,17 @@ def dispatch_fb_render_and_qa(
             "RENDER_FAILED",
             "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
         )
+    source_name = str(source.get("source_name") or "").strip()
+    if source_name:
+        try:
+            final_path = apply_source_credit(final_path, source_name)
+            print(f"      🏷️ Đã gắn nguồn: {source_name}")
+        except SourceCreditError as exc:
+            raise PipelineStageError(
+                "rendered",
+                "SOURCE_CREDIT_FAILED",
+                f"Không chèn được tên nguồn lên video: {exc}",
+            ) from exc
     lifecycle.advance("rendered")
 
     subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")

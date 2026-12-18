@@ -47,24 +47,37 @@ def build_title_only_prompt(
         ),
         (
             "Xem video và caption để viết lại DUY NHẤT tiêu đề đăng TikTok "
-            "(title_tiktok) tiếng Việt tự nhiên, dài 8-16 từ, nêu thẳng chủ thể "
-            "và sự việc đáng chú ý, có sức hút nhưng tuyệt đối không giật tít "
-            "sai hoặc bịa dữ kiện. Tiêu đề này vừa dùng làm intro voice mở đầu "
+            "(title_tiktok) tiếng Việt tự nhiên, dài 8-16 từ, áp dụng ưu tiên "
+            "bài học hiệu suất từ Hermes bên dưới (nếu có), tuyệt đối không bịa dữ kiện. "
+            "LẰN RANH ĐỎ AN TOÀN: TUYỆT ĐỐI KHÔNG nhắc đến/ám chỉ chính trị, Đảng, "
+            "Nhà nước hay cơ quan công quyền; với TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người) "
+            "bắt buộc viết NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG. "
+            "Tiêu đề này vừa dùng làm intro voice mở đầu "
             "vừa làm caption; thân video gốc giữ nguyên nên script_voice, beats "
             "bắt buộc để trống; have_frame bắt buộc false. Trường hook có thể "
-            "để trùng title_tiktok. Không viết bản tin, không mô tả tuần tự "
-            "khung hình."
+            "để trùng title_tiktok. Không viết bản tin, không mô tả tuần tự khung hình."
         ),
         f"CAPTION/TIÊU ĐỀ GỐC\n{caption.strip()}",
     ]
     try:
-        from shared.core.channel_learning import load_prompt_learning
+        from shared.core.channel_learning import load_prompt_learning_bundle
 
-        learning_lessons = load_prompt_learning(channel_id)
-        if learning_lessons:
+        bundle = load_prompt_learning_bundle(channel_id)
+        learning_lines: list[str] = [f"- {lesson}" for lesson in (bundle.get("prompt_lessons") or [])[:4]]
+        winners = bundle.get("winning_hooks") or []
+        if winners:
+            learning_lines.append(
+                "🔥 MẪU HOOK THẮNG THẬT CỦA KÊNH: " + " | ".join(f'"{h}"' for h in winners[:3])
+            )
+        flops = bundle.get("losing_examples") or []
+        if flops:
+            learning_lines.append(
+                "❄️ MẪU FLOP CẦN NÉ: " + " | ".join(f'"{h}"' for h in flops[:3])
+            )
+        if learning_lines:
             sections.append(
-                "BÀI HỌC HIỆU SUẤT KÊNH (CHỈ DÙNG ĐỂ VIẾT TIÊU ĐỀ HAY HƠN, KHÔNG BỊA DỮ KIỆN)\n"
-                + "\n".join(f"- {lesson}" for lesson in learning_lessons[:6])
+                "BÀI HỌC HIỆU SUẤT KÊNH (ƯU TIÊN ÁP DỤNG ĐỂ VIẾT TIÊU ĐỀ TRANH LUẬN KÉO VIEW/LIKE/CMT, KHÔNG BỊA DỮ KIỆN)\n"
+                + "\n".join(learning_lines)
             )
     except Exception:
         pass

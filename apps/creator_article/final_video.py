@@ -42,6 +42,7 @@ from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_
 from shared.core.safe_zone import plan_text_layout
 from shared.core.channel_editorial import TARGET_VOICE_SPEED
 from shared.core.video.edit_mode_config import TEXT_AND_SUB_KEYS, resolve_effective_edit_mode
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_encoding import CLEAN_METADATA_ARGS, FINAL_AUDIO_ARGS
 from shared.core.video_qa import run_video_qa
 from shared.modules.subtitle_renderer import (
@@ -750,6 +751,14 @@ def render_final_video(
         os.unlink(concat_path)
     except OSError:
         pass
+
+    source_name = str(source_doc.get("source_name") or "").strip()
+    if source_name:
+        try:
+            apply_source_credit(output_path, source_name)
+            print(f"   🏷️ Đã gắn nguồn: {source_name}", flush=True)
+        except SourceCreditError as exc:
+            raise ValueError(f"SOURCE_CREDIT_FAILED: {exc}") from exc
 
     # 7) VideoQA bắt buộc — ghi kết quả vào report trước, không đạt thì chặn.
     print("   🔎 Đang kiểm định chất lượng VideoQA...", flush=True)
