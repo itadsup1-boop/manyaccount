@@ -1,8 +1,8 @@
-# Báo cáo cập nhật & Lịch trình Update (Tháng 12/2026)
+# Báo cáo cập nhật (Tháng 12/2026)
 
 - **Ngày lập báo cáo:** 18/12/2026 (`+07:00`)
 - **Kho Git:** `TiktokNews` (`origin`: `git@github.com:itadsup1-boop/manyaccount.git`)
-- **Nhánh làm việc:** `staff` (chưa push 2 commit chốt ngày 18/12 lên `origin/staff`)
+- **Nhánh làm việc:** `staff`
 - **Nhánh chính:** `main` (tại `cf60c9e`, ngày 14/12/2026)
 - **Phạm vi:** Giai đoạn `01/12/2026 – 17/12/2026` (kèm commit chốt ngày `18/12/2026` cho phần tồn chưa commit 14–17/12)
 
@@ -41,7 +41,7 @@
 | 12 | 07/12 13:32 | `b35d404` | `main`, `staff` | 50 file (`+5.557 / -944`) | `update 712` |
 | 13 | 14/12 10:14 | `cf60c9e` | `main`, `staff` | 94 file (`+25.404 / -842`) | `add manager profile` |
 | 14 | 14/12 10:28 | `94a89aa` | `staff` | 2 file (`+28 / -3`) | `fix CI regression and Hermes topic filtering` |
-| 15 | 18/12 10:34 | `3f27025` | `staff` *(local)* | 100 file (`+11.344 / -2.979`) | `feat(hub): add Gemini key pool, source credit, affiliate service & YouTube/Chrome updates` |
+| 15 | 18/12 10:34 | `3f27025` | `staff` | 100 file (`+11.344 / -2.979`) | `feat(hub): add Gemini key pool, source credit, affiliate service & YouTube/Chrome updates` |
 
 ---
 
@@ -89,30 +89,3 @@
 - **Python unit tests:** `python -m unittest discover -s tests -p 'test_*.py'` — **416/416 OK** (`104.9s`). *(Đã chạy lại `tests/learning/test_gemini_key_pool.py` sau khi đổi fixture: 2/2 OK.)*
 - **Frontend lint:** `npm run lint` (`oxlint`) — **0 lỗi, 7 cảnh báo** (`40ms`).
 - **Frontend build:** `npm run build` (`tsc -b && vite build`) — **OK** (`754ms`, cảnh báo chunk JS `> 500 kB`).
-
----
-
-## 5. Lịch trình Update & Kế hoạch tiếp theo
-
-### 5.1. Lịch trình ngắn hạn (18/12 – 31/12/2026)
-
-| Mốc ngày | Hạng mục | Ưu tiên | Chi tiết công việc | Tiêu chí hoàn thành |
-|---|---|---|---|---|
-| **18/12** | Push `staff` & kiểm tra CI | Cao | Push nhánh `staff` (`3f27025` + commit docs này) lên `origin/staff`; kiểm tra workflow CI trên GitHub. | `staff` và `origin/staff` khớp; CI xanh cả Python & Frontend. |
-| **18/12** | Test thực tế `Video Affiliate` | Cao | Khởi động lại `local_affiliate_server.py`, chạy thử 1 job `16s` trên Google Flow thật (giữ cùng project ở cảnh 2 + hover tải video). | Cảnh 2 không tạo project mới; tải đúng MP4 cảnh 2; ghép crossfade hoàn chỉnh. |
-| **18/12** | Dọn mục untracked | Trung bình | Quyết định xóa/thêm vào `.gitignore` hoặc lưu riêng `docs/awesome-design-md-main/` (~5,1 MB). | `git status` của `TiktokNews` sạch hoàn toàn. |
-| **19/12** | Cô lập state trong unit test | Cao | Sửa test embedding (gọi Gemini khi chạy `unittest`) để mock mạng và dùng `DEFAULT_POOL_STATE_PATH` tạm, tránh ghi cooldown vào `data/gemini_key_pool_state.json` thật khi chạy test offline. | Chạy `unittest` offline không sửa `data/gemini_key_pool_state.json`. |
-| **19/12** | Merge `staff` → `main` | Cao | Mở PR từ `staff` vào `main` (gồm `94a89aa`, `3f27025` và các fix CI/test), review thay đổi trước khi merge. | `main` cập nhật đồng bộ, CI pass, không còn drift kéo dài. |
-| **21–22/12** | Đưa `Video Affiliate/` vào Git | Trung bình | Khởi tạo Git repo riêng (kèm `.gitignore` loại `assets/google_flow*`, `downloads/`, `tmp_flow/`, `config/*.json`) hoặc chốt phương án gộp vào `TiktokNews`. | Toàn bộ mã nguồn `Video Affiliate` có lịch sử phiên bản và backup remote. |
-| **21–22/12** | Cập nhật model Gemini còn sót | Trung bình | Thay `gemini-2.5-flash` ở 2 chỗ còn lại trong `Video Affiliate/` (`analyze_motion_from_video` và `ai_prompt_gen.py`) sang chuỗi fallback model mới. | Không còn lỗi `404 NOT_FOUND` khi phân tích motion/sinh prompt. |
-| **23–25/12** | Theo dõi ổn định pipeline & key | Trung bình | Theo dõi YouTube Shorts crawler (IP cooldown, Cloudflare/SaveNow fallback), ChatGPT automator, Gemini Key Pool (cân nhắc rotate key nếu từng chia sẻ/dán ngoài `.env`) và `Video Affiliate` chip ảnh cũ khi nối cảnh. | Không phát sinh lỗi treo/tải trùng; log vận hành ổn định qua nhiều job liên tiếp. |
-| **26–28/12** | Dọn nợ kỹ thuật | Thấp | Xử lý 7 cảnh báo `oxlint` (`exhaustive-deps`, `only-export-components`), đóng file/socket gây `ResourceWarning` trong `tests/video/test_video_renderer.py`, xem xét code-splitting bundle frontend (`> 1 MB`). | `oxlint` 0 lỗi / giảm cảnh báo; test log sạch hơn. |
-| **31/12** | Chốt phiên bản tháng 12 | Thấp | Cập nhật tổng kết cuối tháng trong tài liệu này và gắn tag release (ví dụ `v2026.12`) trên `main`. | Có tag release chuẩn để rollback khi cần. |
-
-### 5.2. Quy ước nhịp Update định kỳ (áp dụng từ tuần sau)
-- **Hàng ngày (cuối ca):** Commit các thay đổi đã hoàn thiện theo cụm việc nhỏ trên nhánh `staff` — tránh để tồn 3–4 ngày rồi gộp 100+ file vào một commit như `update612` / `update 712`.
-- **Tên commit:** Dùng Conventional Commits (`feat(scope):`, `fix(scope):`, `refactor(scope):`, `docs:`, `chore:`) mô tả rõ phạm vi thay đổi.
-- **Kiểm tra bắt buộc trước khi commit/push:**
-  1. Không commit secret/API key thật (kể cả trong `tests/`), `.env`, cookie, profile Chrome hay file output/tạm.
-  2. Chạy `compileall`, test liên quan (hoặc toàn bộ `unittest discover`), `npm run lint` và `npm run build` khi có sửa frontend.
-- **Nhịp đồng bộ `staff` → `main`:** Cố định **2 lần/tuần (Thứ 3 & Thứ 6)** qua PR sau khi CI xanh (riêng hotfix lỗi production merge ngay).
