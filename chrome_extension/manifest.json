@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "name": "Adsup • Flow Studio",
+  "description": "Tạo ảnh, dựng video nhiều cảnh và tải thành phẩm với Video Affiliate trên máy này.",
+  "version": "1.0.0",
+  "icons": {"16":"icon16.png","48":"icon48.png","128":"icon128.png"},
+  "permissions": ["sidePanel", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; object-src 'none'; connect-src http://127.0.0.1:8765; img-src 'self' blob: http://127.0.0.1:8765; media-src blob: http://127.0.0.1:8765; base-uri 'none'; form-action 'none'"
+  },
+  "action": {"default_title":"Mở Flow Studio"},
+  "background": {"service_worker":"worker.js"},
+  "side_panel": {"default_path":"panel.html"}
+}

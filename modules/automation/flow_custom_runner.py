@@ -10,13 +10,19 @@ without stealth/anti-detection modifications.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 DEFAULT_MAIN_FLOW_URL = "https://flow.google.com/project/fd01a4a9-1a97-48bf-a3ff-6ab8762fa4a5"
 
@@ -606,7 +612,7 @@ _READ_FLOW_SNACKBAR_JS = r"""
 """
 
 _RESULT_VIDEO_SCAN_JS = r"""
-(prevIds, tileSel, markAttr) => {
+(prevIds, tileSel, markAttr, pinnedKey = '', strict = false) => {
     const normUrl = (u) => {
         const s = String(u || '').trim();
         return s && s.includes('/asb/') ? s.replace(/=[a-z0-9,_-]+$/i, '') : s;
@@ -747,7 +753,8 @@ _RESULT_VIDEO_SCAN_JS = r"""
         const vidIsKnown = Boolean(vidSrc) && (prevSet.has(vidSrc) || prevSet.has(normVid));
         const mediaIsKnown = Boolean(mediaId) && prevSet.has(mediaId);
         const thumbIsKnown = Boolean(thumbSrc) && (prevSet.has(thumbSrc) || prevSet.has(normThumb));
-        if (vidIsKnown || (!vidSrc && (mediaIsKnown || thumbIsKnown || prevSet.has(key)))) {
+        if (pinnedKey && ![mediaId, normVid, normThumb].includes(pinnedKey)) continue;
+        if (vidIsKnown || (strict && mediaIsKnown) || (!vidSrc && (mediaIsKnown || thumbIsKnown || prevSet.has(key)))) {
             skip.prev++;
             continue;
         }
@@ -2262,6 +2269,7 @@ def _pw_fetch_video_direct(page, vid_url: str, save_path: str, download_video_fe
         req = getattr(ctx, "request", None) if ctx is not None else None
         if req is not None:
             tmp_dest = os.path.join(out_dir, f".tmp_flowvid_{uuid.uuid4().hex[:6]}")
+            resp = None
             try:
                 resp = req.get(u, timeout=60000, headers={"Referer": "https://flow.google.com/"})
                 status = int(getattr(resp, "status", 0) or 0)
@@ -2288,6 +2296,11 @@ def _pw_fetch_video_direct(page, vid_url: str, save_path: str, download_video_fe
                     raise
                 reasons.append(f"req err={type(exc).__name__}")
             finally:
+                if resp is not None:
+                    try:
+                        resp.dispose()
+                    except Exception:
+                        pass
                 if os.path.exists(tmp_dest):
                     try:
                         os.remove(tmp_dest)
@@ -3574,6 +3587,308 @@ def _pw_hover_video_container(page, tile_loc, closed_msg: str, *, wait_ms: int =
     return hover_loc, hovered
 
 
+@dataclass
+class _FlowVideoTarget:
+    # The grid thumbnail, preview and editor player can have different URLs.
+    grid_key: str = ""
+    edit_path: str = ""
+    player_id: str = ""
+    width: int = 0
+    height: int = 0
+    duration: float = 0.0
+
+
+def _player_identity(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.hostname == "flow-content.google" and parts.path.startswith("/video/"):
+        return parts.path
+    return _norm_asb_url(url)
+
+
+def _validate_flow_mp4(path: str, target: _FlowVideoTarget) -> tuple[bool, str]:
+    """Check the actual video stream and decode to EOF before publishing a clip."""
+    if _is_valid_video_file(path) != ".mp4":
+        return False, "file rỗng hoặc không phải MP4"
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
+             "stream=width,height,duration:format=duration", "-of", "json", path],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        info = json.loads(probe.stdout)
+        video = info["streams"][0]
+        w, h = int(video["width"]), int(video["height"])
+        duration = float(video.get("duration") or info["format"]["duration"])
+        if min(w, h) < 720 or w < target.width or h < target.height:
+            return False, f"độ phân giải thấp hơn yêu cầu ({w}x{h})"
+        if not math.isfinite(duration) or duration <= 0:
+            return False, "thời lượng không hợp lệ"
+        if target.duration and abs(duration - target.duration) > 0.35:
+            return False, f"thời lượng {duration:.2f}s khác trình phát {target.duration:.2f}s"
+        decode = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-progress", "pipe:1",
+             "-i", path, "-map", "0:V:0", "-map", "0:a?", "-f", "null", "-"],
+            capture_output=True, text=True, check=True, timeout=90,
+        )
+        frames = re.findall(r"^frame=\s*(\d+)", decode.stdout, re.M)
+        if not frames or int(frames[-1]) < 1 or decode.stderr.strip():
+            return False, "không giải mã được toàn bộ video"
+        return True, f"{w}x{h}, {duration:.2f}s, {frames[-1]} frame"
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError) as exc:
+        return False, f"kiểm tra FFprobe/FFmpeg thất bại ({type(exc).__name__})"
+
+
+def _publish_flow_mp4(candidate, save_path, target, method, log_progress, check_abort) -> bool:
+    check_abort()
+    valid, detail = _validate_flow_mp4(candidate, target)
+    check_abort()
+    if not valid:
+        log_progress("TẢI VIDEO AI", f"Bỏ qua bản {method}: {detail}.")
+        return False
+    os.replace(candidate, save_path)
+    log_progress("TẢI VIDEO AI", f"Đã lưu MP4 {method} ({detail}): {os.path.basename(save_path)}")
+    return True
+
+
+def _pw_player_snapshot(page, *, detail: bool, check_abort) -> dict[str, Any]:
+    """Only accept a visible detail player, or the specifically marked grid tile."""
+    deadline = time.monotonic() + 4
+    while True:
+        check_abort()
+        result = page.evaluate(
+            """detail => {
+                const players = [...document.querySelectorAll('video')].filter(v => {
+                    const r = v.getBoundingClientRect();
+                    if (!r.width || !r.height || getComputedStyle(v).visibility === 'hidden') return false;
+                    return detail ? !v.closest('flow-grid-tile-container,flow-video-tile')
+                                  : !!v.closest('[data-ag-res-vid="1"]');
+                });
+                if (players.length !== 1) return {count: players.length};
+                const v = players[0];
+                return {count: 1, url: v.currentSrc || v.src || v.querySelector('source')?.src || '',
+                        width: v.videoWidth, height: v.videoHeight,
+                        duration: Number.isFinite(v.duration) ? v.duration : 0};
+            }""",
+            detail,
+        )
+        if result.get("url") and result.get("width") and result.get("duration"):
+            return result
+        if time.monotonic() >= deadline:
+            return result
+        page.wait_for_timeout(150)
+
+
+def _pw_try_player_mp4(page, player, target, save_path, fetch_fn, log_progress, check_abort):
+    url = player.get("url") or ""
+    if not url or not player.get("duration") or not player.get("width"):
+        return False
+    check_abort()
+    with tempfile.TemporaryDirectory(prefix=".flow-player-", dir=os.path.dirname(os.path.abspath(save_path))) as tmp:
+        candidate, reason = _pw_fetch_video_direct(page, url, os.path.join(tmp, "clip.mp4"), fetch_fn)
+        if candidate:
+            return _publish_flow_mp4(candidate, save_path, target, "từ trình phát", log_progress, check_abort)
+        log_progress("TẢI VIDEO AI", f"Không tải được từ trình phát ({reason or 'không có dữ liệu'}).")
+        return False
+
+
+def _pw_save_button_download(page, button, target, save_path, log_progress, check_abort):
+    """Accept only the current page's download event, never a file from a shared folder."""
+    captured = []
+    menu_clicked = False
+    tracker = _FlowSnackbarTracker()
+
+    def read_snackbars():
+        return page.evaluate(_READ_FLOW_SNACKBAR_JS) or []
+
+    def on_download(download):
+        captured.append(download)
+
+    tracker.snapshot_initial(read_snackbars())
+    page.on("download", on_download)
+    try:
+        check_abort()
+        button.click(timeout=5000)
+        start = time.monotonic()
+        next_menu = start
+        while not captured:
+            check_abort()
+            now = time.monotonic()
+            if _is_pw_target_closed(None, page):
+                raise RuntimeError(_PW_CLOSED_MSG)
+            if not menu_clicked and now >= next_menu:
+                next_menu = now + 0.5
+                label = page.evaluate(
+                    f"""sel => {{
+                        const item = ({_PICK_VIDEO_MENU_ITEM_JS})(sel);
+                        if (!item) return '';
+                        const text = (item.innerText || item.textContent || '').normalize('NFC');
+                        if (/upscal|tăng độ phân giải|credits?|tín dụng/i.test(text)) return '';
+                        item.setAttribute('data-ag-dl-menu','1');
+                        return text;
+                    }}""",
+                    MENU_ITEM_SEL,
+                )
+                if label and not captured:
+                    page.locator('[data-ag-dl-menu="1"]').click(timeout=4000)
+                    menu_clicked = True
+                    log_progress("TẢI VIDEO AI", f"Đã chọn mục tải: {label.strip()[:60]}")
+            if captured:
+                break
+            _poll_flow_snackbar_with_log(tracker, read_snackbars, log_progress, waited_sec=now - start)
+            limit = FLOW_VIDEO_DL_MENU_WAIT_SEC if menu_clicked else FLOW_VIDEO_DL_BASE_WAIT_SEC
+            if tracker.is_recently_busy(time.time()):
+                limit = FLOW_VIDEO_DL_MAX_WAIT_SEC
+            if tracker.error or now - start >= limit:
+                raise RuntimeError("Flow không trả file qua nút tải. Không gửi lại prompt.")
+            page.wait_for_timeout(250)
+
+        # Save immediately: querying the DOM here can lose the download on tab close.
+        with tempfile.TemporaryDirectory(prefix=".flow-button-", dir=os.path.dirname(os.path.abspath(save_path))) as tmp:
+            candidate = os.path.join(tmp, "clip.mp4")
+            try:
+                captured[0].save_as(candidate)
+            except Exception as exc:
+                # Chrome can exit between the final write and Playwright's acknowledgement.
+                if not _is_pw_target_closed(exc, page) or not os.path.isfile(candidate):
+                    raise
+                if not _publish_flow_mp4(candidate, save_path, target, "khôi phục từ nút Download", log_progress, check_abort):
+                    raise
+                return
+            if not _publish_flow_mp4(candidate, save_path, target, "từ nút Download", log_progress, check_abort):
+                raise RuntimeError("File từ nút Download không đạt kiểm tra video.")
+    finally:
+        try:
+            page.remove_listener("download", on_download)
+        except Exception:
+            pass
+        _pw_clear_mark(page, "data-ag-dl-menu")
+        log_progress("TẢI VIDEO AI", f"Download: menu={int(menu_clicked)}, dl_event={len(captured)}.")
+
+
+def _pw_detail_download_button(page):
+    found = page.evaluate(
+        f"""sel => {{
+            const el = ({_FIND_DETAIL_VID_DL_BTN_JS})(sel);
+            if (!el) return false;
+            el.setAttribute('data-ag-detail-dl', '1');
+            return true;
+        }}""",
+        DETAIL_VID_DL_BTN_SEL,
+    )
+    return page.locator('[data-ag-detail-dl="1"]').first if found else None
+
+
+def _bind_flow_player(target, player, edit_path, previous):
+    if player.get("count", 0) > 1:
+        raise RuntimeError("Có nhiều trình phát cùng hiển thị, chưa xác định được đúng clip.")
+    url = player.get("url") or ""
+    identity = _player_identity(url)
+    if target.edit_path and edit_path != target.edit_path:
+        raise RuntimeError("Trang chi tiết đã đổi video. Dừng để tránh lấy nhầm.")
+    if identity and identity in previous:
+        raise RuntimeError("Trình phát đang mở video đã tải ở cảnh trước.")
+    if target.player_id and identity and target.player_id != identity:
+        raise RuntimeError("ID video khác với lần tải trước.")
+    target.edit_path = edit_path
+    if identity and not url.startswith("blob:"):
+        target.player_id = identity
+    target.width = player.get("width") or target.width
+    target.height = player.get("height") or target.height
+    target.duration = player.get("duration") or target.duration
+
+
+def _pw_download_selected(page, tile, hover, target, previous, save_path, fetch_fn,
+                          log_progress, check_abort, *, has_batch_download):
+    stage = "mở chi tiết"
+    events = []
+    ctx = page.context
+    listeners = [
+        (page, "crash", lambda *_: events.append("page_crash")),
+        (page, "close", lambda *_: events.append("page_close")),
+        (ctx, "close", lambda *_: events.append("context_close")),
+    ]
+    if ctx.browser:
+        listeners.append((ctx.browser, "disconnected", lambda *_: events.append("browser_disconnected")))
+    project_url = page.url
+    in_detail = False
+    try:
+        for obj, event, fn in listeners:
+            obj.on(event, fn)
+        for attempt in range(2):
+            check_abort()
+            try:
+                if attempt:
+                    tile.locator("flow-video-tile video, flow-video-tile img.thumbnail").first.click(
+                        timeout=3000, force=True,
+                    )
+                else:
+                    hover.click(timeout=4000)
+            except Exception as exc:
+                if _is_pw_target_closed(exc, page):
+                    raise
+            for _ in range(16):
+                check_abort()
+                if (page.locator(DETAIL_BACK_BTN_SEL).first.is_visible()
+                        or _pw_detail_download_button(page) is not None):
+                    in_detail = True
+                    break
+                page.wait_for_timeout(250)
+            if in_detail:
+                break
+
+        stage = "đọc trình phát"
+        player = _pw_player_snapshot(page, detail=in_detail, check_abort=check_abort)
+        edit_path = urlsplit(page.url).path if in_detail else ""
+        _bind_flow_player(target, player, edit_path, previous)
+        stage = "tải từ trình phát"
+        if _pw_try_player_mp4(page, player, target, save_path, fetch_fn, log_progress, check_abort):
+            return player["url"]
+
+        stage = "nút Download"
+        log_progress("TẢI VIDEO AI", "Chuyển sang nút Download của video đã chọn.")
+        if in_detail:
+            if urlsplit(page.url).path != edit_path:
+                raise RuntimeError("Trang chi tiết đã thay đổi trước khi bấm tải.")
+            button = _pw_detail_download_button(page)
+        else:
+            button = tile.locator(RESULT_VID_DL_BTN_SEL).first
+            if not button.count() and has_batch_download:
+                batch = tile.locator('xpath=ancestor::div[contains(@class,"batch-container")][1]')
+                button = batch.locator(RESULT_BATCH_DL_BTN_SEL).first
+        if button is None or not button.count():
+            raise RuntimeError("Không tìm thấy nút Download trên video đã chọn.")
+        _pw_save_button_download(page, button, target, save_path, log_progress, check_abort)
+        return player.get("url") or ""
+    except Exception as exc:
+        if str(exc) == "USER_CANCEL":
+            raise
+        if events or _is_pw_target_closed(exc, page):
+            detail = ", ".join(events) or "target_closed"
+            log_progress("TẢI VIDEO AI", f"Chrome gián đoạn ở bước {stage}: {detail}, {type(exc).__name__}.")
+            raise RuntimeError(_PW_CLOSED_MSG) from exc
+        raise
+    finally:
+        for obj, event, fn in listeners:
+            try:
+                obj.remove_listener(event, fn)
+            except Exception:
+                pass
+        if not _is_pw_target_closed(None, page):
+            _pw_clear_mark(page, "data-ag-detail-dl")
+            try:
+                _pw_dismiss_stray_overlays(page)
+                if in_detail and urlsplit(page.url).path != urlsplit(project_url).path:
+                    back = page.locator(DETAIL_BACK_BTN_SEL).first
+                    if back.is_visible():
+                        back.click(timeout=4000)
+                        page.wait_for_url(project_url, timeout=4000)
+                    else:
+                        page.goto(project_url, wait_until="domcontentloaded", timeout=15000)
+            except Exception as exc:
+                if urlsplit(page.url).path != urlsplit(project_url).path:
+                    log_progress("TẢI VIDEO AI", f"Chưa quay lại được lưới video ({type(exc).__name__}).")
+
+
 def _pw_wait_and_download_video(
     page,
     *,
@@ -3588,51 +3903,73 @@ def _pw_wait_and_download_video(
     max_error_retries: int = DEFAULT_MAX_ERROR_RETRIES,
     step_delay_sec: float = DEFAULT_STEP_DELAY_SEC,
     download_dir: str = "",
+    session=None,
+) -> tuple[str, list[str]]:
+    # Recovery runs this step only. Never replay the workflow that submitted the prompt.
+    target = _FlowVideoTarget()
+    project_url = str(getattr(page, "url", "") or "")
+    for attempt in range(2):
+        check_abort()
+        try:
+            result = _pw_download_attempt(
+                page, target=target, tile_sel=tile_sel, prev_ids=prev_ids, save_path=save_path,
+                timeout_sec=min(timeout_sec or 60, 60) if attempt else timeout_sec,
+                download_video_fetch_fn=download_video_fetch_fn, log_progress=log_progress,
+                check_abort=check_abort, prev_error_count=prev_error_count,
+                max_error_retries=0 if attempt else max_error_retries, step_delay_sec=step_delay_sec,
+            )
+        except Exception as exc:
+            if str(exc) == "USER_CANCEL":
+                raise
+            if not (_is_pw_target_closed(exc, page) or str(exc).startswith(_PW_CLOSED_MSG)):
+                raise
+            log_progress("TẢI VIDEO AI", f"Phiên Chrome đóng khi tải ({type(exc).__name__}, lần {attempt + 1}).")
+            if attempt or session is None or "/project/" not in project_url:
+                raise
+            check_abort()
+            log_progress("TẢI VIDEO AI", "Mở lại profile Chrome và dự án để tải tiếp, không gửi lại prompt.")
+            page = _pw_reopen_project(session, project_url)
+        else:
+            if _is_pw_target_closed(None, page):
+                log_progress("TẢI VIDEO AI", "Chrome đóng sau khi đã lưu MP4 hợp lệ. Giữ file, không tải lại.")
+            return result
+    raise RuntimeError("Không khôi phục được phiên tải Google Flow.")
+
+
+_PW_CLOSED_MSG = "Trình duyệt Chrome / tab Google Flow đã bị đóng hoặc dừng đột ngột trong lúc chờ tải video."
+
+
+def _pw_reopen_project(session, project_url):
+    session.close()
+    page = session.ensure_open()
+    page.goto(project_url, wait_until="domcontentloaded", timeout=35000)
+    expected = urlsplit(project_url)
+    actual = urlsplit(page.url)
+    if actual.netloc != expected.netloc or actual.path.rstrip("/") != expected.path.rstrip("/"):
+        raise RuntimeError("Không mở lại được đúng dự án Google Flow.")
+    session.loaded_url = page.url
+    return page
+
+
+def _pw_download_attempt(
+    page,
+    *,
+    tile_sel: str,
+    prev_ids: set[str],
+    save_path: str,
+    timeout_sec: float,
+    download_video_fetch_fn,
+    log_progress: Callable[[str, str], None],
+    check_abort: Callable[[], None],
+    prev_error_count: int = 0,
+    max_error_retries: int = DEFAULT_MAX_ERROR_RETRIES,
+    step_delay_sec: float = DEFAULT_STEP_DELAY_SEC,
+    target: _FlowVideoTarget,
 ) -> tuple[str, list[str]]:
     mark_attr = "data-ag-res-vid"
-    closed_msg = "Trình duyệt Chrome / tab Google Flow đã bị đóng hoặc dừng đột ngột trong lúc chờ tải video."
-    out_dir = os.path.dirname(os.path.abspath(save_path))
-    os.makedirs(out_dir, exist_ok=True)
-    watch_dirs = [download_dir, out_dir, os.path.expanduser("~/Downloads")]
-    prev_norm = {_norm_asb_url(v) for v in (prev_ids or set()) if v} | {str(v).strip() for v in (prev_ids or set()) if v}
-    resp_video_urls: list[str] = []
-
-    def _on_resp(response) -> None:
-        try:
-            st = int(getattr(response, "status", 0) or 0)
-            if st not in (200, 206):
-                return
-            u = str(getattr(response, "url", "") or "").strip()
-            if not u or u in resp_video_urls or u in prev_norm or _norm_asb_url(u) in prev_norm:
-                return
-            hdrs = dict(getattr(response, "headers", None) or {})
-            ctype = ""
-            for k, v in hdrs.items():
-                if str(k).lower() == "content-type":
-                    ctype = str(v or "").lower()
-                    break
-            if "video/" in ctype or (".mp4" in u.lower() and "/asb/" in u.lower()):
-                resp_video_urls.append(u)
-        except Exception:
-            pass
-
-    def _read_marked_vid_url() -> str:
-        try:
-            return str(
-                page.evaluate(
-                    f"""() => {{
-                        const root = document.querySelector('[{mark_attr}="1"]');
-                        const v = root && (root.querySelector('flow-video-tile video') || root.querySelector('video'));
-                        const s = v && v.querySelector('source[src]');
-                        return v ? (v.currentSrc || v.src || (s && s.src) || '') : '';
-                    }}"""
-                )
-                or ""
-            ).strip()
-        except Exception as exc:
-            if _is_pw_target_closed(exc, page):
-                raise RuntimeError(closed_msg) from exc
-            return ""
+    closed_msg = _PW_CLOSED_MSG
+    os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
+    previous = {_player_identity(v) for v in prev_ids if v}
 
     start = time.time()
     win_sec = max(30.0, float(timeout_sec or 600.0))
@@ -3645,889 +3982,112 @@ def _pw_wait_and_download_video(
     last_wake_ts = 0.0
     last_diag: dict[str, Any] = {}
     last_scan_err = ""
-    try:
-        page.on("response", _on_resp)
-    except Exception:
-        pass
     _pw_scroll_grid_top(page)
 
-    try:
-        while time.time() < deadline:
-            check_abort()
-            if _is_pw_target_closed(None, page):
-                raise RuntimeError(closed_msg)
-            elapsed = time.time() - start
-            if elapsed - (last_log - start) >= 20.0:
-                if last_scan_err:
-                    diag_note = f" [scan_err: {last_scan_err}]"
-                elif last_diag:
-                    diag_note = f" [{last_diag}]"
-                else:
-                    diag_note = ""
-                log_progress("CHỜ VIDEO AI", f"Đang chờ video mới tạo xong... ({int(elapsed)}s/{int(timeout_sec)}s){diag_note}")
-                last_log = time.time()
-            try:
-                res = page.evaluate(
-                    f"""(args) => {{
-                        const r = ({_RESULT_VIDEO_SCAN_JS})(...args);
-                        return {{ found: r.found, hasWake: r.hasWake, key: r.key, thumbSrc: r.thumbSrc, vidSrc: r.vidSrc, label: r.label, hasBatchDl: r.hasBatchDl, diag: r.diag }};
-                    }}""",
-                    [list(prev_ids), tile_sel, mark_attr],
-                )
-                last_scan_err = ""
-            except Exception as exc:
-                if _is_pw_target_closed(exc, page):
-                    raise RuntimeError(closed_msg) from exc
-                last_scan_err = f"{type(exc).__name__}: {str(exc)[:100]}"
-                res = {"found": False}
-            if not isinstance(res, dict):
-                res = {"found": False}
-            if isinstance(res.get("diag"), dict):
-                last_diag = res["diag"]
+    while time.time() < deadline:
+        check_abort()
+        if _is_pw_target_closed(None, page):
+            raise RuntimeError(closed_msg)
+        elapsed = time.time() - start
+        if elapsed - (last_log - start) >= 20.0:
+            if last_scan_err:
+                diag_note = f" [scan_err: {last_scan_err}]"
+            elif last_diag:
+                diag_note = f" [{last_diag}]"
+            else:
+                diag_note = ""
+            log_progress("CHỜ VIDEO AI", f"Đang chờ video mới tạo xong... ({int(elapsed)}s/{int(timeout_sec)}s){diag_note}")
+            last_log = time.time()
+        try:
+            res = page.evaluate(
+                f"""(args) => {{
+                    const r = ({_RESULT_VIDEO_SCAN_JS})(...args);
+                    return {{ found: r.found, hasWake: r.hasWake, key: r.key, thumbSrc: r.thumbSrc, vidSrc: r.vidSrc, label: r.label, hasBatchDl: r.hasBatchDl, diag: r.diag }};
+                }}""",
+                [list(prev_ids), tile_sel, mark_attr, target.grid_key, True],
+            )
+            last_scan_err = ""
+        except Exception as exc:
+            if _is_pw_target_closed(exc, page):
+                raise RuntimeError(closed_msg) from exc
+            last_scan_err = f"{type(exc).__name__}: {str(exc)[:100]}"
+            res = {"found": False}
+        if not isinstance(res, dict):
+            res = {"found": False}
+        if isinstance(res.get("diag"), dict):
+            last_diag = res["diag"]
 
-            if not res.get("found"):
-                if res.get("hasWake") and (time.time() - last_wake_ts) >= 5.0:
-                    last_wake_ts = time.time()
-                    try:
-                        wloc = page.locator(f'[{mark_attr}="wake"]').first
-                        if wloc.count() > 0:
-                            _pw_hover_video_container(page, wloc, closed_msg, wait_ms=450)
-                    except Exception as exc:
-                        if _is_pw_target_closed(exc, page):
-                            raise RuntimeError(closed_msg) from exc
-                    if not _is_pw_target_closed(None, page):
-                        _pw_clear_mark(page, mark_attr)
-                    continue
-                retried, err_baseline, err_retries, last_retry_ts = _pw_handle_result_error(
-                    page,
-                    media_kind="video",
-                    initial_count=init_err_count,
-                    baseline=err_baseline,
-                    retries=err_retries,
-                    max_retries=max_error_retries,
-                    last_retry_ts=last_retry_ts,
-                    step_delay_sec=step_delay_sec,
-                    log_progress=log_progress,
-                    check_abort=check_abort,
-                )
-                if retried:
-                    deadline = time.time() + win_sec
-                    continue
-                if _is_pw_target_closed(None, page):
-                    raise RuntimeError(closed_msg)
-                _pw_scroll_grid_top(page)
-                time.sleep(1.5)
-                continue
-
-            cur_vid_url = _read_marked_vid_url()
-            if cur_vid_url and (cur_vid_url in prev_norm or _norm_asb_url(cur_vid_url) in prev_norm):
-                _pw_clear_mark(page, mark_attr)
-                time.sleep(0.5)
-                continue
-
-            label_preview = str(res.get("label") or "")[:40]
-            log_progress("TẢI VIDEO AI", f"Phát hiện video mới ({label_preview or 'đã xong'}), đang mở chi tiết video để tải xuống...")
-            saved_path = ""
-            fail_reasons: list[str] = []
-            tried_urls: set[str] = set()
-
-            def _try_url(cand_url: str) -> str:
-                cu = str(cand_url or "").strip()
-                if not cu or cu in tried_urls or cu in prev_norm or _norm_asb_url(cu) in prev_norm:
-                    return ""
-                tried_urls.add(cu)
+        if not res.get("found"):
+            if res.get("hasWake") and (time.time() - last_wake_ts) >= 5.0:
+                last_wake_ts = time.time()
                 try:
-                    sp, reason = _pw_fetch_video_direct(page, cu, save_path, download_video_fetch_fn)
-                    if reason and not sp:
-                        fail_reasons.append(reason)
-                    return sp
+                    wloc = page.locator(f'[{mark_attr}="wake"]').first
+                    if wloc.count() > 0:
+                        _pw_hover_video_container(page, wloc, closed_msg, wait_ms=450)
                 except Exception as exc:
-                    if str(exc) == "USER_CANCEL":
-                        raise
                     if _is_pw_target_closed(exc, page):
                         raise RuntimeError(closed_msg) from exc
-                    fail_reasons.append(f"direct err={type(exc).__name__}")
-                    return ""
-
-            def _is_dl_btn_ready_visible(btn_loc) -> bool:
-                if not hasattr(btn_loc, "evaluate"):
-                    return True
-                try:
-                    return bool(
-                        btn_loc.evaluate(
-                            """el => {
-                                const r = el.getBoundingClientRect();
-                                if (!r || r.width <= 0 || r.height <= 0) return false;
-                                let cur = el;
-                                while (cur && cur.nodeType === 1) {
-                                    const st = window.getComputedStyle(cur);
-                                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.05) {
-                                        return false;
-                                    }
-                                    if (cur.classList && cur.classList.contains('hover-overlay-has-progress-bar') && st.pointerEvents === 'none') {
-                                        return false;
-                                    }
-                                    if (cur.tagName && cur.tagName.toLowerCase() === 'flow-video-tile') break;
-                                    cur = cur.parentElement;
-                                }
-                                return true;
-                            }"""
-                        )
-                    )
-                except Exception:
-                    return True
-
-            # Primary: hover flow-video-tile > div.container.fluid on the exact target video so the hotbar
-            # overlay appears, then click Flow's download button and watch downloads across all pages & disk.
-            captured: list[Any] = []
-            watched_pages: list[Any] = []
-            ctx = getattr(page, "context", None)
-            page_crashed = False
-            ctx_closed = False
-            click_via = ""
-            menu_clicked = False
-            sb_tracker = _FlowSnackbarTracker()
-
-            def _on_dl(dl) -> None:
-                captured.append(dl)
-                try:
-                    sugg = str(getattr(dl, "suggested_filename", "") or "").strip()
-                    log_progress("TẢI VIDEO AI", f"Chrome đã nhận sự kiện tải xuống ({sugg or 'video'})...")
-                except Exception:
-                    pass
-
-            def _on_crash(*_args) -> None:
-                nonlocal page_crashed
-                page_crashed = True
-
-            def _on_ctx_close(*_args) -> None:
-                nonlocal ctx_closed
-                ctx_closed = True
-
-            def _attach_dl(pg) -> None:
-                if pg is None or pg in watched_pages:
-                    return
-                try:
-                    pg.on("download", _on_dl)
-                    watched_pages.append(pg)
-                except Exception:
-                    pass
-
-            def _pw_closed_err(exc: BaseException | None = None) -> RuntimeError:
-                parts: list[str] = []
-                if exc is not None:
-                    parts.append(f"exc={type(exc).__name__}")
-                if page_crashed:
-                    parts.append("crash=1")
-                if ctx_closed:
-                    parts.append("ctx_closed=1")
-                parts.append(f"dl_event={len(captured)}")
-                if click_via:
-                    parts.append(f"via={click_via}")
-                if menu_clicked:
-                    parts.append("menu=1")
-                if sb_tracker.done:
-                    parts.append("snackbar=done")
-                elif sb_tracker.busy:
-                    parts.append("snackbar=busy")
-                elif sb_tracker.error:
-                    parts.append("snackbar=error")
-                return RuntimeError(f"{closed_msg} [chi tiết: {', '.join(parts)}]")
-
-            def _read_pw_snackbars() -> list[dict[str, Any]]:
-                try:
-                    items = page.evaluate(_READ_FLOW_SNACKBAR_JS)
-                    return items if isinstance(items, list) else []
-                except Exception as exc_sb:
-                    if _is_pw_target_closed(exc_sb, page):
-                        raise _pw_closed_err(exc_sb) from exc_sb
-                    return []
-
-            _attach_dl(page)
-            try:
-                page.on("crash", _on_crash)
-            except Exception:
-                pass
-            if ctx is not None:
-                try:
-                    for pg in list(getattr(ctx, "pages", []) or []):
-                        _attach_dl(pg)
-                    ctx.on("page", _attach_dl)
-                    ctx.on("close", _on_ctx_close)
-                except Exception:
-                    pass
-            before_map = _snapshot_dirs(watch_dirs)
-            active_dirs = list(before_map.keys())
-            last_sizes: dict[str, tuple[int, float]] = {}
-            disk_hit = ""
-            recycled_old = False
-            in_detail = False
-            pre_detail_url = ""
-            detail_vid_urls: list[str] = []
-            backup_saved_path = ""
-            pre_dl_held = False
-
-            def _is_pw_loc_visible(loc) -> bool:
-                try:
-                    if loc is None or loc.count() == 0:
-                        return False
-                    vis_fn = getattr(loc, "is_visible", None)
-                    return (not callable(vis_fn)) or bool(vis_fn())
-                except Exception as exc_v:
-                    if _is_pw_target_closed(exc_v, page):
-                        raise _pw_closed_err(exc_v) from exc_v
-                    return False
-
-            def _find_pw_detail_dl_btn():
-                loc = page.locator(DETAIL_VID_DL_BTN_SEL).first
-                if _is_pw_loc_visible(loc):
-                    return loc
-                try:
-                    marked = bool(
-                        page.evaluate(
-                            f"""(sel) => {{
-                                document.querySelectorAll('[data-ag-detail-dl]').forEach(n => n.removeAttribute('data-ag-detail-dl'));
-                                const el = ({_FIND_DETAIL_VID_DL_BTN_JS})(sel);
-                                if (!el) return false;
-                                el.setAttribute('data-ag-detail-dl', '1');
-                                return true;
-                            }}""",
-                            DETAIL_VID_DL_BTN_SEL,
-                        )
-                    )
-                    if marked:
-                        mloc = page.locator('[data-ag-detail-dl="1"]').first
-                        if mloc.count() > 0:
-                            return mloc
-                except Exception as exc_d:
-                    if _is_pw_target_closed(exc_d, page):
-                        raise _pw_closed_err(exc_d) from exc_d
-                return None
-
-            def _has_pw_detail_back_btn() -> bool:
-                return _is_pw_loc_visible(page.locator(DETAIL_BACK_BTN_SEL).first)
-
-            def _read_pw_detail_video_urls() -> list[str]:
-                try:
-                    raw = page.evaluate(_READ_DETAIL_VIDEO_URLS_JS)
-                    return [str(u).strip() for u in (raw or []) if str(u or "").strip()]
-                except Exception as exc_u:
-                    if _is_pw_target_closed(exc_u, page):
-                        raise _pw_closed_err(exc_u) from exc_u
-                    return []
-
-            def _leave_pw_detail_view(*, quiet: bool = False) -> None:
-                nonlocal in_detail
-                if not in_detail:
-                    return
-                if _is_pw_target_closed(None, page):
-                    in_detail = False
-                    return
-                try:
-                    _pw_dismiss_stray_overlays(page)
-                except Exception:
-                    pass
-                exited = False
-                try:
-                    back_btn = page.locator(DETAIL_BACK_BTN_SEL).first
-                    if _is_pw_loc_visible(back_btn):
-                        clicked_back = False
-                        for kw in ({"timeout": 4000}, {"timeout": 3000, "force": True}):
-                            try:
-                                back_btn.click(**kw)
-                                clicked_back = True
-                                break
-                            except Exception as exc_b:
-                                if _is_pw_target_closed(exc_b, page):
-                                    in_detail = False
-                                    return
-                        if not clicked_back:
-                            try:
-                                back_btn.dispatch_event("click")
-                                clicked_back = True
-                            except Exception as exc_b2:
-                                if _is_pw_target_closed(exc_b2, page):
-                                    in_detail = False
-                                    return
-                        if clicked_back:
-                            for _ in range(24):
-                                if _is_pw_target_closed(None, page):
-                                    in_detail = False
-                                    return
-                                if not _has_pw_detail_back_btn():
-                                    exited = True
-                                    break
-                                page.wait_for_timeout(250)
-                    else:
-                        exited = True
-                    if not exited and hasattr(page, "go_back"):
-                        try:
-                            page.go_back(wait_until="domcontentloaded", timeout=8000)
-                        except Exception as exc_gb:
-                            if _is_pw_target_closed(exc_gb, page):
-                                in_detail = False
-                                return
-                        for _ in range(12):
-                            if _is_pw_target_closed(None, page):
-                                in_detail = False
-                                return
-                            if not _has_pw_detail_back_btn():
-                                exited = True
-                                break
-                            page.wait_for_timeout(250)
-                    if exited and not _is_pw_target_closed(None, page):
-                        page.wait_for_timeout(350)
-                except Exception:
-                    pass
-                in_detail = False
-                if not quiet:
-                    if exited:
-                        log_progress("TẢI VIDEO AI", "Đã bấm nút quay lại để về giao diện dự án.")
-                    else:
-                        log_progress("TẢI VIDEO AI", "⚠️ Chưa xác nhận thoát khỏi trang chi tiết sau khi bấm nút quay lại.")
-
-            def _hold_before_pw_download() -> bool:
-                nonlocal pre_dl_held
-                if pre_dl_held:
-                    return False
-                pre_dl_held = True
-                hold_sec = max(0.0, float(FLOW_VIDEO_DL_PRE_CLICK_HOLD_SEC or 0.0))
-                if hold_sec <= 0.0:
-                    return False
-                log_progress(
-                    "TẢI VIDEO AI",
-                    f"Đang chờ {hold_sec:g}s trước khi bấm nút tải để video & trình phát nạp ổn định...",
-                )
-                hold_deadline = time.monotonic() + hold_sec
-                while True:
-                    rem = hold_deadline - time.monotonic()
-                    if rem <= 0.0 or captured or disk_hit:
-                        break
-                    check_abort()
-                    if _is_pw_target_closed(None, page):
-                        raise _pw_closed_err()
-                    step_s = min(0.25, max(0.05, rem))
-                    try:
-                        page.wait_for_timeout(int(round(step_s * 1000)))
-                    except Exception as exc_h:
-                        if _is_pw_target_closed(exc_h, page):
-                            raise _pw_closed_err(exc_h) from exc_h
-                        time.sleep(step_s)
-                return True
-
-            def _maybe_save_pw_backup() -> None:
-                nonlocal backup_saved_path
-                if backup_saved_path and os.path.isfile(backup_saved_path):
-                    return
-                seen_cands: set[str] = set()
-                cands = [
-                    *detail_vid_urls,
-                    str(res.get("vidSrc") or "").strip(),
-                    cur_vid_url,
-                    *(reversed(resp_video_urls[-3:])),
-                ]
-                for cu in cands:
-                    if not cu or cu in seen_cands or cu in prev_norm or _norm_asb_url(cu) in prev_norm:
-                        continue
-                    seen_cands.add(cu)
-                    if not cu.startswith(("http://", "https://", "blob:")):
-                        continue
-                    bak_target = os.path.join(out_dir, f".tmp_flowvid_bak_{uuid.uuid4().hex[:6]}.mp4")
-                    try:
-                        sp, _ = _pw_fetch_video_direct(page, cu, bak_target, download_video_fetch_fn)
-                        if sp and _is_valid_video_file(sp, min_bytes=10000):
-                            backup_saved_path = sp
-                            mb = os.path.getsize(sp) / (1024.0 * 1024.0)
-                            log_progress(
-                                "TẢI VIDEO AI",
-                                f"Đã sao lưu sẵn bản MP4 từ trình phát video ({mb:.2f} MB) phòng trường hợp Chrome đóng khi tải.",
-                            )
-                            return
-                        if sp and os.path.exists(sp):
-                            try:
-                                os.remove(sp)
-                            except OSError:
-                                pass
-                    except Exception as exc_bk:
-                        if _is_pw_target_closed(exc_bk, page):
-                            raise _pw_closed_err(exc_bk) from exc_bk
-
-            def _promote_backup(reason_prefix: str) -> bool:
-                nonlocal backup_saved_path, saved_path
-                if not backup_saved_path or not os.path.isfile(backup_saved_path):
-                    return False
-                det_ext = _is_valid_video_file(backup_saved_path, min_bytes=10000)
-                if not det_ext:
-                    return False
-                try:
-                    dest = _resolve_video_save_path(save_path, det_ext)
-                    shutil.move(backup_saved_path, dest)
-                    backup_saved_path = ""
-                    if os.path.isfile(dest) and os.path.getsize(dest) > 5000:
-                        saved_path = dest
-                        mb = os.path.getsize(dest) / (1024.0 * 1024.0)
-                        log_progress(
-                            "TẢI VIDEO AI",
-                            f"{reason_prefix} — đã dùng bản MP4 dự phòng tải trực tiếp từ trình phát video ({os.path.basename(dest)}, {mb:.2f} MB).",
-                        )
-                        return True
-                except Exception:
-                    pass
-                return False
-
-            try:
-                tile_loc = page.locator(f'[{mark_attr}="1"]').first
-                if tile_loc.count() > 0:
-                    hover_loc, _ = _pw_hover_video_container(page, tile_loc, closed_msg, wait_ms=350)
-                    fresh_url = _read_marked_vid_url()
-                    if fresh_url:
-                        if fresh_url in prev_norm or _norm_asb_url(fresh_url) in prev_norm:
-                            recycled_old = True
-                        else:
-                            cur_vid_url = fresh_url
-                    if not recycled_old:
-                        def _try_pick_menu() -> bool:
-                            try:
-                                menu_label = page.evaluate(
-                                    f"""(sel) => {{
-                                        document.querySelectorAll('[data-ag-dl-menu]').forEach(n => n.removeAttribute('data-ag-dl-menu'));
-                                        const it = ({_PICK_VIDEO_MENU_ITEM_JS})(sel);
-                                        if (!it) return '';
-                                        it.setAttribute('data-ag-dl-menu', '1');
-                                        const t = (it.innerText || it.textContent || '').normalize('NFC').replace(/\\s+/g, ' ').trim();
-                                        return t || 'ok';
-                                    }}""",
-                                    MENU_ITEM_SEL,
-                                )
-                                if not menu_label:
-                                    return False
-                                mloc = page.locator('[data-ag-dl-menu="1"]').first
-                                clicked_m = False
-                                if mloc.count() > 0:
-                                    for kw in ({"timeout": 4000}, {"timeout": 3000, "force": True}):
-                                        try:
-                                            mloc.click(**kw)
-                                            clicked_m = True
-                                            break
-                                        except Exception as exc_mc:
-                                            if _is_pw_target_closed(exc_mc, page):
-                                                raise _pw_closed_err(exc_mc) from exc_mc
-                                    if not clicked_m:
-                                        try:
-                                            mloc.dispatch_event("click")
-                                            clicked_m = True
-                                        except Exception as exc_mc2:
-                                            if _is_pw_target_closed(exc_mc2, page):
-                                                raise _pw_closed_err(exc_mc2) from exc_mc2
-                                try:
-                                    if not _is_pw_target_closed(None, page):
-                                        page.evaluate("() => document.querySelectorAll('[data-ag-dl-menu]').forEach(n => n.removeAttribute('data-ag-dl-menu'))")
-                                except Exception:
-                                    pass
-                                if clicked_m:
-                                    log_progress("TẢI VIDEO AI", f"Đã chọn mục tải: {str(menu_label)[:50]}")
-                                    return True
-                            except Exception as exc_m:
-                                if isinstance(exc_m, RuntimeError) and str(exc_m).startswith(closed_msg):
-                                    raise
-                                if _is_pw_target_closed(exc_m, page):
-                                    raise _pw_closed_err(exc_m) from exc_m
-                            return False
-
-                        def _await_pw_download(initial_base_wait: float, *, allow_menu: bool) -> None:
-                            nonlocal disk_hit, menu_clicked
-                            if allow_menu:
-                                for tick in range(12):
-                                    if captured or disk_hit:
-                                        break
-                                    check_abort()
-                                    if _is_pw_target_closed(None, page):
-                                        raise _pw_closed_err()
-                                    disk_hit = _poll_new_video_in_dirs(before_map, last_sizes) or ""
-                                    if disk_hit:
-                                        break
-                                    _poll_flow_snackbar_with_log(
-                                        sb_tracker, _read_pw_snackbars, log_progress, fail_reasons, waited_sec=tick * 0.25
-                                    )
-                                    if sb_tracker.error:
-                                        return
-                                    if tick in (2, 4, 7, 11) and not menu_clicked and not sb_tracker.busy and not sb_tracker.done:
-                                        menu_clicked = _try_pick_menu()
-                                        if menu_clicked:
-                                            break
-                                    page.wait_for_timeout(250)
-                            wait_start = time.time()
-                            base_wait = FLOW_VIDEO_DL_MENU_WAIT_SEC if menu_clicked else initial_base_wait
-                            max_wait = FLOW_VIDEO_DL_MAX_WAIT_SEC
-                            last_menu_try = 0.0
-                            while not captured and not disk_hit:
-                                now_ts = time.time()
-                                waited = now_ts - wait_start
-                                if waited >= max_wait:
-                                    break
-                                check_abort()
-                                if _is_pw_target_closed(None, page):
-                                    raise _pw_closed_err()
-                                disk_hit = _poll_new_video_in_dirs(before_map, last_sizes) or ""
-                                if disk_hit:
-                                    break
-                                _poll_flow_snackbar_with_log(
-                                    sb_tracker, _read_pw_snackbars, log_progress, fail_reasons, waited_sec=waited
-                                )
-                                if sb_tracker.error:
-                                    break
-                                if (
-                                    allow_menu
-                                    and not menu_clicked
-                                    and waited < 12.0
-                                    and not sb_tracker.busy
-                                    and not sb_tracker.done
-                                    and (now_ts - last_menu_try) >= 1.0
-                                ):
-                                    last_menu_try = now_ts
-                                    if _try_pick_menu():
-                                        menu_clicked = True
-                                        base_wait = max(base_wait, FLOW_VIDEO_DL_MENU_WAIT_SEC)
-                                        wait_start = time.time()
-                                        continue
-                                in_progress = sb_tracker.is_recently_busy(now_ts) or _has_partial_download_in_dirs(active_dirs)
-                                if sb_tracker.done:
-                                    if not in_progress and (now_ts - sb_tracker.done_ts) >= FLOW_VIDEO_DL_SNACKBAR_GRACE_SEC:
-                                        break
-                                elif waited >= base_wait and not in_progress:
-                                    break
-                                page.wait_for_timeout(350)
-
-                        # Primary: click the center of the video tile to open the full detail view (avoids tiny grid hotbar buttons).
-                        pre_detail_url = str(getattr(page, "url", "") or "").strip()
-                        sb_tracker.snapshot_initial(_read_pw_snackbars())
-                        for open_try in range(2):
-                            if captured or disk_hit:
-                                break
-                            check_abort()
-                            if _is_pw_target_closed(None, page):
-                                raise _pw_closed_err()
-                            try:
-                                if open_try == 0:
-                                    if hasattr(hover_loc, "evaluate"):
-                                        hover_loc.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
-                                    box = hover_loc.bounding_box(timeout=2000) if hasattr(hover_loc, "bounding_box") else None
-                                    if box and box.get("width", 0) > 10 and box.get("height", 0) > 10 and hasattr(page, "mouse"):
-                                        page.mouse.click(box["x"] + box["width"] / 2.0, box["y"] + box["height"] / 2.0)
-                                    else:
-                                        hover_loc.click(timeout=4000, force=True)
-                                else:
-                                    media_loc = tile_loc.locator("flow-video-tile video, flow-video-tile img.thumbnail, flow-video-tile > div.container.fluid").first
-                                    target_loc = media_loc if media_loc.count() > 0 else hover_loc
-                                    try:
-                                        target_loc.click(timeout=4000, force=True)
-                                    except Exception as exc_o2:
-                                        if _is_pw_target_closed(exc_o2, page):
-                                            raise _pw_closed_err(exc_o2) from exc_o2
-                                        target_loc.dispatch_event("click")
-                            except Exception as exc_o:
-                                if _is_pw_target_closed(exc_o, page):
-                                    raise _pw_closed_err(exc_o) from exc_o
-                            wait_ticks = 20 if open_try == 0 else 16
-                            for _ in range(wait_ticks):
-                                if captured or disk_hit:
-                                    break
-                                check_abort()
-                                if _is_pw_target_closed(None, page):
-                                    raise _pw_closed_err()
-                                if _has_pw_detail_back_btn() or _find_pw_detail_dl_btn() is not None:
-                                    in_detail = True
-                                    break
-                                page.wait_for_timeout(250)
-                            if in_detail:
-                                break
-
-                        if in_detail:
-                            log_progress(
-                                "TẢI VIDEO AI",
-                                f"Đã mở trang chi tiết video ({label_preview or 'video mới'}), đang tìm nút 'Tải nội dung nghe nhìn xuống'...",
-                            )
-                            detail_dl_btn = _find_pw_detail_dl_btn()
-                            if detail_dl_btn is None:
-                                for _ in range(8):
-                                    check_abort()
-                                    if _is_pw_target_closed(None, page):
-                                        raise _pw_closed_err()
-                                    detail_dl_btn = _find_pw_detail_dl_btn()
-                                    if detail_dl_btn is not None:
-                                        break
-                                    page.wait_for_timeout(250)
-                            if not captured and not disk_hit:
-                                if _hold_before_pw_download():
-                                    refreshed_btn = _find_pw_detail_dl_btn()
-                                    if refreshed_btn is not None:
-                                        detail_dl_btn = refreshed_btn
-                            raw_det_urls = _read_pw_detail_video_urls()
-                            if not raw_det_urls and not _is_pw_target_closed(None, page):
-                                page.wait_for_timeout(400)
-                                raw_det_urls = _read_pw_detail_video_urls()
-                            fresh_det_urls = [u for u in raw_det_urls if u not in prev_norm and _norm_asb_url(u) not in prev_norm]
-                            if raw_det_urls and not fresh_det_urls and not cur_vid_url:
-                                recycled_old = True
-                            else:
-                                detail_vid_urls = fresh_det_urls
-                                if detail_vid_urls and not cur_vid_url:
-                                    cur_vid_url = detail_vid_urls[0]
-
-                            if not recycled_old and not captured and not disk_hit:
-                                _maybe_save_pw_backup()
-                                if detail_dl_btn is not None:
-                                    sb_tracker.snapshot_initial(_read_pw_snackbars())
-                                    clicked_dl = False
-                                    try:
-                                        detail_dl_btn.click(timeout=4000)
-                                        clicked_dl = True
-                                        click_via = "detail_click"
-                                    except Exception as exc:
-                                        if _is_pw_target_closed(exc, page):
-                                            raise _pw_closed_err(exc) from exc
-                                        try:
-                                            detail_dl_btn.click(timeout=3000, force=True)
-                                            clicked_dl = True
-                                            click_via = "detail_force_click"
-                                        except Exception as exc2:
-                                            if _is_pw_target_closed(exc2, page):
-                                                raise _pw_closed_err(exc2) from exc2
-                                            try:
-                                                detail_dl_btn.dispatch_event("click")
-                                                clicked_dl = True
-                                                click_via = "detail_dispatch"
-                                            except Exception as exc3:
-                                                if _is_pw_target_closed(exc3, page):
-                                                    raise _pw_closed_err(exc3) from exc3
-                                                fail_reasons.append(f"detail dl_btn click err={type(exc3).__name__}")
-                                    if clicked_dl:
-                                        log_progress(
-                                            "TẢI VIDEO AI",
-                                            f"Đã bấm nút 'Tải nội dung nghe nhìn xuống' ({label_preview or 'video mới'}) [{click_via}], đang chờ menu chất lượng / lưu file & popup xác nhận...",
-                                        )
-                                        _await_pw_download(FLOW_VIDEO_DL_BASE_WAIT_SEC, allow_menu=True)
-                                else:
-                                    fail_reasons.append("no detail dl_btn")
-                                    log_progress("TẢI VIDEO AI", "⚠️ Không thấy nút 'Tải nội dung nghe nhìn xuống' trong trang chi tiết, sẽ dùng phương án dự phòng...")
-                            if not saved_path and not captured and not disk_hit and not recycled_old and not _is_pw_target_closed(None, page):
-                                extra_det = _read_pw_detail_video_urls()
-                                for u in extra_det:
-                                    if u not in detail_vid_urls and u not in prev_norm and _norm_asb_url(u) not in prev_norm:
-                                        detail_vid_urls.append(u)
-                        elif not captured and not disk_hit:
-                            # Fallback: if clicking the tile did not open detail view, use the grid hotbar download button.
-                            if _hold_before_pw_download():
-                                fresh_url2 = _read_marked_vid_url()
-                                if fresh_url2 and fresh_url2 not in prev_norm and _norm_asb_url(fresh_url2) not in prev_norm:
-                                    cur_vid_url = fresh_url2
-                            _maybe_save_pw_backup()
-                            dl_btn = hover_loc.locator(RESULT_VID_DL_BTN_SEL).first
-                            if dl_btn.count() == 0:
-                                dl_btn = tile_loc.locator(RESULT_VID_DL_BTN_SEL).first
-                            if dl_btn.count() > 0:
-                                for _ in range(8):
-                                    if _is_dl_btn_ready_visible(dl_btn):
-                                        break
-                                    if _is_pw_target_closed(None, page):
-                                        raise _pw_closed_err()
-                                    page.wait_for_timeout(150)
-                                sb_tracker.snapshot_initial(_read_pw_snackbars())
-                                clicked_dl = False
-                                try:
-                                    dl_btn.click(timeout=4000)
-                                    clicked_dl = True
-                                    click_via = "click"
-                                except Exception as exc:
-                                    if _is_pw_target_closed(exc, page):
-                                        raise _pw_closed_err(exc) from exc
-                                    try:
-                                        _pw_hover_video_container(page, tile_loc, closed_msg, wait_ms=300)
-                                        dl_btn.click(timeout=3000)
-                                        clicked_dl = True
-                                        click_via = "hover+click"
-                                    except Exception as exc2:
-                                        if _is_pw_target_closed(exc2, page):
-                                            raise _pw_closed_err(exc2) from exc2
-                                        try:
-                                            dl_btn.dispatch_event("click")
-                                            clicked_dl = True
-                                            click_via = "dispatch_event"
-                                        except Exception as exc3:
-                                            if _is_pw_target_closed(exc3, page):
-                                                raise _pw_closed_err(exc3) from exc3
-                                            fail_reasons.append(f"dl_btn click err={type(exc3).__name__}")
-                                if clicked_dl:
-                                    via_note = f" [{click_via}]" if click_via == "dispatch_event" else ""
-                                    log_progress(
-                                        "TẢI VIDEO AI",
-                                        f"Đã hover & bấm nút Tải xuống ({label_preview or 'video mới'}){via_note}, đang chờ lưu file & popup xác nhận...",
-                                    )
-                                    _await_pw_download(FLOW_VIDEO_DL_BASE_WAIT_SEC, allow_menu=True)
-                            else:
-                                fail_reasons.append("no dl_btn")
-                            if not captured and not disk_hit and res.get("hasBatchDl"):
-                                batch_btn = tile_loc.locator('xpath=ancestor::div[contains(@class,"batch-container")][1]').locator(RESULT_BATCH_DL_BTN_SEL).first
-                                try:
-                                    if batch_btn.count() > 0:
-                                        sb_tracker.reset(_read_pw_snackbars())
-                                        menu_clicked = False
-                                        click_via = "batch_click"
-                                        batch_btn.click(force=True, timeout=4000)
-                                        log_progress("TẢI VIDEO AI", "Thử bấm nút Tải xuống của batch, đang chờ lưu file & popup xác nhận...")
-                                        _await_pw_download(FLOW_VIDEO_DL_BASE_WAIT_SEC, allow_menu=True)
-                                except Exception as exc:
-                                    if str(exc) == "USER_CANCEL":
-                                        raise
-                                    if isinstance(exc, RuntimeError) and str(exc).startswith(closed_msg):
-                                        raise
-                                    if _is_pw_target_closed(exc, page):
-                                        raise _pw_closed_err(exc) from exc
-                else:
-                    fail_reasons.append("no marked tile")
-                if not recycled_old and captured:
-                    if not sb_tracker.done and not _is_pw_target_closed(None, page):
-                        _poll_flow_snackbar_with_log(sb_tracker, _read_pw_snackbars, log_progress, waited_sec=0.0)
-                    dl_obj = captured[-1]
-                    sugg_ext = os.path.splitext(dl_obj.suggested_filename or "")[1].lower()
-                    tmp_dl = os.path.join(out_dir, f".tmp_flowvid_{uuid.uuid4().hex[:6]}")
-                    try:
-                        dl_obj.save_as(tmp_dl)
-                        det_ext = _is_valid_video_file(tmp_dl, min_bytes=5000)
-                        sz = os.path.getsize(tmp_dl) if os.path.isfile(tmp_dl) else 0
-                        if not det_ext and sz > 5000 and sugg_ext in {".mp4", ".webm", ".mov"}:
-                            with open(tmp_dl, "rb") as f:
-                                head = f.read(16).lstrip()
-                            if not head.startswith((b"<", b"{")):
-                                det_ext = sugg_ext
-                        if det_ext:
-                            dest = _resolve_video_save_path(save_path, det_ext)
-                            os.replace(tmp_dl, dest)
-                            saved_path = dest
-                        else:
-                            fail_reasons.append(f"dl invalid bytes={sz} ext={sugg_ext or 'none'}")
-                    finally:
-                        if os.path.exists(tmp_dl):
-                            try:
-                                os.remove(tmp_dl)
-                            except OSError:
-                                pass
-                elif not recycled_old and disk_hit:
-                    det_ext = _is_valid_video_file(disk_hit, min_bytes=5000) or os.path.splitext(disk_hit)[1].lower() or ".mp4"
-                    dest = _resolve_video_save_path(save_path, det_ext)
-                    shutil.move(disk_hit, dest)
-                    if os.path.isfile(dest) and os.path.getsize(dest) > 5000:
-                        saved_path = dest
-                elif not recycled_old:
-                    fail_reasons.append("no download event/file")
-                saved_from_download = bool(saved_path)
-                if not recycled_old and not saved_path and backup_saved_path:
-                    _promote_backup("Chưa nhận được file từ nút tải xuống")
-                if not recycled_old and saved_path:
-                    if saved_from_download:
-                        _wait_flow_snackbar_after_save(
-                            sb_tracker=sb_tracker,
-                            read_fn=_read_pw_snackbars,
-                            sleep_fn=lambda sec: page.wait_for_timeout(int(round(sec * 1000))),
-                            is_closed_fn=lambda exc_i: _is_pw_target_closed(exc_i, page) or (isinstance(exc_i, RuntimeError) and str(exc_i).startswith(closed_msg)),
-                            check_abort=check_abort,
-                            watch_dirs=active_dirs,
-                            saved_path=saved_path,
-                            log_progress=log_progress,
-                        )
-                    if in_detail and not _is_pw_target_closed(None, page):
-                        _leave_pw_detail_view()
-            except Exception as exc:
-                if str(exc) == "USER_CANCEL":
-                    raise
-                is_closed_exc = _is_pw_target_closed(exc, page) or (isinstance(exc, RuntimeError) and str(exc).startswith(closed_msg))
-                if is_closed_exc and not saved_path and not recycled_old:
-                    rec_hit = _poll_new_video_in_dirs(before_map, last_sizes, min_stable_sec=0.0) or ""
-                    if rec_hit:
-                        try:
-                            det_ext = _is_valid_video_file(rec_hit, min_bytes=5000) or os.path.splitext(rec_hit)[1].lower() or ".mp4"
-                            dest = _resolve_video_save_path(save_path, det_ext)
-                            shutil.move(rec_hit, dest)
-                            if os.path.isfile(dest) and os.path.getsize(dest) > 5000:
-                                saved_path = dest
-                                log_progress("TẢI VIDEO AI", f"Đã khôi phục file video vừa lưu trước khi Chrome đóng: {os.path.basename(dest)}")
-                        except Exception:
-                            pass
-                if is_closed_exc and not saved_path and not recycled_old:
-                    err_obj = exc if (isinstance(exc, RuntimeError) and str(exc).startswith(closed_msg) and "[chi tiết:" in str(exc)) else _pw_closed_err(exc)
-                    _promote_backup(f"⚠️ Chrome đóng đột ngột khi tải từ nút Tải xuống ({str(err_obj)[len(closed_msg):].strip() or 'closed'})")
-                if is_closed_exc:
-                    if not saved_path:
-                        if isinstance(exc, RuntimeError) and str(exc).startswith(closed_msg) and "[chi tiết:" in str(exc):
-                            raise
-                        raise _pw_closed_err(exc) from exc
-                else:
-                    fail_reasons.append(f"dl err={type(exc).__name__}: {str(exc)[:80]}")
-            finally:
-                if backup_saved_path and os.path.exists(backup_saved_path):
-                    try:
-                        os.remove(backup_saved_path)
-                    except OSError:
-                        pass
-                try:
-                    page.remove_listener("crash", _on_crash)
-                except Exception:
-                    pass
-                for pg in watched_pages:
-                    try:
-                        pg.remove_listener("download", _on_dl)
-                    except Exception:
-                        pass
-                if ctx is not None:
-                    for ev_name, listener in (("page", _attach_dl), ("close", _on_ctx_close)):
-                        try:
-                            ctx.remove_listener(ev_name, listener)
-                        except Exception:
-                            pass
-                if not _is_pw_target_closed(None, page):
-                    try:
-                        page.evaluate("() => document.querySelectorAll('[data-ag-detail-dl], [data-ag-dl-menu]').forEach(n => { n.removeAttribute('data-ag-detail-dl'); n.removeAttribute('data-ag-dl-menu'); })")
-                    except Exception:
-                        pass
-                    _pw_dismiss_stray_overlays(page)
-                    if in_detail:
-                        _leave_pw_detail_view(quiet=recycled_old)
-
-            if recycled_old:
                 if not _is_pw_target_closed(None, page):
                     _pw_clear_mark(page, mark_attr)
-                time.sleep(0.5)
                 continue
-
-            # Fallback: if clicking Flow's download button did not yield a file, fetch <video> src directly.
-            if not saved_path:
-                for cand in (*detail_vid_urls, res.get("vidSrc"), cur_vid_url, _read_marked_vid_url(), *(reversed(resp_video_urls[-3:]))):
-                    saved_path = _try_url(str(cand or ""))
-                    if saved_path:
-                        break
-
-            if not _is_pw_target_closed(None, page):
-                try:
-                    page.evaluate(f"() => document.querySelectorAll('[{mark_attr}]').forEach(n => n.removeAttribute('{mark_attr}'))")
-                except Exception:
-                    pass
-
-            if saved_path:
-                seen_keys = [k for k in (res.get("key"), res.get("thumbSrc"), res.get("vidSrc"), cur_vid_url, *detail_vid_urls) if k]
-                return saved_path, seen_keys
+            if target.grid_key:
+                # A completed clip was already selected. Do not retry generation.
+                page.wait_for_timeout(500)
+                continue
+            retried, err_baseline, err_retries, last_retry_ts = _pw_handle_result_error(
+                page,
+                media_kind="video",
+                initial_count=init_err_count,
+                baseline=err_baseline,
+                retries=err_retries,
+                max_retries=max_error_retries,
+                last_retry_ts=last_retry_ts,
+                step_delay_sec=step_delay_sec,
+                log_progress=log_progress,
+                check_abort=check_abort,
+            )
+            if retried:
+                deadline = time.time() + win_sec
+                continue
             if _is_pw_target_closed(None, page):
                 raise RuntimeError(closed_msg)
-            reason_txt = "; ".join(fail_reasons[-4:]) or "không rõ nguyên nhân"
-            log_progress("TẢI VIDEO AI", f"⚠️ Chưa tải được MP4 lần này ({reason_txt}), sẽ thử lại...")
-            time.sleep(2.0)
+            _pw_scroll_grid_top(page)
+            time.sleep(1.5)
+            continue
 
-        diag_tail = f" [scan_err: {last_scan_err}]" if last_scan_err else (f" [{last_diag}]" if last_diag else "")
-        raise RuntimeError(f"Hết {int(timeout_sec)}s chưa thấy video AI mới tạo xong trong khu vực kết quả.{diag_tail}")
-    finally:
+        target.grid_key = target.grid_key or _norm_asb_url(res.get("key") or "")
+        if not target.grid_key:
+            raise RuntimeError("Thiếu mã video trên lưới Flow.")
+        label = str(res.get("label") or "video mới")[:50]
+        log_progress("TẢI VIDEO AI", f"Đã chọn video ({label}), đang mở trình phát.")
+        tile = page.locator(f'[{mark_attr}="1"]').first
         try:
-            page.remove_listener("response", _on_resp)
-        except Exception:
-            pass
+            hover, _ = _pw_hover_video_container(page, tile, closed_msg)
+            current = tile.evaluate(
+                """tile => {
+                    const vt = tile.querySelector('flow-video-tile') || tile;
+                    const v = vt.querySelector('video');
+                    const img = vt.querySelector('img.thumbnail, img.fluid-media, img');
+                    return [vt.dataset.mediaId, img?.dataset.mediaId, v?.dataset.mediaId,
+                            v?.currentSrc || v?.src, img?.currentSrc || img?.src, v?.poster].filter(Boolean);
+                }""",
+                timeout=4000,
+            )
+            if target.grid_key not in {_norm_asb_url(v) for v in current}:
+                raise RuntimeError("Ô video đã thay đổi trước khi tải. Dừng để tránh lấy nhầm.")
+            player_url = _pw_download_selected(
+                page, tile, hover, target, previous, save_path, download_video_fetch_fn,
+                log_progress, check_abort, has_batch_download=res.get("hasBatchDl", False),
+            )
+            keys = [target.grid_key, res.get("key"), res.get("thumbSrc"), res.get("vidSrc"), player_url]
+            return save_path, list(dict.fromkeys(k for k in keys if k))
+        finally:
+            if not _is_pw_target_closed(None, page):
+                _pw_clear_mark(page, mark_attr)
+
+    if target.grid_key:
+        raise RuntimeError("Không tìm lại được đúng clip Flow đã chọn. Không gửi lại prompt.")
+    raise RuntimeError(f"Hết thời gian chờ video Flow ({win_sec:g}s). {last_scan_err or last_diag}")
 
 
 def _pw_fill_prompt(page, el, text_to_fill: str) -> None:
@@ -4972,6 +4532,7 @@ def _run_steps_playwright(
                 pass
             vid_path, seen_keys = _pw_wait_and_download_video(
                 page,
+                session=session,
                 tile_sel=selector or RESULT_IMAGE_TILE_SEL,
                 prev_ids=pre_submit_video_ids,
                 save_path=save_path,
@@ -4984,6 +4545,7 @@ def _run_steps_playwright(
                 max_error_retries=DEFAULT_MAX_ERROR_RETRIES,
                 step_delay_sec=step_delay_sec,
             )
+            page = session.page
             pre_submit_media_ids.update(seen_keys)
             pre_submit_video_ids.update(seen_keys)
             seed_video_ids.update(str(k).strip() for k in (seen_keys or ()) if str(k or "").strip())
@@ -4991,6 +4553,9 @@ def _run_steps_playwright(
                 seen_video_ids_out.update(pre_submit_video_ids)
             produced.append(vid_path)
             log_progress(f"BƯỚC {idx}/{total}", f"Đã tải video MP4: {os.path.basename(vid_path)}")
+            if idx < total and _is_pw_target_closed(None, page) and last_project_url:
+                check_abort()
+                page = _pw_reopen_project(session, last_project_url)
         elif action == "download_mp4":
             scope, el = _pw_wait_for_element(page, selector, match_text, timeout_sec, check_abort)
             if el is None:

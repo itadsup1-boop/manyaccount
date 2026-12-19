@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Adsup · Flow Studio</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <svg hidden xmlns="http://www.w3.org/2000/svg">
+    <symbol id="film" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3z"/></symbol>
+    <symbol id="stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="user" viewBox="0 0 24 24"><circle cx="10" cy="7" r="4"/><path d="M3 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m2-14v6m-3-3h6"/></symbol>
+    <symbol id="shirt" viewBox="0 0 24 24"><path d="M8 3 2 6l2 5 3-1v11h10V10l3 1 2-5-6-3a4 4 0 0 1-8 0Z"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7m1-13v6h-6"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+  </svg>
+  <header>
+    <div class="row">
+      <img src="icon48.png" width="34" height="34" alt="">
+      <h1>Flow Studio</h1>
+      <button id="connection" class="plain" title="Kiểm tra kết nối"><i></i><span>Đang kết nối</span></button>
+      <a href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer" aria-label="Mở Video Affiliate" title="Mở Video Affiliate"><svg><use href="#link"/></svg></a>
+    </div>
+    <nav aria-label="Công cụ">
+      <button data-view="create" aria-current="page"><svg><use href="#film"/></svg>Tạo mới</button>
+      <button data-view="jobs"><svg><use href="#stack"/></svg>Hàng đợi<span id="count" hidden></span></button>
+      <button data-view="results"><svg><use href="#folder"/></svg>Thành phẩm</button>
+    </nav>
+  </header>
+  <aside id="offline" hidden>
+    <strong>Chưa kết nối Video Affiliate</strong>
+    <p>Trong thư mục Video Affiliate, chạy <code>./start_local_affiliate.sh</code> rồi giữ cửa sổ đó mở.</p>
+    <button id="retry">Kết nối lại</button>
+  </aside>
+  <main>
+    <section id="create">
+      <div class="seg" aria-label="Loại thành phẩm" role="group">
+        <button data-kind="video" aria-pressed="true">Ảnh thành video</button>
+        <button data-kind="image" aria-pressed="false">Chỉ tạo ảnh</button>
+      </div>
+      <div class="row"><h2>Ảnh tham chiếu</h2><button class="plain" id="library">Chọn từ thư viện</button></div>
+      <div class="grid">
+        <div class="slot" data-slot="models">
+          <button class="drop"><svg><use href="#user"/></svg><span>Ảnh người mẫu</span><small>Chọn hoặc thả ảnh</small></button>
+          <input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <button class="clear" aria-label="Bỏ ảnh người mẫu" hidden>×</button>
+        </div>
+        <div class="slot" data-slot="garments">
+          <button class="drop"><svg><use href="#shirt"/></svg><span>Ảnh trang phục</span><small>Không bắt buộc</small></button>
+          <input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <button class="clear" aria-label="Bỏ ảnh trang phục" hidden>×</button>
+        </div>
+      </div>
+      <div class="row"><label for="prompt">Mô tả ảnh</label><button id="preset" class="plain">Dùng mẫu</button></div>
+      <textarea rows="2" id="prompt" placeholder="Mô tả bối cảnh, trang phục và ánh sáng…"></textarea>
+      <div id="motion">
+        <div class="row"><h2>Chuyển động</h2><small id="durationLabel"></small></div>
+        <div class="seg" aria-label="Thời lượng video" role="group">
+          <button data-seconds="8" aria-pressed="true">8s</button><button data-seconds="16">16s</button>
+          <button data-seconds="24">24s</button><button data-seconds="32">32s</button>
+        </div>
+        <div id="scenes"></div>
+        <small id="gemini" hidden>Nhập ít nhất một cảnh. Gemini sẽ viết các cảnh trống nếu đã cấu hình API trên máy.</small>
+      </div>
+      <div class="grid">
+        <label>Tỷ lệ khung hình<select id="ratio"><option value="9:16">9:16 · Dọc</option><option value="16:9">16:9 · Ngang</option></select></label>
+        <label id="videoField">Model video<select id="videoModel"><option>Omni 1.2 Flash</option><option>Veo 3.1 - Lite</option></select></label>
+      </div>
+      <details id="options">
+        <summary><svg><use href="#sliders"/></svg>Cài đặt nâng cao</summary>
+        <label>Model ảnh<select id="imageModel"><option>Nano Banana 2 Lite</option><option selected>Nano Banana 2.1</option><option>Nano Banana 3</option></select></label>
+        <div class="grid">
+          <label>Độ tuổi<select id="age"><option>Người lớn</option><option>Trẻ em</option><option>Người già</option></select></label>
+          <label>Số ảnh tạo<select id="outputs"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        </div>
+        <label id="audioField">Ghép âm thanh<select id="audio"><option value="">Giữ âm thanh gốc</option></select></label>
+        <button id="login">Mở Chrome để đăng nhập Flow</button>
+        <small>Đóng cửa sổ đăng nhập trước khi chạy. Tool dùng hồ sơ Chrome riêng và tạo dự án mới trên Flow.</small>
+      </details>
+    </section>
+    <section id="jobs" hidden>
+      <div class="row"><h2 id="queueTitle">Hàng đợi chung</h2><button id="toggle">Chạy hàng đợi</button></div>
+      <details><summary>Nhật ký xử lý</summary><pre id="logs"></pre></details>
+      <div id="jobList"></div>
+    </section>
+    <section id="results" hidden>
+      <div class="row"><h2>Thành phẩm trên máy</h2><button id="reload" aria-label="Làm mới"><svg><use href="#refresh"/></svg></button></div>
+      <div id="outputList"></div>
+    </section>
+  </main>
+  <div id="message" role="status" hidden><span></span><button class="plain" aria-label="Đóng thông báo">×</button></div>
+  <footer>
+    <div class="row"><button id="enqueue" disabled>Thêm vào hàng đợi</button><button class="primary" id="run" disabled>Tạo video · 8s</button></div>
+    <small id="cost">Tạo nội dung có thể dùng tín dụng Google Flow.</small>
+  </footer>
+  <dialog id="picker">
+    <div class="row"><h2>Thư viện trên máy</h2><button class="plain close" aria-label="Đóng">×</button></div>
+    <div class="seg"><button data-category="models">Người mẫu</button><button data-category="garments">Trang phục</button></div>
+    <div id="gallery"></div>
+  </dialog>
+  <dialog id="confirm">
+    <h2 id="question"></h2><p id="description"></p>
+    <form method="dialog" class="row"><button value="cancel" autofocus>Quay lại</button><button value="ok" class="primary">Xác nhận</button></form>
+  </dialog>
+</body>
+</html>

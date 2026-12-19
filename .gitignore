@@ -52,5 +52,8 @@ logs/
 *.wav
 *.webp
 *.png
+!chrome_extension/icon*.png
+adsup-flow-studio/
+adsup-flow-studio.zip
 *.jpg
 *.jpeg
