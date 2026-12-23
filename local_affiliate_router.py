@@ -2,30 +2,37 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
+import queue
 import threading
 import time
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from local_affiliate_service import (
     AFFILIATE_BASE_DIR,
     AFFILIATE_DOWNLOADS_DIR,
     AFFILIATE_INPUTS_DIR,
     AFFILIATE_PROMPTS_DIR,
+    CHARACTER_VOICE_PRESETS,
     DEFAULT_FLOW_URL,
     affiliate_queue_service,
     analyze_motion_from_video,
+    delete_product_info,
+    describe_garment_product_info,
     downloads_watcher,
+    generate_affiliate_prompts_with_gemini,
     get_affiliate_logs,
     import_affiliate_cookies,
     list_affiliate_chrome_profiles,
     load_affiliate_settings,
     load_custom_flow_workflow,
+    load_product_info_map,
     mux_existing_output,
     open_affiliate_chrome_profile,
     parse_flow_html_snippet,
@@ -34,6 +41,8 @@ from local_affiliate_service import (
     safe_join_under,
     save_affiliate_settings,
     save_custom_flow_workflow,
+    save_product_info,
+    save_product_info_batch,
     save_uploaded_output,
 )
 
@@ -82,13 +91,133 @@ def _open_playwright_profile(user_data_dir: str, target_url: str, label: str) ->
 
 @router.get("/api/affiliate/settings")
 def get_affiliate_settings():
-    return {"status": "success", "settings": load_affiliate_settings()}
+    return {
+        "status": "success",
+        "settings": load_affiliate_settings(),
+        "voice_presets": list(CHARACTER_VOICE_PRESETS),
+    }
 
 
 @router.post("/api/affiliate/settings")
 def update_affiliate_settings(payload: dict):
     saved = save_affiliate_settings(payload or {})
-    return {"status": "success", "settings": saved}
+    return {
+        "status": "success",
+        "settings": saved,
+        "voice_presets": list(CHARACTER_VOICE_PRESETS),
+    }
+
+
+@router.get("/api/affiliate/product-info")
+def get_all_product_info():
+    return {"status": "success", "items": load_product_info_map()}
+
+
+@router.post("/api/affiliate/product-info")
+def upsert_product_info(payload: dict):
+    data = payload or {}
+    try:
+        if isinstance(data.get("items"), dict):
+            saved = save_product_info_batch(data["items"])
+        else:
+            rel_path = str(data.get("rel_path") or "").strip()
+            if not rel_path:
+                raise ValueError("Thiếu rel_path ảnh sản phẩm.")
+            saved = save_product_info(rel_path, data.get("info", ""))
+        return {"status": "success", "items": saved}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/affiliate/ai/describe-product")
+def ai_describe_garment_product(payload: dict):
+    data = payload or {}
+    garment_ref = str(data.get("garment_path") or data.get("rel_path") or "").strip()
+    if not garment_ref:
+        raise HTTPException(status_code=400, detail="Hãy chọn ảnh quần áo trước khi dùng AI phân tích.")
+    try:
+        res = describe_garment_product_info(garment_ref)
+        if bool(data.get("auto_save", False)):
+            save_product_info(res["rel_path"], res["info"])
+        return res
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/api/affiliate/ai/generate-prompts")
+def ai_generate_affiliate_prompts(payload: dict):
+    data = payload or {}
+    try:
+        return generate_affiliate_prompts_with_gemini(
+            model_ref=str(data.get("model_path") or data.get("image_file") or "").strip(),
+            garment_ref=str(data.get("garment_path") or "").strip(),
+            product_info=str(data.get("product_info") or "").strip(),
+            age_group=str(data.get("age_group") or "Người lớn").strip(),
+            aspect_ratio=str(data.get("aspect_ratio") or "9:16").strip(),
+            clip_seconds=data.get("clip_seconds", 8),
+            scene_count=data.get("scene_count", 1),
+            speech_mode=str(data.get("speech_mode") or "silent").strip(),
+            character_voice=str(data.get("character_voice") or "").strip(),
+            style_note=str(data.get("style_note") or "").strip(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/api/affiliate/ai/generate-prompts/stream")
+def ai_generate_affiliate_prompts_stream(payload: dict):
+    """Stream real-time NDJSON progress timeline events + final Gemini prompt payload."""
+    data = dict(payload or {})
+    ev_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def _worker() -> None:
+        try:
+            res = generate_affiliate_prompts_with_gemini(
+                model_ref=str(data.get("model_path") or data.get("image_file") or "").strip(),
+                garment_ref=str(data.get("garment_path") or "").strip(),
+                product_info=str(data.get("product_info") or "").strip(),
+                age_group=str(data.get("age_group") or "Người lớn").strip(),
+                aspect_ratio=str(data.get("aspect_ratio") or "9:16").strip(),
+                clip_seconds=data.get("clip_seconds", 8),
+                scene_count=data.get("scene_count", 1),
+                speech_mode=str(data.get("speech_mode") or "silent").strip(),
+                character_voice=str(data.get("character_voice") or "").strip(),
+                style_note=str(data.get("style_note") or "").strip(),
+                progress_cb=lambda ev: ev_queue.put(ev),
+            )
+            ev_queue.put({"type": "done", "result": res})
+        except Exception as exc:
+            ev_queue.put({"type": "error", "detail": str(exc)})
+        finally:
+            ev_queue.put(None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _iter_ndjson():
+        while True:
+            try:
+                item = ev_queue.get(timeout=1.0)
+            except queue.Empty:
+                yield json.dumps({"type": "ping"}, ensure_ascii=False) + "\n"
+                continue
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        _iter_ndjson(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/api/affiliate/flow/custom-workflow")
@@ -125,34 +254,42 @@ _UPLOAD_CATEGORY_MAP = {
 }
 
 
-def _list_media_dir(subdir: str, item_type: str) -> list[dict[str, Any]]:
+def _list_media_dir(subdir: str, item_type: str, product_info_map: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
     folder = os.path.join(AFFILIATE_INPUTS_DIR, subdir)
     if not os.path.isdir(folder):
         return []
-    return [
-        {
-            "id": f"{subdir}/{f}",
+    info_map = product_info_map or {}
+    out: list[dict[str, Any]] = []
+    for f in sorted(os.listdir(folder)):
+        if f.startswith(".") or not os.path.isfile(os.path.join(folder, f)):
+            continue
+        rel = f"{subdir}/{f}"
+        item: dict[str, Any] = {
+            "id": rel,
             "name": f,
-            "rel_path": f"{subdir}/{f}",
+            "rel_path": rel,
             "category": subdir,
             "type": item_type,
             "size": os.path.getsize(os.path.join(folder, f)),
             "url": f"/api/affiliate/file/{subdir}/{f}",
         }
-        for f in sorted(os.listdir(folder))
-        if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))
-    ]
+        if subdir in {"garments", "products", "images"}:
+            item["product_info"] = str(info_map.get(rel, {}).get("info") or "")
+        out.append(item)
+    return out
 
 
 @router.get("/api/affiliate/files")
 def get_affiliate_files():
+    info_map = load_product_info_map()
     return {
-        "images": _list_media_dir("images", "image"),
+        "images": _list_media_dir("images", "image", info_map),
         "models": _list_media_dir("models", "image"),
-        "garments": _list_media_dir("garments", "image"),
-        "products": _list_media_dir("products", "image"),
+        "garments": _list_media_dir("garments", "image", info_map),
+        "products": _list_media_dir("products", "image", info_map),
         "videos": _list_media_dir("videos", "video"),
         "audios": _list_media_dir("audios", "audio"),
+        "product_info_map": {k: str(v.get("info") or "") for k, v in info_map.items()},
     }
 
 
@@ -184,11 +321,16 @@ def delete_affiliate_media_file(category: str, filename: str):
     if not os.path.isfile(file_path):
         raise HTTPException(status_code=404, detail="File not found")
     os.remove(file_path)
+    delete_product_info(f"{category}/{filename}")
     return {"status": "success", "deleted": f"{category}/{filename}"}
 
 
 @router.post("/api/affiliate/upload")
-async def upload_affiliate_media(category: str = Form(...), files: list[UploadFile] = File(...)):
+async def upload_affiliate_media(
+    category: str = Form(...),
+    files: list[UploadFile] = File(...),
+    product_info: str = Form(""),
+):
     target_subdir = _UPLOAD_CATEGORY_MAP.get(str(category or "").strip().lower())
     if not target_subdir:
         raise HTTPException(status_code=400, detail="Invalid category")
@@ -207,7 +349,17 @@ async def upload_affiliate_media(category: str = Form(...), files: list[UploadFi
         saved_files.append(safe_name)
         saved_rel_paths.append(f"{target_subdir}/{safe_name}")
 
-    return {"status": "success", "category": target_subdir, "saved": saved_files, "saved_paths": saved_rel_paths}
+    cleaned_info = str(product_info or "").strip()
+    if cleaned_info and target_subdir in {"garments", "products", "images"} and saved_rel_paths:
+        save_product_info_batch({rp: cleaned_info for rp in saved_rel_paths})
+
+    return {
+        "status": "success",
+        "category": target_subdir,
+        "saved": saved_files,
+        "saved_paths": saved_rel_paths,
+        "product_info_saved": bool(cleaned_info),
+    }
 
 
 @router.get("/api/affiliate/chrome/profiles")
@@ -489,6 +641,25 @@ def add_affiliate_render_job(job: dict):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "queued", "job": queued}
+
+
+@router.post("/api/affiliate/start-render-batch")
+def add_affiliate_render_batch(payload: dict):
+    data = payload or {}
+    jobs = data.get("jobs")
+    try:
+        queued = affiliate_queue_service.enqueue_batch(jobs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    saved_settings = None
+    if "job_cooldown_sec" in data and data.get("job_cooldown_sec") is not None:
+        saved_settings = save_affiliate_settings({"job_cooldown_sec": data.get("job_cooldown_sec")})
+    cooldown = (
+        saved_settings["job_cooldown_sec"]
+        if saved_settings is not None
+        else load_affiliate_settings().get("job_cooldown_sec", 0)
+    )
+    return {"status": "queued", "count": len(queued), "jobs": queued, "job_cooldown_sec": cooldown}
 
 
 @router.delete("/api/affiliate/queue/{job_id}")

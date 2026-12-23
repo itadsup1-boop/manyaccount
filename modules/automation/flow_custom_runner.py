@@ -56,6 +56,9 @@ VALID_FLOW_VIDEO_MODELS = (
 )
 DEFAULT_FLOW_VIDEO_MODEL = "Omni 1.2 Flash"
 DEFAULT_FLOW_IMAGE_OUTPUT_COUNT = 1
+MIN_FLOW_VIDEO_CLIP_SECONDS = 3
+MAX_FLOW_VIDEO_CLIP_SECONDS = 15
+DEFAULT_FLOW_VIDEO_CLIP_SECONDS = 8
 DEFAULT_MAX_ERROR_RETRIES = 5
 
 _NON_RETRYABLE_ERROR_PATTERNS = (
@@ -106,6 +109,7 @@ VALID_CUSTOM_ACTIONS = (
     "select_asset_model",
     "select_asset_garment",
     "select_asset_generated",
+    "select_voice",
     "wait_seconds",
     "wait_visible",
     "wait_hidden",
@@ -119,9 +123,67 @@ VIDEO_PHASE_ACTIONS = (
     "configure_video_mode",
     "upload_generated_image",
     "select_asset_generated",
+    "select_voice",
     "fill_video_prompt",
     "wait_download_video",
 )
+
+# Exact 30 built-in voices in Google Flow's '+' -> 'Giọng nói' (<flow-add-menu-side-nav>) virtual list.
+FLOW_VOICE_CATALOG: tuple[tuple[str, str, str], ...] = (
+    ("Achernar", "Female, soft, high pitch", "Nữ, dịu nhẹ, tông cao"),
+    ("Aoede", "Female, breezy, mid pitch", "Nữ, tự nhiên, tông vừa"),
+    ("Autonoe", "Female, bright, mid pitch", "Nữ, tươi sáng, tông vừa"),
+    ("Callirrhoe", "Female, easy-going, mid pitch", "Nữ, nhẹ nhàng dễ gần, tông vừa"),
+    ("Despina", "Female, smooth, mid pitch", "Nữ, mượt mà, tông vừa"),
+    ("Erinome", "Female, clear, mid pitch", "Nữ, rõ chữ, tông vừa"),
+    ("Gacrux", "Female, mature, mid pitch", "Nữ, chững chạc, tông vừa"),
+    ("Kore", "Female, firm, mid pitch", "Nữ, dứt khoát, tông vừa"),
+    ("Laomedeia", "Female, upbeat, mid pitch", "Nữ, năng động vui tươi, tông vừa"),
+    ("Leda", "Female, youthful, mid-high pitch", "Nữ, trẻ trung, tông cao vừa"),
+    ("Pulcherrima", "Female, forward, mid pitch", "Nữ, tự tin nổi bật, tông vừa"),
+    ("Sulafat", "Female, warm, mid pitch", "Nữ, ấm áp, tông vừa"),
+    ("Vindemiatrix", "Female, gentle, mid pitch", "Nữ, êm dịu nhẹ nhàng, tông vừa"),
+    ("Zephyr", "Female, bright, high pitch", "Nữ, trong trẻo tươi sáng, tông cao"),
+    ("Achird", "Male, friendly, mid pitch", "Nam, thân thiện, tông vừa"),
+    ("Algenib", "Male, gravelly, low pitch", "Nam, trầm khàn, tông thấp"),
+    ("Algieba", "Male, easy-going, mid-low pitch", "Nam, thoải mái, tông trung thấp"),
+    ("Alnilam", "Male, firm, mid-low pitch", "Nam, dứt khoát, tông trung thấp"),
+    ("Charon", "Male, informative, lower pitch", "Nam, truyền đạt rõ ràng, tông trầm"),
+    ("Enceladus", "Male, breathy, lower pitch", "Nam, nhẹ hơi trầm ấm, tông trầm"),
+    ("Fenrir", "Male, excitable, younger pitch", "Nam, trẻ trung hào hứng"),
+    ("Iapetus", "Male, clear, mid-low pitch", "Nam, rõ chữ, tông trung thấp"),
+    ("Orus", "Male, firm, lower pitch", "Nam, trầm chắc chắn, tông trầm"),
+    ("Puck", "Male, upbeat, mid pitch", "Nam, năng động vui tươi, tông vừa"),
+    ("Rasalgethi", "Male, informative, mid pitch", "Nam, thuyết phục rõ ràng, tông vừa"),
+    ("Sadachbia", "Male, lively, lower pitch", "Nam, sôi nổi, tông trầm"),
+    ("Sadaltager", "Male, knowledgeable, mid pitch", "Nam, điềm đạm am hiểu, tông vừa"),
+    ("Schedar", "Male, even, mid-low pitch", "Nam, đều giọng dễ nghe, tông trung thấp"),
+    ("Umbriel", "Male, easy-going, lower pitch", "Nam, thư thái, tông trầm"),
+    ("Zubenelgenubi", "Male, casual, mid-low pitch", "Nam, tự nhiên gần gũi, tông trung thấp"),
+)
+FLOW_VOICE_NAMES_BY_LOWER: dict[str, str] = {name.lower(): name for name, _, _ in FLOW_VOICE_CATALOG}
+
+
+def extract_flow_voice_name(raw: Any) -> str:
+    """Resolve a Flow voice title (e.g. 'Achernar') from either a label ('Achernar — Nữ...') or bare name."""
+    text = str(raw or "").strip()
+    if not text or text.lower() in {"none", "__none__", "auto", "default", "không chọn"}:
+        return ""
+    low = text.lower()
+    if low in FLOW_VOICE_NAMES_BY_LOWER:
+        return FLOW_VOICE_NAMES_BY_LOWER[low]
+    # Format: "Achernar — Nữ, dịu nhẹ, tông cao" or "Achernar - Female, soft..."
+    head = re.split(r"\s*(?:—|–|-|\(|:|\|)\s*", text, maxsplit=1)[0].strip()
+    if head.lower() in FLOW_VOICE_NAMES_BY_LOWER:
+        return FLOW_VOICE_NAMES_BY_LOWER[head.lower()]
+    # Fallback: check if any known Flow voice appears as a standalone word
+    for vlow, vname in FLOW_VOICE_NAMES_BY_LOWER.items():
+        if re.search(rf"\b{re.escape(vlow)}\b", low):
+            return vname
+    # Allow user-entered custom short ASCII voice name (1–2 words, e.g. newly added Flow voice)
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{1,31}", head):
+        return head
+    return ""
 
 MAIN_PROMPT_BOX_SELECTORS = [
     "div.prompt-box-content flow-base-prompt-box",
@@ -361,8 +423,9 @@ _ATTACH_STATE_JS = r"""
         document.querySelector('flow-agent-panel .agent-panel-prompt-box')
     );
     const promptAttachCount = promptBox ? promptBox.querySelectorAll(
-        'img, [class*="chip"], [class*="attachment"], [class*="thumbnail"], [class*="asset"], [class*="media"], .leading-items > *'
+        'img, [class*="chip"], [class*="attachment"], [class*="thumbnail"], [class*="asset"], [class*="media"], [class*="voice"], .leading-items > *'
     ).length : 0;
+    const promptText = promptBox ? String(promptBox.innerText || promptBox.textContent || '') : '';
     const genBtn = (
         (promptBox && promptBox.querySelector('button.generate-icon-button')) ||
         document.querySelector('div.prompt-box-content button.generate-icon-button') ||
@@ -371,7 +434,98 @@ _ATTACH_STATE_JS = r"""
     const genDisabled = genBtn ? Boolean(
         genBtn.disabled || genBtn.getAttribute('disabled') !== null || genBtn.classList.contains('mat-mdc-button-disabled')
     ) : null;
-    return { menuOpen, selectedCount, promptAttachCount, genDisabled };
+    return { menuOpen, selectedCount, promptAttachCount, promptText, genDisabled };
+}
+"""
+
+_SIDE_NAV_TAB_JS = r"""
+(targetMode, markAttr) => {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const isVis = (el) => {
+        if (!el) return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    };
+    if (markAttr) {
+        document.querySelectorAll(`[${markAttr}]`).forEach(n => n.removeAttribute(markAttr));
+    }
+    const tabs = Array.from(document.querySelectorAll('flow-add-menu-side-nav mat-list-item[role="tab"], flow-add-menu-side-nav [role="tab"]'))
+        .filter(isVis);
+    if (!tabs.length) return { found: false, alreadyActive: false, label: '', voiceActive: false, el: null };
+
+    const isVoiceTab = (t) => {
+        const icon = clean(t.querySelector('mat-icon')?.textContent).toLowerCase();
+        const title = clean(t.querySelector('.side-nav-list-item-title')?.textContent || t.innerText).toLowerCase();
+        return icon === 'voice_selection' || title === 'giọng nói' || title === 'voice' || title === 'voices';
+    };
+    const isAllTab = (t) => {
+        const icon = clean(t.querySelector('mat-icon')?.textContent).toLowerCase();
+        const title = clean(t.querySelector('.side-nav-list-item-title')?.textContent || t.innerText).toLowerCase();
+        return icon === 'dashboard' || title === 'tất cả' || title === 'all';
+    };
+    const isSelected = (t) => (
+        String(t.getAttribute('aria-selected') || '').toLowerCase() === 'true'
+        || t.classList.contains('side-nav-list-item-active')
+    );
+
+    const voiceTab = tabs.find(isVoiceTab) || null;
+    const voiceActive = Boolean(voiceTab && isSelected(voiceTab));
+    const wanted = targetMode === 'voice' ? voiceTab : (tabs.find(isAllTab) || null);
+    if (!wanted) return { found: false, alreadyActive: false, label: '', voiceActive, el: null };
+    if (markAttr) wanted.setAttribute(markAttr, '1');
+    const lbl = clean(wanted.querySelector('.side-nav-list-item-title')?.textContent || wanted.innerText);
+    return { found: true, alreadyActive: isSelected(wanted), label: lbl, voiceActive, el: wanted };
+}
+"""
+
+_VOICE_SCAN_JS = r"""
+(targetVoice, markAttr) => {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const isVis = (el) => {
+        if (!el) return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    };
+    if (markAttr) {
+        document.querySelectorAll(`[${markAttr}]`).forEach(n => n.removeAttribute(markAttr));
+    }
+    const want = clean(targetVoice).toLowerCase();
+    const btns = Array.from(document.querySelectorAll('flow-add-menu-asset-list button.asset-item[role="option"]')).filter(isVis);
+    let voiceCount = 0;
+    let exactMatch = null;
+    let looseMatch = null;
+    for (const btn of btns) {
+        const isVoiceItem = Boolean(
+            btn.querySelector('.asset-thumbnail-voice, mat-icon.voice-icon')
+            || clean(btn.querySelector('mat-icon')?.textContent).toLowerCase() === 'voice_selection'
+        );
+        if (isVoiceItem) voiceCount += 1;
+        const title = clean(btn.querySelector('.asset-title')?.textContent || '');
+        const desc = clean(btn.querySelector('.asset-description')?.textContent || '');
+        const tl = title.toLowerCase();
+        if (!tl) continue;
+        if (tl === want) {
+            exactMatch = { btn, title, desc };
+            break;
+        }
+        if (!looseMatch && (tl.startsWith(want) || tl.includes(want))) {
+            looseMatch = { btn, title, desc };
+        }
+    }
+    const hit = exactMatch || looseMatch;
+    if (hit && markAttr) hit.btn.setAttribute(markAttr, '1');
+    return {
+        found: Boolean(hit),
+        title: hit ? hit.title : '',
+        description: hit ? hit.desc : '',
+        isVoiceList: voiceCount > 0,
+        itemCount: btns.length,
+        el: hit ? hit.btn : null,
+    };
 }
 """
 
@@ -1384,6 +1538,81 @@ _SETTINGS_DOM_JS = r"""
             el: mark(hit),
         };
     }
+    if (op === 'find_duration_slider') {
+        const ov = getOverlay();
+        if (!ov) return { found: false, overlayOpen: false, el: null };
+        const section = firstVis([
+            '.duration-slider-section',
+            'mat-slider.duration-slider',
+        ], ov);
+        const searchRoot = section || ov;
+        let inp = firstVis([
+            'mat-slider.duration-slider input[type="range"]',
+            'input.mdc-slider__input[aria-label="Độ dài"]',
+            'input.mdc-slider__input[aria-label="Duration"]',
+            'input[type="range"][aria-label="Độ dài"]',
+            'input[type="range"][aria-label="Duration"]',
+            'mat-slider input[type="range"]',
+            'input[type="range"]',
+        ], searchRoot);
+        if (!inp && section) {
+            inp = section.querySelector('input[type="range"]');
+        }
+        const sliderHost = (inp && inp.closest('mat-slider')) || firstVis(['mat-slider.duration-slider', 'mat-slider'], searchRoot);
+        const valEl = (section && section.querySelector('.duration-slider-value'))
+            || ov.querySelector('.duration-slider-section .duration-slider-value')
+            || ov.querySelector('.duration-slider-value');
+        const valueText = valEl ? cleanTextNoIcons(valEl) : '';
+        const secMatch = valueText.match(/(\d+)/);
+        const currentSec = secMatch ? parseInt(secMatch[1], 10) : 0;
+        const rectHost = sliderHost || inp;
+        const rect = rectHost ? rectHost.getBoundingClientRect() : null;
+        return {
+            found: Boolean(inp),
+            overlayOpen: true,
+            disabled: isDisabled(inp),
+            valueText,
+            currentSec,
+            rawValue: inp ? Number(inp.value) : 0,
+            min: inp && inp.min !== '' ? Number(inp.min) : 0,
+            max: inp && inp.max !== '' ? Number(inp.max) : 12,
+            step: inp && inp.step !== '' ? Number(inp.step) : 1,
+            sliderRect: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null,
+            el: mark(inp),
+        };
+    }
+    if (op === 'set_duration_slider') {
+        const ov = getOverlay();
+        if (!ov) return { ok: false, overlayOpen: false };
+        const section = firstVis(['.duration-slider-section', 'mat-slider.duration-slider'], ov) || ov;
+        let inp = firstVis([
+            'mat-slider.duration-slider input[type="range"]',
+            'input.mdc-slider__input[aria-label="Độ dài"]',
+            'input.mdc-slider__input[aria-label="Duration"]',
+            'input[type="range"]',
+        ], section) || section.querySelector('input[type="range"]');
+        if (!inp || isDisabled(inp)) return { ok: false, overlayOpen: true };
+        const minV = inp.min !== '' ? Number(inp.min) : 0;
+        const maxV = inp.max !== '' ? Number(inp.max) : 12;
+        const nextV = Math.max(minV, Math.min(maxV, Number(arg.value)));
+        try { inp.focus(); } catch {}
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(inp, String(nextV));
+        else inp.value = String(nextV);
+        inp.setAttribute('aria-valuetext', String(nextV));
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        const valEl = section.querySelector('.duration-slider-value') || ov.querySelector('.duration-slider-value');
+        const valueText = valEl ? cleanTextNoIcons(valEl) : '';
+        const secMatch = valueText.match(/(\d+)/);
+        return {
+            ok: true,
+            overlayOpen: true,
+            rawValue: Number(inp.value),
+            valueText,
+            currentSec: secMatch ? parseInt(secMatch[1], 10) : 0,
+        };
+    }
     if (op === 'find_view_trigger') {
         const btn = getViewTrigger();
         return {
@@ -1519,6 +1748,19 @@ def normalize_flow_output_count(raw: Any, default: int = DEFAULT_FLOW_IMAGE_OUTP
     except (TypeError, ValueError):
         pass
     return default
+
+
+def normalize_flow_video_clip_seconds(raw: Any, default: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS) -> int:
+    if raw is None or str(raw).strip() == "":
+        return max(MIN_FLOW_VIDEO_CLIP_SECONDS, min(MAX_FLOW_VIDEO_CLIP_SECONDS, int(default)))
+    m = re.search(r"(\d+)", str(raw))
+    if not m:
+        return max(MIN_FLOW_VIDEO_CLIP_SECONDS, min(MAX_FLOW_VIDEO_CLIP_SECONDS, int(default)))
+    try:
+        n = int(m.group(1))
+    except (TypeError, ValueError):
+        return max(MIN_FLOW_VIDEO_CLIP_SECONDS, min(MAX_FLOW_VIDEO_CLIP_SECONDS, int(default)))
+    return max(MIN_FLOW_VIDEO_CLIP_SECONDS, min(MAX_FLOW_VIDEO_CLIP_SECONDS, n))
 
 
 def _norm_model_key(raw: str) -> str:
@@ -2711,6 +2953,152 @@ def _pw_select_flow_model(
     log_progress("CÀI ĐẶT FLOW", f"Đã chọn model {model_kind_label}: {target_model}.")
 
 
+def _estimate_duration_slider_raw(
+    cur_sec: int,
+    raw_val: float,
+    min_v: float,
+    max_v: float,
+    step: float,
+    target_sec: int,
+) -> float:
+    st = step if step and step > 0 else 1.0
+    if cur_sec > 0:
+        est = raw_val + (target_sec - cur_sec) * st
+    elif target_sec >= MAX_FLOW_VIDEO_CLIP_SECONDS:
+        est = max_v
+    else:
+        est = min_v + max(0, target_sec - MIN_FLOW_VIDEO_CLIP_SECONDS) * st
+    snapped = min_v + round((est - min_v) / st) * st
+    return max(min_v, min(max_v, snapped))
+
+
+def _pw_select_flow_video_duration(
+    page,
+    *,
+    target_seconds: int,
+    delay: float,
+    timeout_sec: float,
+    log_progress: Callable[[str, str], None],
+    check_abort: Callable[[], None],
+) -> None:
+    target_sec = normalize_flow_video_clip_seconds(target_seconds)
+    _pw_ensure_settings_open(page, timeout_sec, delay, log_progress, check_abort)
+    d_res: dict[str, Any] = {}
+    d_deadline = time.time() + 3.5
+    while time.time() < d_deadline:
+        check_abort()
+        d_res = _pw_settings_op(page, "find_duration_slider", mark_attr=_PW_SETTINGS_MARK)
+        if d_res.get("found"):
+            break
+        time.sleep(0.25)
+    if not d_res.get("found"):
+        _pw_clear_mark(page, _PW_SETTINGS_MARK)
+        if target_sec != DEFAULT_FLOW_VIDEO_CLIP_SECONDS:
+            log_progress(
+                "CÀI ĐẶT FLOW",
+                f"Không thấy thanh trượt 'Độ dài' (model hiện tại có thể cố định thời lượng) — giữ mặc định Flow.",
+            )
+        return
+    if d_res.get("disabled"):
+        _pw_clear_mark(page, _PW_SETTINGS_MARK)
+        cur_sec = int(d_res.get("currentSec") or 0)
+        if cur_sec and cur_sec != target_sec:
+            log_progress("CÀI ĐẶT FLOW", f"Thanh trượt 'Độ dài' đang bị khóa ở '{cur_sec} giây'.")
+        return
+    cur_sec = int(d_res.get("currentSec") or 0)
+    if cur_sec == target_sec:
+        _pw_clear_mark(page, _PW_SETTINGS_MARK)
+        log_progress("CÀI ĐẶT FLOW", f"Độ dài video mỗi cảnh đã là '{target_sec} giây'.")
+        _hold(delay, check_abort)
+        return
+
+    min_v = float(d_res.get("min") if d_res.get("min") is not None else 0)
+    max_v = float(d_res.get("max") if d_res.get("max") is not None else 12)
+    step = float(d_res.get("step") or 1)
+    raw_v = float(d_res.get("rawValue") if d_res.get("rawValue") is not None else 0)
+    est_raw = _estimate_duration_slider_raw(cur_sec, raw_v, min_v, max_v, step, target_sec)
+
+    # Strategy 1: Native range input setter + input/change events (Angular MatSlider)
+    _pw_settings_op(page, "set_duration_slider", {"value": est_raw})
+    time.sleep(0.25)
+    check = _pw_settings_op(page, "find_duration_slider", mark_attr=_PW_SETTINGS_MARK)
+    cur_sec = int(check.get("currentSec") or 0)
+
+    # Strategy 2: Trusted keyboard End/Home + ArrowRight/ArrowLeft steps on focused range input
+    if cur_sec != target_sec:
+        try:
+            loc = page.locator(f'[{_PW_SETTINGS_MARK}="1"]').first
+            if loc.count() > 0:
+                loc.focus(timeout=3000)
+                if est_raw >= max_v:
+                    page.keyboard.press("End")
+                    time.sleep(0.15)
+                elif est_raw <= min_v:
+                    page.keyboard.press("Home")
+                    time.sleep(0.15)
+                stuck = 0
+                for _ in range(20):
+                    check_abort()
+                    st = _pw_settings_op(page, "find_duration_slider")
+                    c_now = int(st.get("currentSec") or 0)
+                    if c_now == target_sec or c_now <= 0:
+                        cur_sec = c_now
+                        break
+                    prev = c_now
+                    page.keyboard.press("ArrowRight" if c_now < target_sec else "ArrowLeft")
+                    time.sleep(0.08)
+                    st2 = _pw_settings_op(page, "find_duration_slider")
+                    cur_sec = int(st2.get("currentSec") or 0)
+                    if cur_sec == target_sec:
+                        break
+                    stuck = stuck + 1 if cur_sec == prev else 0
+                    if stuck >= 2:
+                        break
+        except Exception:
+            pass
+
+    # Strategy 3: Real mouse click on mat-slider track at exact ratio + arrow fine-tune
+    if cur_sec != target_sec:
+        st = _pw_settings_op(page, "find_duration_slider", mark_attr=_PW_SETTINGS_MARK)
+        rect = st.get("sliderRect") or {}
+        if rect and float(rect.get("width") or 0) > 10 and max_v > min_v:
+            ratio = max(0.0, min(1.0, (est_raw - min_v) / (max_v - min_v)))
+            # Keep click slightly inside track padding (16px each side on MDC slider)
+            w = float(rect["width"])
+            pad = min(16.0, w * 0.1)
+            cx = float(rect["left"]) + pad + max(0.0, w - 2.0 * pad) * ratio
+            cy = float(rect["top"]) + float(rect.get("height") or 20) / 2.0
+            try:
+                page.mouse.click(cx, cy)
+                time.sleep(0.2)
+                for _ in range(16):
+                    check_abort()
+                    st2 = _pw_settings_op(page, "find_duration_slider")
+                    c_now = int(st2.get("currentSec") or 0)
+                    if c_now == target_sec or c_now <= 0:
+                        cur_sec = c_now
+                        break
+                    prev = c_now
+                    page.keyboard.press("ArrowRight" if c_now < target_sec else "ArrowLeft")
+                    time.sleep(0.08)
+                    cur_sec = int(_pw_settings_op(page, "find_duration_slider").get("currentSec") or 0)
+                    if cur_sec == target_sec or cur_sec == prev:
+                        break
+            except Exception:
+                pass
+
+    _pw_clear_mark(page, _PW_SETTINGS_MARK)
+    _hold(delay, check_abort)
+    _pw_ensure_settings_open(page, timeout_sec, delay, log_progress, check_abort)
+    final_st = _pw_settings_op(page, "find_duration_slider")
+    final_sec = int(final_st.get("currentSec") or 0)
+    if final_sec and final_sec != target_sec:
+        raise RuntimeError(
+            f"Đổi độ dài video sang '{target_sec} giây' chưa áp dụng (hiện tại trên Flow: '{final_st.get('valueText') or final_sec}')."
+        )
+    log_progress("CÀI ĐẶT FLOW", f"Đã đổi độ dài video mỗi cảnh thành: {final_sec or target_sec} giây.")
+
+
 def _pw_configure_flow_settings(
     page,
     *,
@@ -2718,6 +3106,7 @@ def _pw_configure_flow_settings(
     aspect_ratio: str = "",
     image_model: str = "",
     video_model: str = "",
+    video_clip_seconds: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS,
     image_output_count: int = DEFAULT_FLOW_IMAGE_OUTPUT_COUNT,
     step_delay: float = DEFAULT_STEP_DELAY_SEC,
     timeout_sec: float = 30.0,
@@ -2841,12 +3230,21 @@ def _pw_configure_flow_settings(
                 if not cnt_chk.get("checked"):
                     raise RuntimeError(f"Chọn số lượng đầu ra 'x{target_count}' chưa áp dụng.")
                 log_progress("CÀI ĐẶT FLOW", f"Đã chọn số lượng đầu ra: x{target_count}.")
-        elif str(video_model or "").strip():
-            target_video_model = normalize_flow_video_model(video_model)
-            _pw_select_flow_model(
+        else:
+            if str(video_model or "").strip():
+                target_video_model = normalize_flow_video_model(video_model)
+                _pw_select_flow_model(
+                    page,
+                    target_model=target_video_model,
+                    model_kind_label="video",
+                    delay=delay,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+            _pw_select_flow_video_duration(
                 page,
-                target_model=target_video_model,
-                model_kind_label="video",
+                target_seconds=normalize_flow_video_clip_seconds(video_clip_seconds),
                 delay=delay,
                 timeout_sec=timeout_sec,
                 log_progress=log_progress,
@@ -3016,12 +3414,13 @@ def _pw_step_asset_scroll(page, reset: bool = False) -> bool:
                 """([sel, reset]) => {
                     const vp = document.querySelector(sel);
                     if (!vp) return false;
-                    if (reset) { vp.scrollTop = 0; return false; }
+                    if (reset) { vp.scrollTop = 0; vp.dispatchEvent(new Event('scroll')); return false; }
                     const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
                     if (maxScroll <= 4) return false;
                     const next = vp.scrollTop + Math.max(180, vp.clientHeight - 48);
-                    if (vp.scrollTop >= maxScroll - 4) { vp.scrollTop = 0; return false; }
+                    if (vp.scrollTop >= maxScroll - 4) { vp.scrollTop = 0; vp.dispatchEvent(new Event('scroll')); return false; }
                     vp.scrollTop = Math.min(maxScroll, next);
+                    vp.dispatchEvent(new Event('scroll'));
                     return true;
                 }""",
                 [ASSET_VIEWPORT_SEL, reset],
@@ -3029,6 +3428,164 @@ def _pw_step_asset_scroll(page, reset: bool = False) -> bool:
         )
     except Exception:
         return False
+
+
+def _pw_ensure_all_assets_tab(page, check_abort: Callable[[], None]) -> None:
+    """If the Add Menu sidebar is currently left on 'Giọng nói', switch back to 'Tất cả' before picking images."""
+    mark_attr = "data-ag-sidenav-tab"
+    try:
+        res = page.evaluate(
+            f"""(args) => {{
+                const r = ({_SIDE_NAV_TAB_JS})(...args);
+                return {{ found: r.found, alreadyActive: r.alreadyActive, voiceActive: r.voiceActive }};
+            }}""",
+            ["all", mark_attr],
+        ) or {}
+        if res.get("voiceActive") and res.get("found") and not res.get("alreadyActive"):
+            loc = page.locator(f'[{mark_attr}="1"]').first
+            if loc.count() > 0:
+                loc.scroll_into_view_if_needed(timeout=3000)
+                loc.click(timeout=5000)
+                page.wait_for_timeout(450)
+    except Exception:
+        pass
+    finally:
+        try:
+            page.evaluate(f"() => document.querySelectorAll('[{mark_attr}]').forEach(n => n.removeAttribute('{mark_attr}'))")
+        except Exception:
+            pass
+
+
+def _pw_select_flow_voice(
+    page,
+    voice_name: str,
+    *,
+    step_delay_sec: float,
+    timeout_sec: float,
+    log_progress: Callable[[str, str], None],
+    check_abort: Callable[[], None],
+) -> str:
+    """Open '+' add menu -> click 'Giọng nói' tab -> scroll virtual list & double-click the chosen Flow voice."""
+    want_voice = extract_flow_voice_name(voice_name) or str(voice_name or "").strip()
+    if not want_voice:
+        return ""
+    _pw_ensure_add_menu_open(page, check_abort)
+    if _pw_wait_for_element(page, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort)[1] is None:
+        raise RuntimeError(f"Không thấy menu thêm thành phần để chọn giọng nói '{want_voice}'.")
+
+    tab_mark = "data-ag-voice-tab"
+    tab_deadline = time.time() + min(15.0, max(5.0, timeout_sec))
+    tab_ok = False
+    while time.time() < tab_deadline:
+        check_abort()
+        try:
+            res = page.evaluate(
+                f"""(args) => {{
+                    const r = ({_SIDE_NAV_TAB_JS})(...args);
+                    return {{ found: r.found, alreadyActive: r.alreadyActive, label: r.label }};
+                }}""",
+                ["voice", tab_mark],
+            ) or {}
+            if res.get("found"):
+                if not res.get("alreadyActive"):
+                    loc = page.locator(f'[{tab_mark}="1"]').first
+                    if loc.count() > 0:
+                        loc.scroll_into_view_if_needed(timeout=4000)
+                        loc.click(timeout=6000)
+                        _hold(min(1.5, max(0.4, step_delay_sec)), check_abort)
+                tab_ok = True
+                break
+        except Exception as exc:
+            if _is_pw_target_closed(exc, page):
+                raise RuntimeError("Trình duyệt Chrome / tab Google Flow đã bị đóng trong lúc mở mục Giọng nói.") from exc
+        finally:
+            try:
+                page.evaluate(f"() => document.querySelectorAll('[{tab_mark}]').forEach(n => n.removeAttribute('{tab_mark}'))")
+            except Exception:
+                pass
+        time.sleep(0.4)
+
+    if not tab_ok:
+        raise RuntimeError("Không tìm thấy mục 'Giọng nói' trong thanh danh mục (+) của Google Flow.")
+
+    item_mark = "data-ag-voice-pick"
+    deadline = time.time() + max(15.0, float(timeout_sec or 30.0))
+    _pw_step_asset_scroll(page, reset=True)
+    time.sleep(0.35)
+    scroll_wraps = 0
+
+    while time.time() < deadline:
+        check_abort()
+        try:
+            res = page.evaluate(
+                f"""(args) => {{
+                    const r = ({_VOICE_SCAN_JS})(...args);
+                    return {{
+                        found: r.found,
+                        title: r.title,
+                        description: r.description,
+                        isVoiceList: r.isVoiceList,
+                        itemCount: r.itemCount,
+                    }};
+                }}""",
+                [want_voice, item_mark],
+            ) or {}
+        except Exception as exc:
+            if _is_pw_target_closed(exc, page):
+                raise RuntimeError(f"Trình duyệt Chrome / tab Google Flow đã bị đóng trong lúc chọn giọng '{want_voice}'.") from exc
+            res = {"found": False}
+
+        if res.get("found"):
+            matched_title = str(res.get("title") or want_voice)
+            matched_desc = str(res.get("description") or "")
+            try:
+                loc = page.locator(f'[{item_mark}="1"]').first
+                before_state = page.evaluate(_ATTACH_STATE_JS) or {}
+                before_txt = str(before_state.get("promptText") or "").lower()
+                attached = False
+                for _ in range(3):
+                    check_abort()
+                    if loc.count() == 0:
+                        break
+                    loc.scroll_into_view_if_needed(timeout=4000)
+                    page.wait_for_timeout(150)
+                    loc.dblclick(timeout=6000)
+                    for _chk in range(6):
+                        page.wait_for_timeout(250)
+                        after_state = page.evaluate(_ATTACH_STATE_JS) or {}
+                        after_txt = str(after_state.get("promptText") or "").lower()
+                        if (
+                            (before_state.get("menuOpen") and not after_state.get("menuOpen"))
+                            or after_state.get("selectedCount", 0) > before_state.get("selectedCount", 0)
+                            or after_state.get("promptAttachCount", 0) > before_state.get("promptAttachCount", 0)
+                            or (matched_title.lower() in after_txt and matched_title.lower() not in before_txt)
+                        ):
+                            attached = True
+                            break
+                    if attached:
+                        break
+                _pw_close_add_menu_if_open(page)
+                desc_suffix = f" ({matched_desc})" if matched_desc else ""
+                log_progress("CHỌN GIỌNG FLOW", f"Đã vào mục 'Giọng nói' và double-click chọn giọng: {matched_title}{desc_suffix}")
+                return matched_title
+            except Exception:
+                time.sleep(0.35)
+            finally:
+                try:
+                    page.evaluate(f"() => document.querySelectorAll('[{item_mark}]').forEach(n => n.removeAttribute('{item_mark}'))")
+                except Exception:
+                    pass
+            continue
+
+        scrolled = _pw_step_asset_scroll(page, reset=False)
+        if not scrolled:
+            scroll_wraps += 1
+            if scroll_wraps >= 3:
+                break
+        time.sleep(0.35)
+
+    _pw_close_add_menu_if_open(page)
+    raise RuntimeError(f"Không tìm thấy giọng nói '{want_voice}' trong danh sách 'Giọng nói' của Google Flow.")
 
 
 def _pw_select_asset_by_filename(
@@ -3042,6 +3599,7 @@ def _pw_select_asset_by_filename(
     _pw_ensure_add_menu_open(page, check_abort)
     if _pw_wait_for_element(page, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort)[1] is None:
         raise RuntimeError("Không thấy danh sách thành phần (flow-add-menu-asset-list) để chọn ảnh.")
+    _pw_ensure_all_assets_tab(page, check_abort)
 
     prev_srcs = list(snapshot.get("srcs") or [])
     had_match = bool(snapshot.get("had_match", False))
@@ -3125,6 +3683,7 @@ def _pw_select_generated_asset(
     _pw_ensure_add_menu_open(page, check_abort)
     if _pw_wait_for_element(page, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort)[1] is None:
         raise RuntimeError("Không thấy danh sách thành phần (flow-add-menu-asset-list) để chọn ảnh AI vừa tạo.")
+    _pw_ensure_all_assets_tab(page, check_abort)
 
     mark_attr = "data-ag-gen-pick"
     start = time.time()
@@ -4191,7 +4750,9 @@ def _run_steps_playwright(
     aspect_ratio: str = "9:16",
     image_model: str = DEFAULT_FLOW_IMAGE_MODEL,
     video_model: str = DEFAULT_FLOW_VIDEO_MODEL,
+    video_clip_seconds: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS,
     image_output_count: int = DEFAULT_FLOW_IMAGE_OUTPUT_COUNT,
+    flow_voice: str = "",
     step_delay_sec: float = DEFAULT_STEP_DELAY_SEC,
     log_progress: Callable[[str, str], None],
     check_abort: Callable[[], None],
@@ -4232,6 +4793,8 @@ def _run_steps_playwright(
     generated_image_path = str(initial_generated_image_path or "").strip()
     generated_asset: dict[str, str] = {}
     pre_image_media_ids: set[str] = set(pre_submit_media_ids)
+    target_flow_voice = extract_flow_voice_name(flow_voice)
+    voice_attached = False
     has_video_prompt = bool(
         str(video_prompt_text or "").strip()
         or any(str(s.get("action")) == "fill_video_prompt" and str(s.get("value") or "").strip() for s in steps)
@@ -4297,6 +4860,7 @@ def _run_steps_playwright(
                 page,
                 mode="video",
                 video_model=normalize_flow_video_model(video_model or DEFAULT_FLOW_VIDEO_MODEL),
+                video_clip_seconds=normalize_flow_video_clip_seconds(video_clip_seconds),
                 step_delay=step_delay_sec,
                 timeout_sec=timeout_sec,
                 log_progress=log_progress,
@@ -4322,11 +4886,16 @@ def _run_steps_playwright(
             if _is_submit_generate_step(selector, match_text):
                 if _step_requires_generated_image_hard(step) and has_video_prompt:
                     target_vid_mod = normalize_flow_video_model(video_model or DEFAULT_FLOW_VIDEO_MODEL)
-                    log_progress(f"BƯỚC {idx}/{total}", f"Kiểm tra lại model video '{target_vid_mod}' trước khi bấm tạo...")
+                    target_clip_s = normalize_flow_video_clip_seconds(video_clip_seconds)
+                    log_progress(
+                        f"BƯỚC {idx}/{total}",
+                        f"Kiểm tra lại model video '{target_vid_mod}' & độ dài {target_clip_s}s trước khi bấm tạo...",
+                    )
                     _pw_configure_flow_settings(
                         page,
                         mode="video",
                         video_model=target_vid_mod,
+                        video_clip_seconds=target_clip_s,
                         step_delay=step_delay_sec,
                         timeout_sec=timeout_sec,
                         log_progress=log_progress,
@@ -4450,6 +5019,29 @@ def _run_steps_playwright(
                     page, target_name, selector or ASSET_ITEM_SEL, snap, timeout_sec, check_abort
                 )
                 log_progress(f"BƯỚC {idx}/{total}", f"Đã double-click chọn: {picked}")
+            if action == "select_asset_generated" and target_flow_voice and not voice_attached:
+                _hold(step_delay_sec, check_abort)
+                _pw_select_flow_voice(
+                    page,
+                    target_flow_voice,
+                    step_delay_sec=step_delay_sec,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+                voice_attached = True
+        elif action == "select_voice":
+            want_v = extract_flow_voice_name(value.strip() or target_flow_voice)
+            if want_v and not voice_attached:
+                _pw_select_flow_voice(
+                    page,
+                    want_v,
+                    step_delay_sec=step_delay_sec,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+                voice_attached = True
         elif action == "wait_download_image":
             up_names = [os.path.basename(p) for p in (model_path, garment_path, generated_image_path) if p]
             dl_start = time.time()
@@ -5073,6 +5665,134 @@ def _sel_select_flow_model(
     log_progress("CÀI ĐẶT FLOW", f"Đã chọn model {model_kind_label}: {target_model}.")
 
 
+def _sel_select_flow_video_duration(
+    driver,
+    click_fn,
+    *,
+    target_seconds: int,
+    delay: float,
+    timeout_sec: float,
+    log_progress: Callable[[str, str], None],
+    check_abort: Callable[[], None],
+) -> None:
+    from selenium.webdriver.common.action_chains import ActionChains
+    from selenium.webdriver.common.keys import Keys
+
+    target_sec = normalize_flow_video_clip_seconds(target_seconds)
+    _sel_ensure_settings_open(driver, click_fn, timeout_sec, delay, log_progress, check_abort)
+    d_res: dict[str, Any] = {}
+    d_deadline = time.time() + 3.5
+    while time.time() < d_deadline:
+        check_abort()
+        d_res = _sel_settings_op(driver, "find_duration_slider")
+        if d_res.get("found"):
+            break
+        time.sleep(0.25)
+    if not d_res.get("found"):
+        if target_sec != DEFAULT_FLOW_VIDEO_CLIP_SECONDS:
+            log_progress(
+                "CÀI ĐẶT FLOW",
+                "Không thấy thanh trượt 'Độ dài' (model hiện tại có thể cố định thời lượng) — giữ mặc định Flow.",
+            )
+        return
+    if d_res.get("disabled"):
+        cur_sec = int(d_res.get("currentSec") or 0)
+        if cur_sec and cur_sec != target_sec:
+            log_progress("CÀI ĐẶT FLOW", f"Thanh trượt 'Độ dài' đang bị khóa ở '{cur_sec} giây'.")
+        return
+    cur_sec = int(d_res.get("currentSec") or 0)
+    if cur_sec == target_sec:
+        log_progress("CÀI ĐẶT FLOW", f"Độ dài video mỗi cảnh đã là '{target_sec} giây'.")
+        _hold(delay, check_abort)
+        return
+
+    min_v = float(d_res.get("min") if d_res.get("min") is not None else 0)
+    max_v = float(d_res.get("max") if d_res.get("max") is not None else 12)
+    step = float(d_res.get("step") or 1)
+    raw_v = float(d_res.get("rawValue") if d_res.get("rawValue") is not None else 0)
+    est_raw = _estimate_duration_slider_raw(cur_sec, raw_v, min_v, max_v, step, target_sec)
+
+    # Strategy 1: Native range input setter + input/change events (Angular MatSlider)
+    _sel_settings_op(driver, "set_duration_slider", {"value": est_raw})
+    time.sleep(0.25)
+    check = _sel_settings_op(driver, "find_duration_slider")
+    cur_sec = int(check.get("currentSec") or 0)
+
+    # Strategy 2: Trusted keyboard End/Home + ArrowRight/ArrowLeft on range input
+    if cur_sec != target_sec:
+        inp_el = check.get("el") or d_res.get("el")
+        if inp_el is not None:
+            try:
+                driver.execute_script("arguments[0].focus();", inp_el)
+                if est_raw >= max_v:
+                    inp_el.send_keys(Keys.END)
+                    time.sleep(0.15)
+                elif est_raw <= min_v:
+                    inp_el.send_keys(Keys.HOME)
+                    time.sleep(0.15)
+                stuck = 0
+                for _ in range(20):
+                    check_abort()
+                    st = _sel_settings_op(driver, "find_duration_slider")
+                    c_now = int(st.get("currentSec") or 0)
+                    if c_now == target_sec or c_now <= 0:
+                        cur_sec = c_now
+                        break
+                    prev = c_now
+                    cur_el = st.get("el") or inp_el
+                    cur_el.send_keys(Keys.ARROW_RIGHT if c_now < target_sec else Keys.ARROW_LEFT)
+                    time.sleep(0.08)
+                    st2 = _sel_settings_op(driver, "find_duration_slider")
+                    cur_sec = int(st2.get("currentSec") or 0)
+                    if cur_sec == target_sec:
+                        break
+                    stuck = stuck + 1 if cur_sec == prev else 0
+                    if stuck >= 2:
+                        break
+            except Exception:
+                pass
+
+    # Strategy 3: Real pointer click along mat-slider track + arrow fine-tune
+    if cur_sec != target_sec:
+        st = _sel_settings_op(driver, "find_duration_slider")
+        inp_el = st.get("el")
+        rect = st.get("sliderRect") or {}
+        if inp_el is not None and rect and float(rect.get("width") or 0) > 10 and max_v > min_v:
+            ratio = max(0.0, min(1.0, (est_raw - min_v) / (max_v - min_v)))
+            w = float(rect["width"])
+            pad = min(16.0, w * 0.1)
+            offset_x = int(round((pad + max(0.0, w - 2.0 * pad) * ratio) - w / 2.0))
+            try:
+                ActionChains(driver).move_to_element_with_offset(inp_el, offset_x, 0).click().perform()
+                time.sleep(0.2)
+                for _ in range(16):
+                    check_abort()
+                    st2 = _sel_settings_op(driver, "find_duration_slider")
+                    c_now = int(st2.get("currentSec") or 0)
+                    if c_now == target_sec or c_now <= 0:
+                        cur_sec = c_now
+                        break
+                    prev = c_now
+                    cur_el = st2.get("el") or inp_el
+                    cur_el.send_keys(Keys.ARROW_RIGHT if c_now < target_sec else Keys.ARROW_LEFT)
+                    time.sleep(0.08)
+                    cur_sec = int(_sel_settings_op(driver, "find_duration_slider").get("currentSec") or 0)
+                    if cur_sec == target_sec or cur_sec == prev:
+                        break
+            except Exception:
+                pass
+
+    _hold(delay, check_abort)
+    _sel_ensure_settings_open(driver, click_fn, timeout_sec, delay, log_progress, check_abort)
+    final_st = _sel_settings_op(driver, "find_duration_slider")
+    final_sec = int(final_st.get("currentSec") or 0)
+    if final_sec and final_sec != target_sec:
+        raise RuntimeError(
+            f"Đổi độ dài video sang '{target_sec} giây' chưa áp dụng (hiện tại trên Flow: '{final_st.get('valueText') or final_sec}')."
+        )
+    log_progress("CÀI ĐẶT FLOW", f"Đã đổi độ dài video mỗi cảnh thành: {final_sec or target_sec} giây.")
+
+
 def _sel_configure_flow_settings(
     driver,
     click_fn,
@@ -5081,6 +5801,7 @@ def _sel_configure_flow_settings(
     aspect_ratio: str = "",
     image_model: str = "",
     video_model: str = "",
+    video_clip_seconds: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS,
     image_output_count: int = DEFAULT_FLOW_IMAGE_OUTPUT_COUNT,
     step_delay: float = DEFAULT_STEP_DELAY_SEC,
     timeout_sec: float = 30.0,
@@ -5200,13 +5921,23 @@ def _sel_configure_flow_settings(
                 if not cnt_chk.get("checked"):
                     raise RuntimeError(f"Chọn số lượng đầu ra 'x{target_count}' chưa áp dụng.")
                 log_progress("CÀI ĐẶT FLOW", f"Đã chọn số lượng đầu ra: x{target_count}.")
-        elif str(video_model or "").strip():
-            target_video_model = normalize_flow_video_model(video_model)
-            _sel_select_flow_model(
+        else:
+            if str(video_model or "").strip():
+                target_video_model = normalize_flow_video_model(video_model)
+                _sel_select_flow_model(
+                    driver,
+                    click_fn,
+                    target_model=target_video_model,
+                    model_kind_label="video",
+                    delay=delay,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+            _sel_select_flow_video_duration(
                 driver,
                 click_fn,
-                target_model=target_video_model,
-                model_kind_label="video",
+                target_seconds=normalize_flow_video_clip_seconds(video_clip_seconds),
                 delay=delay,
                 timeout_sec=timeout_sec,
                 log_progress=log_progress,
@@ -5381,12 +6112,13 @@ def _sel_step_asset_scroll(driver, reset: bool = False) -> bool:
                 const vp = document.querySelector(arguments[0]);
                 const reset = Boolean(arguments[1]);
                 if (!vp) return false;
-                if (reset) { vp.scrollTop = 0; return false; }
+                if (reset) { vp.scrollTop = 0; vp.dispatchEvent(new Event('scroll')); return false; }
                 const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
                 if (maxScroll <= 4) return false;
                 const next = vp.scrollTop + Math.max(180, vp.clientHeight - 48);
-                if (vp.scrollTop >= maxScroll - 4) { vp.scrollTop = 0; return false; }
+                if (vp.scrollTop >= maxScroll - 4) { vp.scrollTop = 0; vp.dispatchEvent(new Event('scroll')); return false; }
                 vp.scrollTop = Math.min(maxScroll, next);
+                vp.dispatchEvent(new Event('scroll'));
                 return true;
                 """,
                 ASSET_VIEWPORT_SEL,
@@ -5395,6 +6127,125 @@ def _sel_step_asset_scroll(driver, reset: bool = False) -> bool:
         )
     except Exception:
         return False
+
+
+def _sel_ensure_all_assets_tab(driver, click_fn, check_abort: Callable[[], None]) -> None:
+    """If the Add Menu sidebar is currently left on 'Giọng nói', switch back to 'Tất cả' before picking images."""
+    try:
+        driver.switch_to.default_content()
+        res = driver.execute_script(f"return ({_SIDE_NAV_TAB_JS}).apply(null, arguments);", "all", "") or {}
+        if res.get("voiceActive") and res.get("found") and not res.get("alreadyActive") and res.get("el") is not None:
+            click_fn(driver, res["el"])
+            time.sleep(0.45)
+    except Exception:
+        pass
+
+
+def _sel_select_flow_voice(
+    driver,
+    voice_name: str,
+    *,
+    click_fn,
+    step_delay_sec: float,
+    timeout_sec: float,
+    log_progress: Callable[[str, str], None],
+    check_abort: Callable[[], None],
+) -> str:
+    """Open '+' add menu -> click 'Giọng nói' tab -> scroll virtual list & double-click the chosen Flow voice."""
+    from selenium.common.exceptions import StaleElementReferenceException
+    from selenium.webdriver.common.action_chains import ActionChains
+
+    want_voice = extract_flow_voice_name(voice_name) or str(voice_name or "").strip()
+    if not want_voice:
+        return ""
+    _sel_ensure_add_menu_open(driver, click_fn, check_abort)
+    if _sel_wait_for_element(driver, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort) is None:
+        raise RuntimeError(f"Không thấy menu thêm thành phần để chọn giọng nói '{want_voice}'.")
+
+    tab_deadline = time.time() + min(15.0, max(5.0, timeout_sec))
+    tab_ok = False
+    while time.time() < tab_deadline:
+        check_abort()
+        try:
+            driver.switch_to.default_content()
+            res = driver.execute_script(f"return ({_SIDE_NAV_TAB_JS}).apply(null, arguments);", "voice", "") or {}
+            if res.get("found"):
+                if not res.get("alreadyActive") and res.get("el") is not None:
+                    click_fn(driver, res["el"])
+                    _hold(min(1.5, max(0.4, step_delay_sec)), check_abort)
+                tab_ok = True
+                break
+        except Exception as exc:
+            if _is_sel_session_closed(exc):
+                raise RuntimeError("Trình duyệt Firefox / tab Google Flow đã bị đóng trong lúc mở mục Giọng nói.") from exc
+        time.sleep(0.4)
+
+    if not tab_ok:
+        raise RuntimeError("Không tìm thấy mục 'Giọng nói' trong thanh danh mục (+) của Google Flow.")
+
+    deadline = time.time() + max(15.0, float(timeout_sec or 30.0))
+    _sel_step_asset_scroll(driver, reset=True)
+    time.sleep(0.35)
+    scroll_wraps = 0
+
+    while time.time() < deadline:
+        check_abort()
+        try:
+            driver.switch_to.default_content()
+            res = driver.execute_script(f"return ({_VOICE_SCAN_JS}).apply(null, arguments);", want_voice, "") or {}
+        except Exception as exc:
+            if _is_sel_session_closed(exc):
+                raise RuntimeError(f"Trình duyệt Firefox / tab Google Flow đã bị đóng trong lúc chọn giọng '{want_voice}'.") from exc
+            res = {"found": False}
+
+        if res.get("found") and res.get("el") is not None:
+            matched_title = str(res.get("title") or want_voice)
+            matched_desc = str(res.get("description") or "")
+            el = res["el"]
+            try:
+                before_state = driver.execute_script(f"return ({_ATTACH_STATE_JS})();") or {}
+                before_txt = str(before_state.get("promptText") or "").lower()
+                attached = False
+                for _ in range(3):
+                    check_abort()
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", el)
+                    time.sleep(0.15)
+                    ActionChains(driver).move_to_element(el).double_click(el).perform()
+                    for _chk in range(6):
+                        time.sleep(0.25)
+                        after_state = driver.execute_script(f"return ({_ATTACH_STATE_JS})();") or {}
+                        after_txt = str(after_state.get("promptText") or "").lower()
+                        if (
+                            (before_state.get("menuOpen") and not after_state.get("menuOpen"))
+                            or after_state.get("selectedCount", 0) > before_state.get("selectedCount", 0)
+                            or after_state.get("promptAttachCount", 0) > before_state.get("promptAttachCount", 0)
+                            or (matched_title.lower() in after_txt and matched_title.lower() not in before_txt)
+                        ):
+                            attached = True
+                            break
+                    if attached:
+                        break
+                    refreshed = driver.execute_script(f"return ({_VOICE_SCAN_JS}).apply(null, arguments);", want_voice, "") or {}
+                    if not refreshed.get("el"):
+                        break
+                    el = refreshed["el"]
+                _sel_close_add_menu_if_open(driver)
+                desc_suffix = f" ({matched_desc})" if matched_desc else ""
+                log_progress("CHỌN GIỌNG FLOW", f"Đã vào mục 'Giọng nói' và double-click chọn giọng: {matched_title}{desc_suffix}")
+                return matched_title
+            except (StaleElementReferenceException, Exception):
+                time.sleep(0.35)
+                continue
+
+        scrolled = _sel_step_asset_scroll(driver, reset=False)
+        if not scrolled:
+            scroll_wraps += 1
+            if scroll_wraps >= 3:
+                break
+        time.sleep(0.35)
+
+    _sel_close_add_menu_if_open(driver)
+    raise RuntimeError(f"Không tìm thấy giọng nói '{want_voice}' trong danh sách 'Giọng nói' của Google Flow.")
 
 
 def _sel_select_asset_by_filename(
@@ -5412,6 +6263,7 @@ def _sel_select_asset_by_filename(
     _sel_ensure_add_menu_open(driver, click_fn, check_abort)
     if _sel_wait_for_element(driver, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort) is None:
         raise RuntimeError("Không thấy danh sách thành phần (flow-add-menu-asset-list) để chọn ảnh.")
+    _sel_ensure_all_assets_tab(driver, click_fn, check_abort)
 
     prev_srcs = list(snapshot.get("srcs") or [])
     had_match = bool(snapshot.get("had_match", False))
@@ -5504,6 +6356,7 @@ def _sel_select_generated_asset(
     _sel_ensure_add_menu_open(driver, click_fn, check_abort)
     if _sel_wait_for_element(driver, ASSET_LIST_SEL, "", min(15.0, timeout_sec), check_abort) is None:
         raise RuntimeError("Không thấy danh sách thành phần (flow-add-menu-asset-list) để chọn ảnh AI vừa tạo.")
+    _sel_ensure_all_assets_tab(driver, click_fn, check_abort)
 
     start = time.time()
     deadline = start + max(15.0, float(timeout_sec or 45.0))
@@ -6626,7 +7479,9 @@ def _run_steps_selenium(
     aspect_ratio: str = "9:16",
     image_model: str = DEFAULT_FLOW_IMAGE_MODEL,
     video_model: str = DEFAULT_FLOW_VIDEO_MODEL,
+    video_clip_seconds: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS,
     image_output_count: int = DEFAULT_FLOW_IMAGE_OUTPUT_COUNT,
+    flow_voice: str = "",
     step_delay_sec: float = DEFAULT_STEP_DELAY_SEC,
     log_progress: Callable[[str, str], None],
     check_abort: Callable[[], None],
@@ -6679,6 +7534,8 @@ def _run_steps_selenium(
     generated_image_path = str(initial_generated_image_path or "").strip()
     generated_asset: dict[str, str] = {}
     pre_image_media_ids: set[str] = set(pre_submit_media_ids)
+    target_flow_voice = extract_flow_voice_name(flow_voice)
+    voice_attached = False
     has_video_prompt = bool(
         str(video_prompt_text or "").strip()
         or any(str(s.get("action")) == "fill_video_prompt" and str(s.get("value") or "").strip() for s in steps)
@@ -6746,6 +7603,7 @@ def _run_steps_selenium(
                 _click_element,
                 mode="video",
                 video_model=normalize_flow_video_model(video_model or DEFAULT_FLOW_VIDEO_MODEL),
+                video_clip_seconds=normalize_flow_video_clip_seconds(video_clip_seconds),
                 step_delay=step_delay_sec,
                 timeout_sec=timeout_sec,
                 log_progress=log_progress,
@@ -6769,12 +7627,17 @@ def _run_steps_selenium(
             if _is_submit_generate_step(selector, match_text):
                 if _step_requires_generated_image_hard(step) and has_video_prompt:
                     target_vid_mod = normalize_flow_video_model(video_model or DEFAULT_FLOW_VIDEO_MODEL)
-                    log_progress(f"BƯỚC {idx}/{total}", f"Kiểm tra lại model video '{target_vid_mod}' trước khi bấm tạo...")
+                    target_clip_s = normalize_flow_video_clip_seconds(video_clip_seconds)
+                    log_progress(
+                        f"BƯỚC {idx}/{total}",
+                        f"Kiểm tra lại model video '{target_vid_mod}' & độ dài {target_clip_s}s trước khi bấm tạo...",
+                    )
                     _sel_configure_flow_settings(
                         driver,
                         _click_element,
                         mode="video",
                         video_model=target_vid_mod,
+                        video_clip_seconds=target_clip_s,
                         step_delay=step_delay_sec,
                         timeout_sec=timeout_sec,
                         log_progress=log_progress,
@@ -6943,6 +7806,31 @@ def _run_steps_selenium(
                     driver, target_name, selector or ASSET_ITEM_SEL, snap, timeout_sec, _click_element, check_abort
                 )
                 log_progress(f"BƯỚC {idx}/{total}", f"Đã double-click chọn: {picked}")
+            if action == "select_asset_generated" and target_flow_voice and not voice_attached:
+                _hold(step_delay_sec, check_abort)
+                _sel_select_flow_voice(
+                    driver,
+                    target_flow_voice,
+                    click_fn=_click_element,
+                    step_delay_sec=step_delay_sec,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+                voice_attached = True
+        elif action == "select_voice":
+            want_v = extract_flow_voice_name(value.strip() or target_flow_voice)
+            if want_v and not voice_attached:
+                _sel_select_flow_voice(
+                    driver,
+                    want_v,
+                    click_fn=_click_element,
+                    step_delay_sec=step_delay_sec,
+                    timeout_sec=timeout_sec,
+                    log_progress=log_progress,
+                    check_abort=check_abort,
+                )
+                voice_attached = True
         elif action == "wait_download_image":
             up_names = [os.path.basename(p) for p in (model_path, garment_path, generated_image_path) if p]
             dl_start = time.time()
@@ -7179,7 +8067,9 @@ def run_custom_flow_workflow(
     aspect_ratio: str = "9:16",
     image_model: str = DEFAULT_FLOW_IMAGE_MODEL,
     video_model: str = DEFAULT_FLOW_VIDEO_MODEL,
+    video_clip_seconds: int = DEFAULT_FLOW_VIDEO_CLIP_SECONDS,
     image_output_count: int = DEFAULT_FLOW_IMAGE_OUTPUT_COUNT,
+    flow_voice: str = "",
     step_delay_sec: float = DEFAULT_STEP_DELAY_SEC,
     progress_callback: Callable[[str, str], None] | None = None,
     check_cancel_callback: Callable[[], bool] | None = None,
@@ -7216,7 +8106,9 @@ def run_custom_flow_workflow(
     norm_ratio = normalize_flow_aspect_ratio(aspect_ratio or "9:16")
     norm_model = normalize_flow_image_model(image_model or DEFAULT_FLOW_IMAGE_MODEL)
     norm_video_model = normalize_flow_video_model(video_model or DEFAULT_FLOW_VIDEO_MODEL)
+    norm_video_clip_sec = normalize_flow_video_clip_seconds(video_clip_seconds)
     norm_count = normalize_flow_output_count(image_output_count)
+    norm_flow_voice = extract_flow_voice_name(flow_voice)
     norm_delay = max(0.0, float(DEFAULT_STEP_DELAY_SEC if step_delay_sec is None else step_delay_sec))
 
     partial_files: list[str] = []
@@ -7238,7 +8130,9 @@ def run_custom_flow_workflow(
                 aspect_ratio=norm_ratio,
                 image_model=norm_model,
                 video_model=norm_video_model,
+                video_clip_seconds=norm_video_clip_sec,
                 image_output_count=norm_count,
+                flow_voice=norm_flow_voice,
                 step_delay_sec=norm_delay,
                 log_progress=log_progress,
                 check_abort=check_abort,
@@ -7262,7 +8156,9 @@ def run_custom_flow_workflow(
                 aspect_ratio=norm_ratio,
                 image_model=norm_model,
                 video_model=norm_video_model,
+                video_clip_seconds=norm_video_clip_sec,
                 image_output_count=norm_count,
+                flow_voice=norm_flow_voice,
                 step_delay_sec=norm_delay,
                 log_progress=log_progress,
                 check_abort=check_abort,
