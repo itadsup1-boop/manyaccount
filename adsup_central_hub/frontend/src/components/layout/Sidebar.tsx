@@ -160,10 +160,11 @@ const TOOL_GROUPS: ToolGroup[] = [
     color: '#d97706',
     adminOnly: true,
     subItems: [
-      { tabId: 'media', label: 'Quản Lý Kho Media', icon: FolderOpen },
-      { tabId: 'grok', label: 'Phân Tích Motion Grok', icon: BrainCircuit },
-      { tabId: 'outfit', label: 'Outfit & Prompt Editor', icon: Shirt },
-      { tabId: 'queue', label: 'Hàng Chờ Render Queue', icon: PlayCircle },
+      { tabId: 'create', label: 'Cấu Hình & Tạo Video', icon: Shirt },
+      { tabId: 'batch', label: 'Tạo Hàng Loạt (Sheet)', icon: ListChecks },
+      { tabId: 'queue', label: 'Hàng Chờ & Log Realtime', icon: PlayCircle },
+      { tabId: 'outputs', label: 'Thành Phẩm Ảnh & Video', icon: FolderOpen },
+      { tabId: 'chrome', label: 'Quản Lý Trình Duyệt', icon: Monitor },
     ],
   },
   {
