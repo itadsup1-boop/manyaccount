@@ -371,7 +371,7 @@ _LIFE_TOPIC = re.compile(
     r"chung cư|sửa nhà|nhà trọ|chi tiêu|mua sắm|tiết kiệm|việc làm|làng nghề|"
     r"người tốt|việc tốt|thể thao|bóng đá|bóng chuyền|xe máy|ô tô|bảo dưỡng|"
     r"ca sĩ|nghệ sĩ|diễn viên|âm nhạc|điện ảnh|phim việt|sao việt|giải trí|"
-    r"chăm sóc|sức khỏe|làm vườn|đặc sản|ẩm thực|thú cưng|lễ hội|thời trang)\b"
+    r"ngư dân|tàu cá|cứu người|tới giúp|ngắm hoàng hôn|trò chơi|người chơi|bìa các tông|chăm sóc|sức khỏe|làm vườn|đặc sản|ẩm thực|thú cưng|lễ hội|thời trang)\b"
 )
 _EXTRA_PLACES = re.compile(
     r"\b(?:tphcm|tp hcm|tp\. hcm|tp hồ chí minh|hà tĩnh|quảng ninh|quảng nam|quảng ngãi|"
@@ -1151,7 +1151,7 @@ def generated_fields(ai: Mapping[str, Any]) -> dict[str, Any]:
     )}
     for i, beat in enumerate(ai.get("beats") or ()):
         if isinstance(beat, Mapping):
-            for key in ("voice_over", "on_screen_text", "text", "subtitle", "caption", "voice", "narration"):
+            for key in ("voice_over", "on_screen_text", "text", "subtitle", "caption", "voice", "narration", "chapter", "stat_label"):
                 if beat.get(key):
                     fields[f"beats[{i}].{key}"] = beat[key]
     return fields

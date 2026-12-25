@@ -602,6 +602,12 @@ def create_video_from_source_video(
         frame_end_sec=None,
         **kwargs
 ):
+    plan = kwargs.get("editorial_plan")
+    if plan is not None:
+        from shared.core.video.editorial_cut import render_editorial_cut
+
+        return render_editorial_cut(os.path.join(TARGET_VIDEO_FOLDER, output_filename), beats, [title_audio_url, audio_url],
+                                    video=source_video_url, **plan)
     unique_session_id = str(uuid.uuid4())[:8]
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -869,7 +875,7 @@ def create_video_from_source_video(
         show_body_title = (
             bool(studio_mode_cfg.get("body_title_enabled", False))
             if studio_customized
-            else bool(local_c_frame_name)
+            else False
         )
 
         # Facebook-style dynamic frame handling for TikTok. A logo/watermark

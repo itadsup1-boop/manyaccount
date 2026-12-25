@@ -63,7 +63,7 @@ def edit_video_no_frame(
     channel_id=None,
     beats=None,
     preserve_full_source_audio=False,
-    title_on_body=True,
+    title_on_body=False,
     title_text="",
     body_start_sec=0.0,
     intro_overlay_text="",
@@ -81,8 +81,14 @@ def edit_video_no_frame(
     edit_mode_id: str = "",
     source_name: str = "",
     use_smart_layout: bool | None = None,
+    editorial_plan: dict | None = None,
 ):
     """Mode 2: Intro (frame + hook voice/text) -> Body (source video or clean AI voice) -> Concat."""
+    if editorial_plan is not None:
+        from shared.core.video.editorial_cut import render_editorial_cut
+
+        return render_editorial_cut(os.path.join(work_dir, f"final_{job_id}.mp4"), beats,
+                                    [hook_voice_path, body_voice_path], video=source_video, **editorial_plan)
     if use_smart_layout is None:
         use_smart_layout = str(os.environ.get("LEGACY_BLUR_LAYOUT", "0")).strip().lower() not in {
             "1", "true", "yes", "on"

@@ -305,5 +305,61 @@ class TestC03C05C06LayoutSyncAndInspector(unittest.TestCase):
             self.assertEqual(clean.metrics["vague_copy_hits"], [])
 
 
+
+
+class TestEditorialCut(unittest.TestCase):
+    def test_exact_script_across_beats_and_no_overlap(self):
+        from pathlib import Path
+        from shared.core.video.editorial_cut import write_script_captions
+        from shared.core.video.video_qa import verify_audio_subtitle_sync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vi.ass"
+            beats = [{"voice_over": "Sáu chiếc Ford Mustang Mach-E."},
+                     {"voice_over": "Những người khác cũng tới giúp. Đoạn phim dừng ở đó."}]
+            write_script_captions(beats, path, [2.88, 3.2])
+            data = path.read_text()
+            self.assertIn("Mach-E", data)
+            self.assertIn("0:00:02.88", data)
+            self.assertTrue(verify_audio_subtitle_sync(6.08, path)["sync_ok"])
+            self.assertEqual(verify_audio_subtitle_sync(6.08, path)["max_end_sec"], 6.08)
+
+    def test_caption_groups_keep_all_words_and_limit_lines(self):
+        from shared.core.video.editorial_cut import caption_groups
+
+        text = "Chỉ vài giây sau cú ngã, nhiều người đã chạy đến giữa ngã tư."
+        groups = caption_groups(text)
+        self.assertEqual(" ".join(line for group in groups for line in group), text)
+        self.assertTrue(all(len(group) <= 2 and len(" ".join(group).split()) >= 4 for group in groups))
+
+    def test_article_input_is_not_overwritten(self):
+        from pathlib import Path
+        from PIL import Image
+        from shared.core.video.editorial_cut import _panel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "chart.png"
+            chart = Image.new("RGB", (900, 400), "white")
+            chart.paste("red", (0, 0, 15, 400))
+            chart.paste("blue", (885, 0, 900, 400))
+            chart.save(p)
+            original = p.read_bytes()
+            panel = _panel({}, 0, 1, "Nguồn", "Ô tô", p)
+            self.assertEqual(p.read_bytes(), original)
+            self.assertEqual(panel.getpixel((30, 827)), (255, 0, 0))
+            self.assertEqual(panel.getpixel((1047, 827)), (0, 0, 255))
+
+    def test_overlap_blocks_video_qa(self):
+        from pathlib import Path
+        from shared.core.video.video_qa import evaluate_video_qa
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.ass"
+            p.write_text("Dialogue: 0,0:00:01.00,0:00:02.12,Default,,0,0,0,,a\n"
+                         "Dialogue: 0,0:00:02.10,0:00:03.00,Default,,0,0,0,,b\n")
+            result = evaluate_video_qa({}, analysis_log="", decode_ok=True, subtitle_ass_path=str(p))
+            self.assertIn("SUBTITLE_TIMING_INVALID", result.blocking_errors)
+
+
 if __name__ == "__main__":
     unittest.main()

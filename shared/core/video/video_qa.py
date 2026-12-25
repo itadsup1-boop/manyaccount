@@ -191,6 +191,10 @@ def evaluate_video_qa(
     safe_errors: list[str] = []
     safe_warnings: list[str] = []
     if subtitle_ass_path:
+        sync = verify_audio_subtitle_sync(duration, subtitle_ass_path)
+        if not sync["sync_ok"]:
+            blocking.append("SUBTITLE_TIMING_INVALID")
+            warnings.extend(sync["issues"])
         subtitle_result = validate_ass_file(subtitle_ass_path)
         safe_errors.extend(subtitle_result.errors)
         safe_warnings.extend(subtitle_result.warnings)
@@ -575,7 +579,7 @@ def verify_audio_subtitle_sync(
     intervals.sort(key=lambda x: x[0])
     overlaps = 0
     for i in range(1, len(intervals)):
-        if intervals[i][0] < intervals[i - 1][1] - 0.05:
+        if intervals[i][0] < intervals[i - 1][1] - 0.001:
             overlaps += 1
     if overlaps:
         issues.append(f"SUBTITLE_OVERLAP_COUNT:{overlaps}")
