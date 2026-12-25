@@ -25,15 +25,11 @@ TUOITRE_SITE_BASE = "https://tuoitre.vn"
 TUOITRE_CDN_BASE = "https://cdn2.tuoitre.vn"
 
 TUOITRE_VIDEO_FEEDS: list[tuple[str, str]] = [
-    ("/video/moi-nhat.htm", "Mới nhất"),
-    ("/video/tin-nong.htm", "Tin nóng"),
-    ("/video/30s-nong.htm", "30s nóng"),
-    ("/video/the-gioi.htm", "Thế giới"),
-    ("/video/the-thao.htm", "Thể thao"),
+    ("/video/doi-thuong.htm", "Đời thường"),
     ("/video/giai-tri.htm", "Giải trí"),
     ("/video/suc-khoe.htm", "Sức khỏe"),
+    ("/video/the-thao.htm", "Thể thao"),
     ("/video/cong-nghe.htm", "Công nghệ"),
-    ("/video/doi-thuong.htm", "Đời thường"),
 ]
 
 _HEADERS = {

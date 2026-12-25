@@ -396,6 +396,48 @@ def evaluate_competitor_market_fit(
     allowed_c = {str(c).strip().upper() for c in allowed_countries if str(c).strip()}
     allowed_l = {str(l).strip().lower() for l in allowed_languages if str(l).strip()}
 
+    # 0) P0 Mandatory Domestic Life Scope Gate — Scout & KnowledgeHarvester NEVER harvest
+    # political, state-agency, policy, law, fine, court/legal, or non-Vietnam content!
+    from shared.core.editorial.domestic_scope import (
+        evaluate_domestic_life_scope,
+        evaluate_source_category_scope,
+    )
+
+    if src and clean_url:
+        cat_fit = evaluate_source_category_scope(
+            url=clean_url,
+            category=str(src.get("topic") or ""),
+            label=str(src.get("label") or ""),
+            source_type=str(src.get("source_type") or ""),
+        )
+        if not cat_fit.passed:
+            return {
+                "passed": False,
+                "reason": "out_of_domestic_scope_category",
+                "detail": cat_fit.reason,
+                "detected_country": str(src.get("country") or "VN").upper(),
+                "detected_language": str(src.get("language") or "vi").lower(),
+                "detected_domains": [],
+            }
+    if title or text:
+        item_scope = evaluate_domestic_life_scope(
+            title=str(title or ""),
+            body=str(text or "")[:2000],
+            url=clean_url,
+            source_type=str(src.get("source_type") or "scout"),
+            stage="hermes_learning",
+        )
+        if item_scope.decision != "ALLOW":
+            return {
+                "passed": False,
+                "reason": ("outside_vietnam_market" if item_scope.primary_category == "foreign_or_non_vietnam"
+                           else f"out_of_domestic_scope:{item_scope.primary_category}"),
+                "detail": item_scope.reason,
+                "detected_country": str(src.get("country") or "VN").upper(),
+                "detected_language": str(src.get("language") or "vi").lower(),
+                "detected_domains": [],
+            }
+
     # 1) Explicit excluded list_status or blocklist
     list_status = str(src.get("list_status") or "allowed").strip().lower()
     if list_status == "excluded":

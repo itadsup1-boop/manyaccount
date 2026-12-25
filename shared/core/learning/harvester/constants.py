@@ -44,45 +44,45 @@ DEFAULT_ALLOWED_LANGUAGES = ("vi",)
 
 CHANNEL_TOPIC_CONFIG: dict[str, dict[str, Any]] = {
     "Adsupnews": {
-        "default_topic": "thoi_su_doi_song",
+        "default_topic": "doi_song_trong_nuoc",
         "allowed_domains": {
-            "weather", "traffic_law", "automotive", "finance", "real_estate",
-            "beauty_health", "tech_ai", "sports", "showbiz",
+            "weather", "automotive", "finance", "real_estate",
+            "beauty_health", "tech_ai", "sports", "showbiz", "cooking",
         },
-        "disallowed_domains": {"cooking", "gaming"},
+        "disallowed_domains": {"gaming", "traffic_law", "policy_law"},
     },
     "taichinh24444h": {
         "default_topic": "tai_chinh_kinh_doanh",
         "allowed_domains": {"finance", "real_estate", "tech_ai"},
-        "disallowed_domains": {"cooking", "gaming", "showbiz", "sports", "beauty_health", "weather"},
+        "disallowed_domains": {"cooking", "gaming", "showbiz", "sports", "beauty_health", "weather", "traffic_law", "policy_law"},
     },
     "tintucthammy24h": {
         "default_topic": "tham_my_suc_khoe",
         "allowed_domains": {"beauty_health"},
-        "disallowed_domains": {"cooking", "gaming", "sports", "automotive", "traffic_law", "finance", "real_estate"},
+        "disallowed_domains": {"cooking", "gaming", "sports", "automotive", "traffic_law", "policy_law", "finance", "real_estate"},
     },
     "gbn.car.24h": {
         "default_topic": "oto_xe_may",
-        "allowed_domains": {"automotive", "traffic_law", "tech_ai"},
-        "disallowed_domains": {"cooking", "gaming", "showbiz", "beauty_health", "sports"},
+        "allowed_domains": {"automotive", "tech_ai"},
+        "disallowed_domains": {"cooking", "gaming", "showbiz", "beauty_health", "sports", "traffic_law", "policy_law"},
     },
     "adsup_sport": {
         "default_topic": "the_thao_bong_da",
         "allowed_domains": {"sports"},
-        "disallowed_domains": {"cooking", "gaming", "finance", "real_estate", "beauty_health", "automotive"},
+        "disallowed_domains": {"cooking", "gaming", "finance", "real_estate", "beauty_health", "automotive", "traffic_law", "policy_law"},
     },
     "showbiz124h": {
         "default_topic": "giai_tri_showbiz",
         "allowed_domains": {"showbiz"},
-        "disallowed_domains": {"cooking", "gaming", "finance", "real_estate", "automotive", "weather"},
+        "disallowed_domains": {"cooking", "gaming", "finance", "real_estate", "automotive", "weather", "traffic_law", "policy_law"},
     },
     "_global": {
-        "default_topic": "tin_tuc_viet_nam",
+        "default_topic": "doi_song_viet_nam",
         "allowed_domains": {
-            "weather", "traffic_law", "automotive", "finance", "real_estate",
-            "beauty_health", "tech_ai", "sports", "showbiz",
+            "weather", "automotive", "finance", "real_estate",
+            "beauty_health", "tech_ai", "sports", "showbiz", "cooking",
         },
-        "disallowed_domains": {"cooking", "gaming"},
+        "disallowed_domains": {"gaming", "traffic_law", "policy_law"},
     },
 }
 
@@ -180,40 +180,28 @@ _HARVEST_LOCK = threading.RLock()
 
 
 DEFAULT_KNOWLEDGE_SOURCES: tuple[dict[str, Any], ...] = (
-    # Adsupnews — Thời sự, đời sống, pháp luật + Google Trends VN
-    {
-        "channel_id": "Adsupnews",
-        "source_type": "google_trends",
-        "label": "Google Trends Việt Nam (Xu hướng 24h)",
-        "url": "https://trends.google.com/trending/rss?geo=VN",
-        "max_items_per_run": 1,
-        "country": "VN",
-        "language": "vi",
-        "topic": "thoi_su_doi_song",
-        "channel_type": "trend_feed",
-        "priority": 5,
-    },
+    # Adsupnews — Đời sống trong nước, gia đình, du lịch, ẩm thực (P0: loại bỏ Thời sự / Pháp luật)
     {
         "channel_id": "Adsupnews",
         "source_type": "rss",
-        "label": "VnExpress — Thời sự",
-        "url": "https://vnexpress.net/rss/thoi-su.rss",
+        "label": "VnExpress — Đời sống Gia đình",
+        "url": "https://vnexpress.net/rss/gia-dinh.rss",
         "max_items_per_run": 2,
         "country": "VN",
         "language": "vi",
-        "topic": "thoi_su_doi_song",
+        "topic": "doi_song_trong_nuoc",
         "channel_type": "publisher_rss",
         "priority": 5,
     },
     {
         "channel_id": "Adsupnews",
         "source_type": "rss",
-        "label": "Tuổi Trẻ — Pháp luật",
-        "url": "https://tuoitre.vn/rss/phap-luat.rss",
+        "label": "VnExpress — Du lịch & Ẩm thực",
+        "url": "https://vnexpress.net/rss/du-lich.rss",
         "max_items_per_run": 2,
         "country": "VN",
         "language": "vi",
-        "topic": "thoi_su_doi_song",
+        "topic": "doi_song_trong_nuoc",
         "channel_type": "publisher_rss",
         "priority": 4,
     },

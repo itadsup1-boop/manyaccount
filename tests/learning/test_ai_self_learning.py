@@ -329,7 +329,7 @@ class AISelfLearningTests(unittest.TestCase):
                     "do_rules": ["Quy tắc 1", "Quy tắc 2"],
                     "avoid_rules": ["Tránh 1"],
                     "winning_hooks": ["Hook 1"],
-                    "prompt_lessons": ["Bài học 1", "Bài học 2", "Bài học 3", "Bài học 4", "Bài học 5"],
+                    "prompt_lessons": [f"Mở đầu bằng chi tiết cụ thể số {i}" for i in range(1, 6)],
                 },
                 "gemini-2.5-flash",
             )
@@ -421,11 +421,11 @@ class AISelfLearningTests(unittest.TestCase):
         self.assertEqual([v["video_id"] for v in car_kept], ["c1", "c2"])
         self.assertEqual(car_dropped, 2)
 
-        # 3. showbiz124h keeps Hollywood/Chris Hemsworth tie-break, drops legal arrest cases
+        # 3. showbiz124h keeps domestic Vietnamese film BTS, drops legal arrest cases
         sb_kept, sb_dropped = _filter_on_topic_videos(
             "showbiz124h",
             [
-                {"video_id": "s1", "title": "Chris Hemsworth hé lộ bí mật hậu trường phim Hollywood", "views": 699, "source_type": "tiktok"},
+                {"video_id": "s1", "title": "Hậu trường phim điện ảnh Việt Nam gây xúc động cùng dàn diễn viên trẻ", "views": 699, "source_type": "tiktok"},
                 {"video_id": "s2", "title": "Khởi tố, bắt tạm giam giám đốc lừa đảo hàng trăm tỷ đồng", "views": 500, "source_type": "tiktok"},
             ],
             topic_cache={},

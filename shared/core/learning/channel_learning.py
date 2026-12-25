@@ -580,7 +580,13 @@ def load_prompt_learning(
     learning = ChannelLearningStore(resolved_path).get(channel_id)
     if not _is_learning_eligible(learning):
         return []
-    return _extract_active_prompt_lessons(learning)
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    return [
+        lesson
+        for lesson in _extract_active_prompt_lessons(learning)
+        if evaluate_domestic_life_scope(title=lesson, stage="hermes_learning").decision == "ALLOW"
+    ][:MAX_ACTIVE_PROMPT_LESSONS]
 
 
 def load_prompt_learning_bundle(
@@ -603,8 +609,23 @@ def load_prompt_learning_bundle(
         or (isinstance(learning.get("active_rules"), list) and bool(learning.get("active_rules")))
     ):
         return empty
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    def _in_scope_list(items: Iterable[Any], limit: int) -> list[str]:
+        kept: list[str] = []
+        for x in items or ():
+            s = str(x or "").strip()
+            if not s:
+                continue
+            if evaluate_domestic_life_scope(title=s, stage="hermes_learning").decision != "ALLOW":
+                continue
+            kept.append(s)
+            if len(kept) >= limit:
+                break
+        return kept
+
     return {
-        "prompt_lessons": lessons[:MAX_ACTIVE_PROMPT_LESSONS],
-        "winning_hooks": [str(x).strip() for x in (learning.get("winning_hooks") or []) if str(x).strip()][:3],
-        "losing_examples": [str(x).strip() for x in (learning.get("losing_examples") or []) if str(x).strip()][:3],
+        "prompt_lessons": _in_scope_list(lessons, MAX_ACTIVE_PROMPT_LESSONS),
+        "winning_hooks": _in_scope_list(learning.get("winning_hooks") or [], 3),
+        "losing_examples": _in_scope_list(learning.get("losing_examples") or [], 3),
     }

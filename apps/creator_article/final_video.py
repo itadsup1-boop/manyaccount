@@ -523,7 +523,12 @@ def render_final_video(
     concat_path = os.path.join(directory, "final_silent.mp4")
     seg_paths: list[str] = []
     try:
-        seg_paths = render_segment_files(segments, render_dir=render_dir, safe=safe)
+        seg_paths = render_segment_files(
+            segments,
+            render_dir=render_dir,
+            safe=safe,
+            high_quality_intermediate=True,
+        )
         concat_segments(
             seg_paths,
             concat_path,

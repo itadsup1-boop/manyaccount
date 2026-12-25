@@ -563,7 +563,7 @@ class FacebookHookModeTests(unittest.TestCase):
                 "hook": "",
                 "title_tiktok": "",
             },
-            caption="Hình ảnh sóng biển ở Nhật Bản sau khi một cơn bão lớn đổ bộ...… Xem thêm",
+            caption="Hình ảnh sóng biển ở Đà Nẵng sau khi một cơn bão lớn đổ bộ...… Xem thêm",
             channel_id="Adsupnews",
             source_url="https://facebook.com/watch/?v=4414857688756256",
         )
@@ -573,7 +573,7 @@ class FacebookHookModeTests(unittest.TestCase):
         self.assertTrue(prepared.report.passed)
         self.assertEqual(
             prepared.content["hook"],
-            "Hình ảnh sóng biển ở Nhật Bản sau khi một cơn bão lớn đổ bộ",
+            "Hình ảnh sóng biển ở Đà Nẵng sau khi một cơn bão lớn đổ bộ",
         )
         self.assertEqual(prepared.content["script_voice"], "")
         self.assertEqual(prepared.content["beats"], [])
@@ -703,30 +703,36 @@ class FacebookHookModeTests(unittest.TestCase):
     def test_qa_filter_allows_original_source_silence_but_blocks_broken_files(self):
         from apps.creator_facebook.facebook_pipeline.hook_mode import filter_qa_blocking_errors
 
-        # Mode giữ video & âm thanh gốc (Hook + Video gốc): không chặn im lặng / camera đứng hình
+        # A04: WATERMARK_DETECTED và FREEZE_FRAME_DETECTED chưa đối chiếu nguồn KHÔNG được tự bỏ qua
         blocking, downgraded = filter_qa_blocking_errors(
             ("WATERMARK_DETECTED", "LONG_SILENCE_DETECTED", "FREEZE_FRAME_DETECTED", "LOUDNESS_OUT_OF_RANGE"),
             preserve_original_audio=True,
         )
-        self.assertEqual(blocking, [])
-        self.assertEqual(
-            downgraded,
-            ["WATERMARK_DETECTED", "LONG_SILENCE_DETECTED", "FREEZE_FRAME_DETECTED", "LOUDNESS_OUT_OF_RANGE"],
-        )
+        self.assertEqual(blocking, ["WATERMARK_DETECTED", "FREEZE_FRAME_DETECTED"])
+        self.assertEqual(downgraded, ["LONG_SILENCE_DETECTED", "LOUDNESS_OUT_OF_RANGE"])
 
-        # Nhưng lỗi kỹ thuật thật (mất audio / đen khung hình) vẫn bị chặn
+        # Khi đối chiếu nguồn xác nhận nguồn tự tĩnh (source_static_verified=True), FREEZE_FRAME được phép đi tiếp
+        blocking_static, downgraded_static = filter_qa_blocking_errors(
+            ("FREEZE_FRAME_DETECTED", "LONG_SILENCE_DETECTED"),
+            preserve_original_audio=True,
+            source_static_verified=True,
+        )
+        self.assertEqual(blocking_static, [])
+        self.assertEqual(downgraded_static, ["FREEZE_FRAME_DETECTED", "LONG_SILENCE_DETECTED"])
+
+        # Lỗi kỹ thuật thật (mất audio / đen khung hình) luôn bị chặn
         blocking_hard, _ = filter_qa_blocking_errors(
             ("LONG_SILENCE_DETECTED", "AUDIO_MISSING", "BLACK_FRAME_DETECTED"),
             preserve_original_audio=True,
         )
         self.assertEqual(blocking_hard, ["AUDIO_MISSING", "BLACK_FRAME_DETECTED"])
 
-        # Mode Full AI voiceover: LONG_SILENCE_DETECTED vẫn chặn để phát hiện TTS hỏng
+        # Mode Full AI voiceover: cả WATERMARK_DETECTED và LONG_SILENCE_DETECTED đều bị chặn
         blocking_ai, _ = filter_qa_blocking_errors(
             ("WATERMARK_DETECTED", "LONG_SILENCE_DETECTED"),
             preserve_original_audio=False,
         )
-        self.assertEqual(blocking_ai, ["LONG_SILENCE_DETECTED"])
+        self.assertEqual(blocking_ai, ["WATERMARK_DETECTED", "LONG_SILENCE_DETECTED"])
 
 
 class FacebookPerChannelViaTests(unittest.TestCase):

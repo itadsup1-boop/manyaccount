@@ -203,7 +203,7 @@ class FacebookRendererWiringTests(unittest.TestCase):
             with open(final_mp4, "wb") as fh:
                 fh.write(b"mp4")
 
-            fake_qa = SimpleNamespace(blocking_errors=[], to_dict=lambda: {"ok": True})
+            fake_qa = SimpleNamespace(passed=True, final_decision="PASS", blocking_errors=[], to_dict=lambda: {"ok": True})
             lifecycle = MagicMock()
 
             # 1) Untouched mode: no override kwargs injected

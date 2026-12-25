@@ -144,6 +144,24 @@ def prepare_title_only_content(
                 "warning",
             )
         )
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    title_scope = evaluate_domestic_life_scope(
+        title=str(content.get("title_tiktok") or ""),
+        description=caption,
+        url=source_url,
+        source_type="facebook",
+        stage="pre_render",
+    )
+    if title_scope.decision == "REJECT":
+        errors.append(
+            ValidationIssue(
+                "DOMESTIC_SCOPE_REJECTED",
+                title_scope.reason,
+                "title_tiktok",
+                "error",
+            )
+        )
 
     score = max(0, 100 - len(errors) * 40 - len(warnings) * 5)
     report = ContentValidationReport(

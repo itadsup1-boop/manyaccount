@@ -378,24 +378,14 @@ def dispatch_fb_render_and_qa(
                             f"→ Intro che Frame kênh, Body cắt từ {cut_time:.2f}s/{source_dur:.2f}s giữ tiếng gốc"
                         )
                     else:
-                        no_frame_body_frame_path = (
-                            download_asset_safe("frame", source.get("content_frame_path"))
-                            or download_asset_safe("frame", source.get("title_frame_path"))
-                            or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
-                        ) or ""
-                        print(
-                            f"      🖼️ [Hook + Video gốc | FRAME ĐỐI THỦ SUỐT VIDEO] Mốc cắt {cut_time:.2f}s >= 2/3 video "
-                            "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                        raise PipelineStageError(
+                            "rendered", "SOURCE_FRAME_REVIEW",
+                            "Frame nguồn kéo dài, cần duyệt hoặc chọn video sạch.", retryable=False,
                         )
                 else:
-                    no_frame_body_frame_path = (
-                        download_asset_safe("frame", source.get("content_frame_path"))
-                        or download_asset_safe("frame", source.get("title_frame_path"))
-                        or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
-                    ) or ""
-                    print(
-                        "      🖼️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Không rõ mốc mất frame "
-                        "→ phủ Frame thương hiệu cho Body để che frame đối thủ"
+                    raise PipelineStageError(
+                        "rendered", "SOURCE_FRAME_REVIEW",
+                        "Chưa xác định thời điểm kết thúc frame nguồn.", retryable=False,
                     )
 
             no_frame_kwargs: dict[str, Any] = dict(
@@ -426,6 +416,18 @@ def dispatch_fb_render_and_qa(
                 disable_music=no_frame_disable_music,
                 body_frame_path=no_frame_body_frame_path,
             )
+            _src_name_for_credit = str(source.get("source_name") or "").strip()
+            if _src_name_for_credit:
+                import inspect as _inspect
+
+                try:
+                    sig_params = _inspect.signature(edit_no_frame_fn).parameters
+                    if "source_name" in sig_params or any(
+                        p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                    ):
+                        no_frame_kwargs["source_name"] = _src_name_for_credit
+                except (TypeError, ValueError):
+                    pass
             if is_customized:
                 no_frame_kwargs.update(custom_render_kwargs)
                 if custom_render_kwargs.get("enable_subtitles"):
@@ -438,6 +440,11 @@ def dispatch_fb_render_and_qa(
     watermark_still_detected = (
         bool(render_result.get("watermark_detected")) if isinstance(render_result, dict) else False
     )
+    source_credit_already_applied = (
+        bool(render_result.get("source_credit_applied")) if isinstance(render_result, dict) else False
+    )
+    if isinstance(render_result, dict) and render_result.get("review_required"):
+        raise PipelineStageError("rendered", "SOURCE_FRAME_REVIEW", render_result["error"], retryable=False)
     if not final_path or not os.path.exists(final_path):
         render_error = render_result.get("error", "") if isinstance(render_result, dict) else ""
         raise PipelineStageError(
@@ -446,7 +453,7 @@ def dispatch_fb_render_and_qa(
             "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
         )
     source_name = str(source.get("source_name") or "").strip()
-    if source_name:
+    if source_name and not source_credit_already_applied:
         try:
             final_path = apply_source_credit(final_path, source_name)
             print(f"      🏷️ Đã gắn nguồn: {source_name}")
@@ -456,27 +463,57 @@ def dispatch_fb_render_and_qa(
                 "SOURCE_CREDIT_FAILED",
                 f"Không chèn được tên nguồn lên video: {exc}",
             ) from exc
+    elif source_name and source_credit_already_applied:
+        print(f"      🏷️ Đã gộp tên nguồn trong 1 pass encode: {source_name}")
     lifecycle.advance("rendered")
 
+    from shared.core.video.video_qa import compare_source_vs_output_freeze, resolve_qa_upload_decision
+
     subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
-    qa_result = run_video_qa(
+    preserve_orig = bool(hook_then_original or title_only or pass_through)
+    source_video_path = str((dl or {}).get("path") or "")
+    qa_raw = run_video_qa(
         final_path,
         subtitle_ass_path=subtitle_ass_path if os.path.exists(subtitle_ass_path) else "",
         watermark_detected=watermark_still_detected,
+        source_video_path=source_video_path if os.path.exists(source_video_path) else "",
     )
-    real_blocking, downgraded_qa = filter_qa_blocking_errors(
-        qa_result.blocking_errors,
-        preserve_original_audio=(hook_then_original or title_only or pass_through),
+    src_cmp = getattr(qa_raw, "source_comparison", None)
+    if (
+        not src_cmp
+        and getattr(qa_raw, "freeze_intervals", None)
+        and not getattr(qa_raw, "freeze_frame_ok", True)
+        and source_video_path
+    ):
+        src_cmp = compare_source_vs_output_freeze(
+            source_video_path, final_path, getattr(qa_raw, "freeze_intervals", ())
+        )
+    qa_result = resolve_qa_upload_decision(
+        qa_raw,
+        preserve_original_audio=preserve_orig,
+        source_comparison=src_cmp,
     )
-    if real_blocking:
+    if getattr(qa_result, "final_decision", "PASS" if getattr(qa_result, "passed", False) else "REJECT") in {"REVIEW", "REJECT"}:
+        qa_status = "qa_review" if qa_result.final_decision == "REVIEW" else "qa_failed"
+        append_fb_quality_log(
+            "facebook",
+            source.get("source_name", ""),
+            quality_score,
+            qa_status,
+            qa_result.decision_reason,
+            stage=qa_status,
+            item_id=video.get("url", ""),
+            qa=qa_result.to_dict(),
+        )
+        err_code = qa_result.blocking_errors[0] if qa_result.blocking_errors else qa_status.upper()
         raise PipelineStageError(
-            "qa_passed", real_blocking[0], "VideoQA chặn upload: " + ", ".join(real_blocking)
+            "qa_passed",
+            err_code,
+            f"VideoQA ({qa_result.final_decision}): {qa_result.decision_reason}",
         )
-    if downgraded_qa:
-        print(
-            "         ⚠️ Cảnh báo VideoQA (cho phép tiếp tục do đã blur watermark "
-            f"hoặc giữ video/âm thanh gốc): {', '.join(downgraded_qa)}"
-        )
+    if os.environ.get("VIDEO_COMPARE_OUTPUT") == "1":
+        from shared.core.video.ab_inspector import save_render_comparison
+        save_render_comparison(source_video_path, final_path, qa_result, target_tiktok_id)
     lifecycle.advance("qa_passed")
     append_fb_quality_log(
         "facebook",

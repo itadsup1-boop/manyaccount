@@ -74,6 +74,22 @@ def run_pre_download_gates(ctx, candidate: dict, channel: dict, clean_tid: str):
     Returns ``(passed, rights_report)``.
     """
     vid_url = candidate["url"]
+    pre_caption = str(candidate.get("caption") or candidate.get("title") or "").strip()
+
+    # P0 Mandatory Domestic Life Scope Gate (Pre-Download) — runs even with manual_topic_approval / single-channel
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    pre_scope = evaluate_domestic_life_scope(
+        title=pre_caption,
+        description=str(candidate.get("description") or ""),
+        url=vid_url,
+        source_type="tiktok",
+        stage="pre_download",
+    )
+    if pre_scope.decision == "REJECT":
+        ctx.logger.info(f"   ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.reason}")
+        return False, None
+
     source_rank = candidate.get("source_rank", {})
     ctx.logger.info(
         f"   🧭 SourceRanker: {source_rank.get('total_score', 0)}/100 "
@@ -159,6 +175,32 @@ def download_dedup_and_transcribe(
         or candidate.get("title")
         or f"Nguồn TikTok: {vid_url}"
     )
+
+    # P0 Mandatory Domestic Life Scope Gate (Post-Whisper / Pre-Render) — catches hidden OOS in spoken audio or OCR
+    from shared.core.editorial.domestic_scope import (
+        evaluate_domestic_life_scope,
+        extract_onscreen_text_from_video,
+    )
+
+    ocr_text_val = str(candidate.get("ocr_text") or "").strip()
+    unscanned_ocr = False
+    if not ocr_text_val and up_path and os.path.exists(up_path):
+        ocr_text_val, unscanned_ocr = extract_onscreen_text_from_video(up_path)
+    post_scope = evaluate_domestic_life_scope(
+        title=caption,
+        description=str(candidate.get("description") or ""),
+        transcript=whisper_transcript,
+        ocr_text=ocr_text_val,
+        url=vid_url,
+        source_type="tiktok",
+        stage="pre_render",
+        has_unscanned_onscreen_text=unscanned_ocr,
+    )
+    if not post_scope.passed:
+        ctx.logger.info(
+            f"   ⛔ [P0 Phạm vi đời sống - Pre-Render] {post_scope.decision}: {post_scope.reason}"
+        )
+        return {"status": "skip_handled", "scope_decision": post_scope.to_dict()}
 
     try:
         from shared.core.story_dedup import check_duplicate_story

@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from shared.core.safe_zone import validate_ass_file, validate_element_box
 from shared.core.ffmpeg_utils import ffmpeg_command, ffprobe_command
@@ -42,6 +42,12 @@ class VideoQAResult:
     freeze_intervals: tuple[dict[str, float], ...] = ()
     intentional_static_video: bool = False
     watermark_details: dict[str, Any] | None = None
+    raw_decision: str = "PASS"
+    final_decision: str = "PASS"
+    decision_reason: str = ""
+    reviewer: str = "system"
+    defect_timestamps: tuple[dict[str, Any], ...] = ()
+    source_comparison: dict[str, Any] | None = None
 
     @property
     def error_code(self) -> str:
@@ -245,6 +251,44 @@ def evaluate_video_qa(
 
     blocking = list(dict.fromkeys(blocking))
     warnings = list(dict.fromkeys(warnings))
+
+    defect_timestamps: list[dict[str, Any]] = []
+    for iv in freeze_intervals:
+        if _float(iv.get("duration_sec")) >= 3.0:
+            defect_timestamps.append({
+                "code": "FREEZE_FRAME_DETECTED" if _float(iv.get("duration_sec")) >= 8.0 else "FREEZE_FRAME_WARNING",
+                "start_sec": round(_float(iv.get("start_sec")), 3),
+                "end_sec": round(_float(iv.get("end_sec")), 3),
+                "duration_sec": round(_float(iv.get("duration_sec")), 3),
+            })
+    if not watermark_ok:
+        defect_timestamps.append({
+            "code": "WATERMARK_DETECTED",
+            "start_sec": 0.0,
+            "end_sec": round(duration, 3),
+            "details": dict(watermark_details or {}),
+        })
+
+    hard_reject_codes = {
+        "CONTAINER_INVALID", "VIDEO_CODEC_INVALID", "VIDEO_RESOLUTION_INVALID",
+        "VIDEO_ASPECT_RATIO_INVALID", "VIDEO_PIXEL_FORMAT_INVALID", "VIDEO_FPS_INVALID",
+        "AUDIO_MISSING", "AUDIO_CODEC_INVALID", "AUDIO_SAMPLE_RATE_INVALID",
+        "AUDIO_CHANNELS_INVALID", "FFMPEG_DECODE_FAILED", "BLACK_FRAME_DETECTED",
+        "SAFE_ZONE_FAILED",
+    }
+    if not blocking:
+        raw_decision = "PASS"
+        decision_reason = "all_qa_checks_passed"
+    elif any(code in hard_reject_codes for code in blocking):
+        raw_decision = "REJECT"
+        decision_reason = "hard_technical_defect: " + ", ".join(blocking)
+    elif set(blocking) <= {"WATERMARK_DETECTED", "FREEZE_FRAME_DETECTED"}:
+        raw_decision = "REVIEW"
+        decision_reason = "visual_defect_requires_review: " + ", ".join(blocking)
+    else:
+        raw_decision = "REJECT"
+        decision_reason = "blocking_qa_error: " + ", ".join(blocking)
+
     return VideoQAResult(
         container_valid=container_valid,
         video_codec=video_codec,
@@ -273,7 +317,281 @@ def evaluate_video_qa(
         freeze_intervals=freeze_intervals,
         intentional_static_video=bool(intentional_static_video),
         watermark_details=dict(watermark_details or {}),
+        raw_decision=raw_decision,
+        final_decision=raw_decision,
+        decision_reason=decision_reason,
+        reviewer="system",
+        defect_timestamps=tuple(defect_timestamps),
+        source_comparison=None,
     )
+
+
+def compare_source_vs_output_freeze(
+    source_path: str,
+    output_path: str,
+    freeze_intervals: Sequence[Mapping[str, Any]] | tuple[dict[str, float], ...],
+    *,
+    static_mad_threshold: float = 2.0,
+) -> dict[str, Any]:
+    """Compare source and rendered frames across flagged freeze intervals (A04)."""
+    if not source_path or not os.path.isfile(source_path) or not freeze_intervals:
+        return {"checked": False, "source_also_static": False, "intervals": []}
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return {"checked": False, "source_also_static": False, "intervals": []}
+
+    def _mean_mad(path: str, start_s: float, end_s: float) -> float | None:
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            return None
+        try:
+            dur_s = max(0.2, end_s - start_s)
+            times = [start_s + dur_s * f for f in (0.15, 0.5, 0.85)]
+            frames = []
+            for t in times:
+                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t * 1000.0))
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    gray = cv2.cvtColor(cv2.resize(frame, (160, 160)), cv2.COLOR_BGR2GRAY)
+                    frames.append(gray.astype(np.float32))
+            if len(frames) < 2:
+                return None
+            diffs = [float(np.mean(np.abs(frames[i] - frames[i - 1]))) for i in range(1, len(frames))]
+            return round(sum(diffs) / len(diffs), 3)
+        finally:
+            cap.release()
+
+    checked_rows: list[dict[str, Any]] = []
+    all_source_static = True
+    for iv in freeze_intervals:
+        if isinstance(iv, Mapping):
+            s0 = _float(iv.get("start_sec"))
+            dur = _float(iv.get("duration_sec"))
+            s1 = _float(iv.get("end_sec"), s0 + dur)
+            if dur <= 0.0 and s1 > s0:
+                dur = s1 - s0
+        elif isinstance(iv, (tuple, list)) and len(iv) >= 2:
+            s0 = _float(iv[0])
+            s1 = _float(iv[1])
+            dur = max(0.0, s1 - s0)
+        else:
+            continue
+        if dur < 3.0:
+            continue
+        src_mad = _mean_mad(source_path, s0, s1)
+        out_mad = _mean_mad(output_path, s0, s1) if output_path and os.path.isfile(output_path) else None
+        src_static = src_mad is not None and src_mad <= static_mad_threshold
+        if not src_static:
+            all_source_static = False
+        checked_rows.append({
+            "start_sec": round(s0, 3),
+            "end_sec": round(s1, 3),
+            "source_mad": src_mad,
+            "output_mad": out_mad,
+            "source_also_static": src_static,
+        })
+    verified = bool(checked_rows) and all_source_static
+    return {
+        "checked": bool(checked_rows),
+        "source_also_static": verified,
+        "source_static_verified": verified,
+        "intervals": checked_rows,
+    }
+
+
+def upload_verdict(result: Any, declared: str = "") -> str:
+    """Check the resolved verdict without reinterpreting source-specific exemptions."""
+    explicit = str(declared or "").strip().upper()
+    if result is None:
+        return "REJECT" if explicit == "REJECT" else "REVIEW"
+    get = result.get if isinstance(result, Mapping) else lambda k, default=None: getattr(result, k, default)
+    verdict = str(get("final_decision", "") or "").strip().upper()
+    passed = get("passed")
+    if explicit and verdict != explicit:
+        return "REVIEW"
+    if verdict == "REJECT" and passed is not True:
+        return "REJECT"
+    if verdict != "PASS" or passed is not True or get("blocking_errors"):
+        return "REVIEW"
+    return "PASS"
+
+
+def resolve_qa_upload_decision(
+    qa_result: VideoQAResult,
+    *,
+    preserve_original_audio: bool = False,
+    source_comparison: Mapping[str, Any] | None = None,
+    reviewer: str = "system",
+) -> VideoQAResult:
+    """Separate raw VideoQA outcome from upload gate decision (PASS / REVIEW / REJECT)."""
+    blocking = list(getattr(qa_result, "blocking_errors", ()) or ())
+    warnings = list(getattr(qa_result, "warnings", ()) or ())
+    src_cmp = (
+        dict(source_comparison)
+        if isinstance(source_comparison, Mapping)
+        else getattr(qa_result, "source_comparison", None)
+    )
+    src_static_verified = bool(
+        isinstance(src_cmp, Mapping)
+        and (src_cmp.get("source_also_static") or src_cmp.get("source_static_verified"))
+    )
+
+    hard_reject_codes = {
+        "CONTAINER_INVALID", "VIDEO_CODEC_INVALID", "VIDEO_RESOLUTION_INVALID",
+        "VIDEO_ASPECT_RATIO_INVALID", "VIDEO_PIXEL_FORMAT_INVALID", "VIDEO_FPS_INVALID",
+        "AUDIO_MISSING", "AUDIO_CODEC_INVALID", "AUDIO_SAMPLE_RATE_INVALID",
+        "AUDIO_CHANNELS_INVALID", "FFMPEG_DECODE_FAILED", "BLACK_FRAME_DETECTED",
+        "SAFE_ZONE_FAILED",
+    }
+    audio_orig_ok_codes = {"LONG_SILENCE_DETECTED", "LOUDNESS_OUT_OF_RANGE", "LOUDNESS_UNMEASURABLE"}
+
+    remaining_reject: list[str] = []
+    review_codes: list[str] = []
+    for code in blocking:
+        if code in hard_reject_codes:
+            remaining_reject.append(code)
+        elif code == "WATERMARK_DETECTED":
+            review_codes.append(code)
+        elif code == "FREEZE_FRAME_DETECTED":
+            if src_static_verified or qa_result.intentional_static_video:
+                warnings.append("SOURCE_CONFIRMED_STATIC_SHOT")
+            elif isinstance(src_cmp, Mapping) and src_cmp.get("checked") and not src_static_verified:
+                remaining_reject.append("RENDER_FREEZE_INTRODUCED")
+            else:
+                review_codes.append(code)
+        elif code in audio_orig_ok_codes and preserve_original_audio:
+            warnings.append(f"ORIGINAL_AUDIO_NOTE:{code}")
+        else:
+            remaining_reject.append(code)
+
+    if not blocking and (getattr(qa_result, "passed", None) is not True
+                         or getattr(qa_result, "final_decision", "PASS") != "PASS"):
+        review_codes.append("INCONSISTENT_QA")
+    if remaining_reject:
+        final_decision = "REJECT"
+        reason = "Chặn upload do lỗi QA nghiêm trọng: " + ", ".join(remaining_reject)
+    elif review_codes:
+        final_decision = "REVIEW"
+        reason = "Chuyển hàng chờ duyệt QA trước khi upload: " + ", ".join(review_codes)
+    else:
+        final_decision = "PASS"
+        reason = "Đạt chuẩn QA để upload."
+
+    if not isinstance(qa_result, VideoQAResult):
+        try:
+            qa_result.final_decision = final_decision
+            qa_result.decision_reason = reason
+            qa_result.reviewer = reviewer
+            qa_result.source_comparison = src_cmp
+            if final_decision == "PASS":
+                qa_result.passed = True
+        except Exception:
+            pass
+        return qa_result
+
+    return VideoQAResult(
+        container_valid=qa_result.container_valid,
+        video_codec=qa_result.video_codec,
+        resolution=qa_result.resolution,
+        aspect_ratio=qa_result.aspect_ratio,
+        pixel_format=qa_result.pixel_format,
+        fps=qa_result.fps,
+        audio_codec=qa_result.audio_codec,
+        audio_sample_rate=qa_result.audio_sample_rate,
+        audio_channels=qa_result.audio_channels,
+        decode_ok=qa_result.decode_ok,
+        safe_zone_ok=qa_result.safe_zone_ok,
+        black_frame_ok=qa_result.black_frame_ok,
+        freeze_frame_ok=qa_result.freeze_frame_ok,
+        silence_ok=qa_result.silence_ok,
+        loudness_ok=qa_result.loudness_ok,
+        watermark_ok=qa_result.watermark_ok,
+        passed=final_decision == "PASS",
+        blocking_errors=() if final_decision == "PASS" else qa_result.blocking_errors,
+        warnings=tuple(dict.fromkeys(warnings)),
+        duration=qa_result.duration,
+        integrated_lufs=qa_result.integrated_lufs,
+        max_black_seconds=qa_result.max_black_seconds,
+        max_freeze_seconds=qa_result.max_freeze_seconds,
+        max_silence_seconds=qa_result.max_silence_seconds,
+        freeze_intervals=qa_result.freeze_intervals,
+        intentional_static_video=qa_result.intentional_static_video,
+        watermark_details=qa_result.watermark_details,
+        raw_decision=qa_result.raw_decision,
+        final_decision=final_decision,
+        decision_reason=reason,
+        reviewer=reviewer,
+        defect_timestamps=qa_result.defect_timestamps,
+        source_comparison=src_cmp,
+    )
+
+
+def verify_audio_subtitle_sync(
+    video_duration_sec: float,
+    subtitle_ass_path: str,
+    *,
+    max_tail_overshoot_sec: float = 0.35,
+) -> dict[str, Any]:
+    """C03: Validate ASS subtitle dialogue timestamps against video/audio duration."""
+    if not subtitle_ass_path or not os.path.isfile(subtitle_ass_path):
+        return {
+            "checked": False,
+            "sync_ok": True,
+            "dialogue_count": 0,
+            "issues": [],
+            "max_end_sec": 0.0,
+        }
+
+    def _parse_ass_ts(ts: str) -> float:
+        parts = str(ts or "").strip().split(":")
+        if len(parts) != 3:
+            return -1.0
+        try:
+            return int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
+        except ValueError:
+            return -1.0
+
+    issues: list[str] = []
+    intervals: list[tuple[float, float]] = []
+    try:
+        with open(subtitle_ass_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.startswith("Dialogue:"):
+                    continue
+                cols = line.split(",", 9)
+                if len(cols) < 3:
+                    continue
+                s0 = _parse_ass_ts(cols[1])
+                s1 = _parse_ass_ts(cols[2])
+                if s0 < 0 or s1 <= s0:
+                    issues.append(f"INVALID_INTERVAL:{cols[1]}->{cols[2]}")
+                    continue
+                intervals.append((s0, s1))
+    except OSError:
+        return {"checked": False, "sync_ok": False, "dialogue_count": 0, "issues": ["ASS_READ_ERROR"], "max_end_sec": 0.0}
+
+    intervals.sort(key=lambda x: x[0])
+    overlaps = 0
+    for i in range(1, len(intervals)):
+        if intervals[i][0] < intervals[i - 1][1] - 0.05:
+            overlaps += 1
+    if overlaps:
+        issues.append(f"SUBTITLE_OVERLAP_COUNT:{overlaps}")
+
+    max_end = max((e for _, e in intervals), default=0.0)
+    if video_duration_sec > 0 and max_end > (video_duration_sec + max_tail_overshoot_sec):
+        issues.append(f"SUBTITLE_EXCEEDS_DURATION:{max_end:.2f}s>{video_duration_sec:.2f}s")
+
+    return {
+        "checked": True,
+        "sync_ok": len(issues) == 0,
+        "dialogue_count": len(intervals),
+        "overlap_count": overlaps,
+        "max_end_sec": round(max_end, 3),
+        "issues": issues,
+    }
 
 
 def run_video_qa(
@@ -284,6 +602,7 @@ def run_video_qa(
     watermark_detected: bool = False,
     watermark_details: Mapping[str, Any] | None = None,
     intentional_static_video: bool = False,
+    source_video_path: str = "",
     timeout: int = 300,
 ) -> VideoQAResult:
     if not video_path or not os.path.exists(video_path):
@@ -313,7 +632,7 @@ def run_video_qa(
     except (OSError, subprocess.TimeoutExpired) as exc:
         analysis_log = str(exc)
         decode_ok = False
-    return evaluate_video_qa(
+    qa = evaluate_video_qa(
         probe,
         analysis_log=analysis_log,
         decode_ok=decode_ok,
@@ -323,3 +642,7 @@ def run_video_qa(
         watermark_details=watermark_details,
         intentional_static_video=intentional_static_video,
     )
+    if source_video_path and qa.freeze_intervals and not qa.freeze_frame_ok:
+        src_cmp = compare_source_vs_output_freeze(source_video_path, video_path, qa.freeze_intervals)
+        return resolve_qa_upload_decision(qa, source_comparison=src_cmp)
+    return qa

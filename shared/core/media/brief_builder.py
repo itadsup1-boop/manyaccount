@@ -90,9 +90,8 @@ def _detect_country_and_location(
         elif foreign_country:
             country = foreign_country
         else:
-            # Vietnamese text defaults to Vietnam news context
-            has_vn_diacritic = _strip_accents(combined) != combined
-            country = "Vietnam" if has_vn_diacritic else "Vietnam"
+            # A03: Do NOT infer country/Vietnam solely from Vietnamese language/diacritics.
+            country = "global"
 
     # Normalize country alias
     c_norm = _norm_lower(country)
@@ -106,6 +105,8 @@ def _detect_country_and_location(
             location = vn_location
         elif foreign_loc and country == foreign_country:
             location = foreign_loc
+        elif country == "global":
+            location = "không xác định"
         else:
             location = _COUNTRY_TO_VI.get(country.lower(), country)
 

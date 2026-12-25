@@ -53,6 +53,19 @@ def retry_pending_sheet_results(ctx, sheet_url: str, state: dict) -> int:
         if not row or not drive_link:
             remaining.append(item)
             continue
+        from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+        pending_scope = evaluate_domestic_life_scope(
+            title=str(item.get("title") or item.get("title_key") or ""),
+            url=str(item.get("candidate_url") or item.get("source_url") or ""),
+            source_type="tiktok",
+            stage="pre_publish",
+        )
+        if pending_scope.decision == "REJECT":
+            ctx.logger.warning(
+                f"⛔ [P0 Hàng đợi cũ] Chặn ghi bù dòng {row} vì ngoài phạm vi đời sống trong nước: {pending_scope.reason}"
+            )
+            continue
         if persist_drive_link_to_sheet(sheet_url, row, drive_link, sheet_name=item_sheet_name):
             candidate_url = str(item.get("candidate_url") or "").strip()
             title_key = str(item.get("title_key") or "").strip()
@@ -156,8 +169,50 @@ def upload_and_publish_video(
     quality_score: int,
     state: dict,
     mark_candidate_handled,
+    content_id: str = "",
+    have_frame_ai: bool | None = None,
+    have_frame_opencv: bool | None = None,
+    frame_intervals: list[list[float]] | None = None,
 ) -> None:
     """Upload MP4 to Drive, persist Sheet link with outbox recovery, record vectors/ledger & notify."""
+    from shared.core.production_ledger import make_stable_content_id
+    from shared.core.video.video_qa import upload_verdict
+
+    qa_decision = upload_verdict(qa_result)
+    if qa_decision != "PASS":
+        raise PipelineStageError(
+            "qa_passed", f"VIDEO_QA_{qa_decision}",
+            f"VideoQA ({qa_decision}) chặn upload tại publish_stage.",
+            retryable=False,
+        )
+
+    # P0 Mandatory Domestic Life Scope Gate (Final Pre-Publish)
+    from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
+
+    final_scope = evaluate_final_publish_scope(
+        ai_result=ai_result,
+        title=str(row_data.get("title_text") or ""),
+        caption=caption,
+        transcript=whisper_transcript,
+        ocr_text=str(candidate.get("ocr_text") or ""),
+        video_path=final_path,
+        url=vid_url,
+        source_type="tiktok",
+    )
+    if not final_scope.passed:
+        raise PipelineStageError(
+            "qa_passed",
+            f"DOMESTIC_SCOPE_{final_scope.decision}",
+            f"P0 Phạm vi đời sống ({final_scope.decision}) chặn tự động đăng: {final_scope.reason}",
+            retryable=False,
+        )
+
+    resolved_content_id = str(content_id or "").strip() or make_stable_content_id(
+        channel_id=target_tid,
+        source_type="tiktok",
+        source_url=vid_url,
+        title=str(ai_result.get("title_tiktok") or row_data.get("title_text") or ""),
+    )
     try:
         drv_link = upload_video_to_drive(final_path, folder_id=folder_id)
     except Exception as error:
@@ -173,6 +228,9 @@ def upload_and_publish_video(
         "uploaded",
         stage="uploaded",
         item_id=vid_url,
+        content_id=resolved_content_id,
+        channel_id=target_tid,
+        source_type="tiktok",
         qa=qa_result.to_dict(),
     )
 
@@ -250,7 +308,20 @@ def upload_and_publish_video(
             tone=str(ai_result.get("tone") or ""),
             music_mood=str(ai_result.get("music_mood") or ""),
             edit_mode="full_ai_voiceover",
-            have_frame=bool(ai_result.get("have_frame", False)),
+            have_frame=bool(
+                have_frame_opencv
+                if have_frame_opencv is not None
+                else (have_frame_ai if have_frame_ai is not None else ai_result.get("have_frame", False))
+            ),
+            have_frame_ai=(
+                bool(have_frame_ai)
+                if have_frame_ai is not None
+                else bool(ai_result.get("have_frame", False))
+            ),
+            have_frame_opencv=have_frame_opencv,
+            frame_intervals=frame_intervals,
+            content_id=resolved_content_id,
+            publish_status="uploaded",
             duration_sec=float(getattr(qa_result, "duration", 0.0) or 0.0),
             drive_link=str(drv_link or ""),
             sheet_row=row_data.get("row"),

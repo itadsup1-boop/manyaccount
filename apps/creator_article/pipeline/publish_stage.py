@@ -35,6 +35,39 @@ def upload_and_publish_article(
     prod_job_id: str = "",
 ) -> bool:
     """Upload final MP4 to Drive, write Google Sheet row + link, record dedup & ledger."""
+    from shared.core.video.video_qa import upload_verdict
+    verdict = upload_verdict(qa_result)
+    if verdict != "PASS":
+        raise PipelineStageError("qa_passed", f"VIDEO_QA_{verdict}", "QA chưa đạt", retryable=False)
+
+    # P0 Mandatory Domestic Life Scope Gate (Final Pre-Publish)
+    from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
+
+    final_scope = evaluate_final_publish_scope(
+        ai_result=ai_result,
+        title=art_title,
+        description=art_content,
+        video_path=output_video_path,
+        url=article_url,
+        source_type="article",
+    )
+    if not final_scope.passed:
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "domestic_scope_publish",
+            "failed",
+            normalize_url_fn=normalize_article_url,
+            message=final_scope.reason,
+            metadata={"scope_decision": final_scope.to_dict()},
+        )
+        raise PipelineStageError(
+            "qa_passed",
+            f"DOMESTIC_SCOPE_{final_scope.decision}",
+            f"P0 Phạm vi đời sống ({final_scope.decision}) chặn tự động đăng bài báo: {final_scope.reason}",
+            retryable=False,
+        )
+
     trace_pipeline_step(
         id_tiktok, article_url, "upload", "started", normalize_url_fn=normalize_article_url
     )

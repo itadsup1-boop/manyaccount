@@ -708,12 +708,21 @@ def render_segment_files(
     *,
     render_dir: str,
     safe: Mapping[str, int],
+    high_quality_intermediate: bool = False,
 ) -> list[str]:
     """Render tuần tự từng beat thành seg_XXX.mp4; trả về danh sách đường dẫn."""
 
     paths: list[str] = []
     for index, segment in enumerate(segments):
-        paths.append(_render_segment(segment, index=index, render_dir=render_dir, safe=safe))
+        paths.append(
+            _render_segment(
+                segment,
+                index=index,
+                render_dir=render_dir,
+                safe=safe,
+                high_quality_intermediate=high_quality_intermediate,
+            )
+        )
     return paths
 
 
@@ -804,19 +813,28 @@ def _still_chain(motion: str, num_frames: int, crop_mode: str = "cover_9_16_cent
             "[bg_blur][fg_fit]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30"
         )
     if motion == "slow_pull_out":
-        scale = f"scale=w='1242-108*n/{num_frames}':h='2208-192*n/{num_frames}':eval=frame"
+        # C05 bugfix: preserve source aspect ratio (never stretch 16:9/4:3 photos vertically!)
+        scale = (
+            "scale=1242:2208:force_original_aspect_ratio=increase,"
+            f"crop=1242:2208:x='(iw-1242)/2':y='(ih-2208)/2',"
+            f"scale=w='1242-108*n/{num_frames}':h='2208-192*n/{num_frames}':eval=frame:flags=lanczos"
+        )
         x_expr = "(iw-1080)/2"
     elif motion == "pan_left":
-        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = f"(iw-1080)*(1-n/{num_frames})"
     elif motion == "pan_right":
-        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = f"(iw-1080)*n/{num_frames}"
     elif motion == "static":
-        scale = "scale=1080:1920:force_original_aspect_ratio=increase"
+        scale = "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = "(iw-1080)/2"
     else:
-        scale = f"scale=w='1134+108*n/{num_frames}':h='2016+192*n/{num_frames}':eval=frame"
+        scale = (
+            "scale=1242:2208:force_original_aspect_ratio=increase,"
+            f"crop=1242:2208:x='(iw-1242)/2':y='(ih-2208)/2',"
+            f"scale=w='1134+108*n/{num_frames}':h='2016+192*n/{num_frames}':eval=frame:flags=lanczos"
+        )
         x_expr = "(iw-1080)/2"
     return f"{scale},crop=1080:1920:x='{x_expr}':y='{y_expr}',setsar=1,fps=30"
 
@@ -842,6 +860,7 @@ def _render_segment(
     index: int,
     render_dir: str,
     safe: Mapping[str, int],
+    high_quality_intermediate: bool = False,
 ) -> str:
     """Render một segment theo visual_plan (crop_mode, camera_motion, caption_zone). Trả về đường dẫn mp4."""
 
@@ -936,10 +955,17 @@ def _render_segment(
     else:
         filter_complex = f"{video_chain};[vbase]format=yuv420p[vout]"
 
+    # C03: When rendering intermediates for final_video.py, use visually lossless fast CRF 12
+    # so final delivery suffers only 1 lossy compression generation instead of double lossy encode.
+    seg_encode_args = (
+        ["-c:v", "libx264", "-crf", "12", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+        if high_quality_intermediate
+        else list(FINAL_VIDEO_ARGS)
+    )
     args += [
         "-filter_complex", filter_complex,
         "-map", "[vout]",
-        *FINAL_VIDEO_ARGS,
+        *seg_encode_args,
         "-t", f"{duration:.3f}",
         "-an",
         *CLEAN_METADATA_ARGS,

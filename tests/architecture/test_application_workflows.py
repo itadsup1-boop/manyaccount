@@ -175,10 +175,17 @@ class TestApplicationWorkflows(unittest.TestCase):
             notifier=notifier,
             job_service=self.job_service,
         )
+        from unittest.mock import patch
+        scan = patch("shared.core.editorial.domestic_scope.extract_onscreen_text_from_video",
+                     return_value=("", False))
+        scan.start()
+        self.addCleanup(scan.stop)
         res = wf.publish_rendered_video(
             PublishRenderedVideoCommand(
                 local_video_path="/tmp/fake.mp4",
-                ai_result={"hook": "Tin publish", "script_voice": "Nội dung"},
+                ai_result={"hook": "Giá rau ở chợ Hà Nội", "script_voice": "Bữa cơm gia đình"},
+                qa_decision="PASS",
+                qa_result={"final_decision": "PASS", "passed": True},
                 source_url="https://vnexpress.net/demo",
                 channel_id="Adsupnews",
                 job_id=job_id,

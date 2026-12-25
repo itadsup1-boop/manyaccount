@@ -31,6 +31,7 @@ from apps.creator_vnego.dt360_crawler import crawl_dt360_feed
 from apps.creator_vnego.tuoitre_crawler import crawl_tuoitre_video_feed
 from apps.creator_vnego.vnego_crawler import crawl_vnego_feeds
 from apps.creator_vnego.vnego_downloader import download_vnego_video
+from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 from shared.core.story_dedup import check_duplicate_story
 from shared.core.video_vector_dedup import check_duplicate_video_vector
 from shared.modules.whisper_transcriber import extract_transcript_from_media
@@ -160,6 +161,14 @@ def preview_vnego_candidates(config: dict[str, Any] | None = None) -> list[dict[
     for item in items:
         seen = is_vnego_seen(item.get("vid", ""), item.get("aid", ""), item.get("url", ""))
         desc = str(item.get("description") or "").strip()
+        scope_dec = evaluate_domestic_life_scope(
+            title=item.get("title", ""),
+            description=desc,
+            category=item.get("category", ""),
+            url=item.get("url", ""),
+            source_type="vnego",
+            stage="preview",
+        )
         story_dup = check_duplicate_story(
             title=item.get("title", ""),
             body=desc or item.get("title", ""),
@@ -177,6 +186,9 @@ def preview_vnego_candidates(config: dict[str, Any] | None = None) -> list[dict[
         if seen:
             status = "already_done"
             skip_reason = "Đã xử lý trước đó trong lịch sử VNE-GO"
+        elif not scope_dec.passed:
+            status = "scope_review" if scope_dec.decision == "REVIEW" else "scope_rejected"
+            skip_reason = scope_dec.reason
         elif story_dup.is_duplicate:
             status = "duplicate_story"
             skip_reason = f"Trùng tin với bài đã làm: {story_dup.matched_title[:70]}"
@@ -189,10 +201,11 @@ def preview_vnego_candidates(config: dict[str, Any] | None = None) -> list[dict[
                 **item,
                 "status": status,
                 "skip_reason": skip_reason,
-                "routed_channel": route.get("channel_id", ""),
+                "scope_decision": scope_dec.to_dict(),
+                "routed_channel": "" if not scope_dec.passed else route.get("channel_id", ""),
                 "route_confidence": route.get("confidence", 0.0),
                 "route_method": route.get("method", ""),
-                "route_reason": route.get("reason", ""),
+                "route_reason": scope_dec.reason if not scope_dec.passed else route.get("reason", ""),
             }
         )
     return results
@@ -260,6 +273,30 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
             stats["skipped"] += 1
             continue
 
+        # Lớp 2.5 (P0 Phạm vi bắt buộc): Lọc tiêu đề & mô tả trước khi tải — chỉ tin đời sống trong nước
+        pre_scope = evaluate_domestic_life_scope(
+            title=title,
+            description=desc,
+            category=category,
+            url=url,
+            source_type="vnego",
+            stage="pre_download",
+        )
+        if (not pre_scope.passed) and (
+            pre_scope.decision == "REJECT"
+            or pre_scope.primary_category != "insufficient_evidence"
+        ):
+            print(f"   ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.decision}: {pre_scope.reason}")
+            record_vnego_history({
+                **item,
+                "status": "scope_review" if pre_scope.decision == "REVIEW" else "scope_rejected",
+                "routed_channel": "",
+                "route_reason": pre_scope.reason,
+                "scope_decision": pre_scope.to_dict(),
+            })
+            stats["skipped"] += 1
+            continue
+
         # Lớp 3: Tải MP4 HD từ HLS .m3u8
         dl = download_vnego_video(item, dl_dir)
         if not dl:
@@ -284,6 +321,29 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
             # Bước 5: Bóc tách thoại Whisper để đọc hiểu sâu nội dung trước khi xếp kênh
             print("   🎙️ Bóc tách lời thoại Whisper để phân tích nội dung & chọn kênh...")
             transcript = extract_transcript_from_media(dl["path"], model_name="base", language="vi") or ""
+
+            # Bước 5.5 (P0 Phạm vi bắt buộc): Kiểm tra lại toàn văn + lời thoại + OCR trước khi dựng
+            post_scope = evaluate_domestic_life_scope(
+                title=title,
+                description=desc,
+                transcript=transcript,
+                ocr_text=str(item.get("ocr_text") or ""),
+                category=category,
+                url=url,
+                source_type="vnego",
+                stage="pre_render",
+            )
+            if not post_scope.passed:
+                print(f"   ⛔ [P0 Phạm vi đời sống - Pre-Render] {post_scope.decision}: {post_scope.reason}")
+                record_vnego_history({
+                    **item,
+                    "status": "scope_review" if post_scope.decision == "REVIEW" else "scope_rejected",
+                    "routed_channel": "",
+                    "route_reason": post_scope.reason,
+                    "scope_decision": post_scope.to_dict(),
+                })
+                stats["skipped"] += 1
+                continue
 
             # Bước 6: Phân loại & xếp kênh tự động
             route = route_vnego_video(

@@ -280,6 +280,10 @@ def run_worker_process(account_id: str) -> None:
                     quality_score=quality_score,
                     state=state,
                     mark_candidate_handled=mark_candidate_handled,
+                    content_id=rendered.get("content_id", ""),
+                    have_frame_ai=rendered.get("have_frame_ai"),
+                    have_frame_opencv=rendered.get("have_frame_opencv"),
+                    frame_intervals=rendered.get("frame_intervals"),
                 )
                 processed_count += 1
 

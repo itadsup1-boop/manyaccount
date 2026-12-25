@@ -62,12 +62,45 @@ def _resolve_font(font_path: str = "") -> str:
     raise SourceCreditError("SOURCE_CREDIT_FONT_MISSING")
 
 
+def build_source_credit_drawtext_filter(
+    source_name: str,
+    text_file_path: str,
+    *,
+    font_path: str = "",
+    x: int | None = None,
+    y: int | None = None,
+    fontsize: int = 34,
+) -> str:
+    """Build a reusable FFmpeg drawtext node for fusing source credit inside a single encode pass (C03/C05)."""
+    credit_text = format_source_credit(source_name)
+    if not credit_text:
+        return ""
+    resolved_font = _resolve_font(font_path)
+    os.makedirs(os.path.dirname(os.path.abspath(text_file_path)), exist_ok=True)
+    with open(text_file_path, "w", encoding="utf-8") as handle:
+        handle.write(credit_text)
+    pos_x = int(SOURCE_CREDIT_BOX["x"] if x is None else x)
+    pos_y = int(SOURCE_CREDIT_BOX["y"] if y is None else y)
+    return (
+        "drawtext="
+        f"fontfile='{_filter_path(resolved_font)}':"
+        f"textfile='{_filter_path(text_file_path)}':"
+        "expansion=none:reload=0:"
+        f"fontcolor=white:fontsize={int(fontsize)}:"
+        "bordercolor=black@0.90:borderw=1:"
+        "box=1:boxcolor=black@0.58:boxborderw=10:"
+        f"x={pos_x}:y={pos_y}:fix_bounds=1"
+    )
+
+
 def apply_source_credit(
     video_path: str,
     source_name: str,
     *,
     output_path: str = "",
     font_path: str = "",
+    x: int | None = None,
+    y: int | None = None,
     timeout: int = 600,
 ) -> str:
     """Burn ``Nguồn: {source_name}`` into the final MP4.
@@ -83,7 +116,6 @@ def apply_source_credit(
     if not video_path or not os.path.isfile(video_path):
         raise SourceCreditError("SOURCE_CREDIT_INPUT_MISSING")
 
-    resolved_font = _resolve_font(font_path)
     final_path = os.path.abspath(output_path or video_path)
     output_dir = os.path.dirname(final_path) or os.path.dirname(os.path.abspath(video_path))
     os.makedirs(output_dir, exist_ok=True)
@@ -101,18 +133,14 @@ def apply_source_credit(
             dir=output_dir,
             delete=False,
         ) as handle:
-            handle.write(credit_text)
             text_file = handle.name
 
-        drawtext = (
-            "drawtext="
-            f"fontfile='{_filter_path(resolved_font)}':"
-            f"textfile='{_filter_path(text_file)}':"
-            "expansion=none:reload=0:"
-            "fontcolor=white:fontsize=34:"
-            "bordercolor=black@0.90:borderw=1:"
-            "box=1:boxcolor=black@0.55:boxborderw=10:"
-            f"x={SOURCE_CREDIT_BOX['x']}:y={SOURCE_CREDIT_BOX['y']}:fix_bounds=1"
+        drawtext = build_source_credit_drawtext_filter(
+            source_name,
+            text_file,
+            font_path=font_path,
+            x=x,
+            y=y,
         )
         cmd = ffmpeg_command(
             "-hide_banner",

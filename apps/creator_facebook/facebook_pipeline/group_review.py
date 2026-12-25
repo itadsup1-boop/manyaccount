@@ -64,6 +64,7 @@ def stage_group_review(
     final_path: str,
     *,
     record_id: str | None = None,
+    qa_result: dict[str, Any] | None = None,
     review_root: Path = REVIEW_ROOT,
 ) -> str:
     """Di chuyển MP4 hoàn chỉnh vào kho bền vững rồi tạo/cập nhật hàng chờ duyệt."""
@@ -92,6 +93,9 @@ def stage_group_review(
     shutil.move(str(source_path), str(destination))
     payload = {
         "ai_result": ai_result,
+        "qa_result": qa_result,
+        "ocr_text": download.get("ocr_text") or video.get("ocr_text") or "",
+        "transcript": video.get("pre_transcript") or download.get("whisper_transcript") or "",
         "video_url": video.get("url", ""),
         "video_id": video.get("video_id", ""),
         "source_name": source.get("source_name", ""),
@@ -204,7 +208,28 @@ def approve_group_review(
         raise ValueError("Không tìm thấy video chờ duyệt.")
     if record.get("status") not in {PENDING_REVIEW, UPLOAD_FAILED}:
         raise ValueError("Video không còn ở trạng thái có thể duyệt.")
+    payload = record.get("review_payload") or {}
+    ai_result = payload.get("ai_result") or {}
+    from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
+
+    from shared.core.video.video_qa import upload_verdict
+    if upload_verdict(payload.get("qa_result")) != "PASS":
+        raise ValueError("Video cần kiểm tra lại QA trước khi duyệt.")
     video_path = get_group_review_video_path(client, review_id, review_root)
+    scope_dec = evaluate_final_publish_scope(
+        video_path=str(video_path),
+        ocr_text=str(payload.get("ocr_text") or ""),
+        transcript=str(payload.get("transcript") or ""),
+        ai_result=ai_result,
+        title=str(record.get("ai_title") or ""),
+        caption=str(record.get("caption") or ""),
+        url=str(record.get("original_url") or payload.get("video_url") or ""),
+        source_type="facebook_group",
+        is_community_source=True,
+        verified_story=True,  # Operator explicitly clicked approve, still hard-block REJECT topics!
+    )
+    if not scope_dec.passed:
+        raise ValueError(f"Chặn xuất bản theo quy tắc P0 đời sống trong nước: {scope_dec.reason}")
     _claim_review(client, record)
 
     if upload_fn is None:

@@ -105,6 +105,47 @@ def generate_and_validate_article_script(
         repair_status = "đạt" if prepared_content.repaired else "chưa đạt"
         print(f"   [KÊNH {id_tiktok}] 🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
+    # P0 Mandatory Scope Guard — CANNOT be overridden by manual_approval or topic_fit toggle!
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope, generated_fields
+
+    post_script_scope = evaluate_domestic_life_scope(
+        extra_fields=generated_fields(ai_result),
+        title=str(article_data.get("title") or ai_result.get("title_tiktok") or ""),
+        description=str(article_data.get("description") or ""),
+        body=str(source_verification_text or ""),
+        hook=str(ai_result.get("hook") or ai_result.get("selected_hook") or ""),
+        script_voice=str(ai_result.get("script_voice") or ""),
+        url=str(article_url or ""),
+        source_type="article",
+        stage="pre_render",
+    )
+    if not post_script_scope.passed:
+        print(
+            f"   [KÊNH {id_tiktok}] ⛔ P0 Phạm vi đời sống ({post_script_scope.decision}): "
+            f"{post_script_scope.reason}"
+        )
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "domestic_scope",
+            "scope_review" if post_script_scope.decision == "REVIEW" else "scope_rejected",
+            normalize_url_fn=normalize_article_url,
+            message=post_script_scope.reason,
+        )
+        append_article_quality_log(
+            "article",
+            id_tiktok,
+            int(ai_result.get("quality_score", 0)),
+            "scope_review" if post_script_scope.decision == "REVIEW" else "scope_rejected",
+            post_script_scope.reason,
+            **source_metadata,
+        )
+        return {
+            "status": "skipped",
+            "scope_decision": post_script_scope.to_dict(),
+            "source_metadata": source_metadata,
+        }
+
     should_make_video = ai_result.get("should_make_video", True)
     if manual_approval:
         should_make_video = True

@@ -152,7 +152,7 @@ class ImageSearcher:
     ) -> dict | None:
         """Kiểm định chất lượng ảnh thật 6 lớp (P4 #20): độ phân giải, độ nét, logo/watermark, ảnh AI/3D, ngữ cảnh và chống trùng."""
         if Image is None:
-            return {}
+            return None
 
         try:
             from shared.core.video.visual_plan import filter_real_photo_asset

@@ -235,7 +235,7 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
     if s_start < 0 and total_video_duration > 0:
         s_start = total_video_duration + s_start
         if s_start < 0: s_start = 0.0
-        
+
     if total_video_duration > 0 and s_start >= total_video_duration:
         s_start = s_start % total_video_duration
 
@@ -247,7 +247,7 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
             real_end = total_video_duration + val
         else:
             real_end = val
-        if real_end <= s_start: 
+        if real_end <= s_start:
             real_end = None
 
     audio_start = max(0.0, float(settings.get("audio_start", 0) or 0))
@@ -282,7 +282,7 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
 
     v_in = ffmpeg.input(video_filename).video
     a_in = ffmpeg.input(audio_filename).audio
-    
+
     if audio_filename == video_filename:
         if real_end:
             a_in = a_in.filter('atrim', start=s_start, end=real_end)
@@ -306,19 +306,19 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
     # ═══ LÀM MỜ LOGO THEO VÙNG PHÁT HIỆN THẬT (không dùng tọa độ cố định) ═══
     # Keep dimensions available even when no watermark is detected.  The
     # fill-mode decision below still needs the source aspect ratio in that
-    # normal case.
+    # normal case (C05 bugfix: probe BEFORE `if logo_regions:`).
     w_orig, h_orig = 1080, 1920
+    try:
+        probe = ffmpeg.probe(video_filename, cmd=FFPROBE_BINARY)
+        vs = next((stream for stream in probe['streams'] if stream['codec_type'] == 'video'), None)
+        if vs:
+            w_orig = int(vs['width'])
+            h_orig = int(vs['height'])
+    except Exception:
+        w_orig, h_orig = 1080, 1920
+
     if logo_regions:
         try:
-            # Lấy kích thước video gốc để quy đổi tọa độ (logo_regions ở hệ 1080x1920)
-            try:
-                probe = ffmpeg.probe(video_filename, cmd=FFPROBE_BINARY)
-                vs = next((stream for stream in probe['streams'] if stream['codec_type'] == 'video'), None)
-                w_orig = int(vs['width'])
-                h_orig = int(vs['height'])
-            except Exception:
-                w_orig, h_orig = 1080, 1920
-
             scale_x = w_orig / 1080
             scale_y = h_orig / 1920
 
@@ -383,9 +383,9 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
         v_split = v.split()
         v_main = v_split[0]
         v_bg = v_split[1]
-        
+
         bg = v_bg.filter('scale', 1080, 1920, force_original_aspect_ratio='increase').filter('crop', 1080, 1920).filter('boxblur', luma_radius=40, luma_power=2)
-        
+
         v_main = v_main.filter('scale', width=scaled_w, height=-2)
         v_main = v_main.filter(
             'eq',
@@ -400,7 +400,7 @@ def render_segment_to_file(video_filename, audio_filename, output_filename, sett
                 luma_msize_y=5,
                 luma_amount=color_grade.sharpen,
             )
-        
+
         v = ffmpeg.overlay(bg, v_main, x=x_expr, y=y_expr, shortest=1)
     else:
         v = v.filter('scale', width=scaled_w, height=-2)
@@ -876,10 +876,9 @@ def create_video_from_source_video(
         # alone is not a frame; this branch is entered only when the AI says
         # that an actual competitor frame/template exists.
         frame_transition_mode = False
-        frame_only_mode = False
         cut_time = None
         source_duration = get_media_duration(p_vid_name)
-        if have_frame and source_duration > 0 and local_t_frame_name:
+        if have_frame and source_duration > 0:
             raw_end = None
             if frame_end_sec not in (None, ""):
                 try:
@@ -908,14 +907,9 @@ def create_video_from_source_video(
             except Exception as cv_err:
                 print(f"⚠️ TikTok OpenCV Frame Detector lỗi ({cv_err}) → dùng mốc AI")
 
-            # null/invalid means we cannot safely locate the end of the
-            # competitor frame, so keep the brand frame for the whole output.
-            if raw_end is None:
-                frame_only_mode = True
-                print(
-                    "🖼️ TikTok frame đối thủ phủ xuyên suốt hoặc không rõ mốc kết thúc "
-                    "→ frame thương hiệu xuyên suốt"
-                )
+            if raw_end is None or not local_t_frame_name:
+                return {"final_path": "", "review_required": True,
+                        "error": "Chưa xác định được đoạn hình sạch hoặc thiếu khung mở đầu."}
             else:
                 margin_sec = 0.35 if cv_detected else 1.0
                 cut_time = min(source_duration, raw_end + margin_sec)
@@ -925,11 +919,8 @@ def create_video_from_source_video(
                     f"cắt sau +{margin_sec:.2f}s={cut_time:.3f}s/{source_duration:.3f}s"
                 )
                 if cut_time >= source_duration * (2 / 3):
-                    frame_only_mode = True
-                    print(
-                        "🖼️ TikTok mốc cắt từ 2/3 trở đi "
-                        "→ frame thương hiệu xuyên suốt"
-                    )
+                    return {"final_path": "", "review_required": True,
+                            "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn nguồn sạch."}
                 elif has_intro and cut_time < source_duration:
                     same_voice = False
                     try:
@@ -959,63 +950,10 @@ def create_video_from_source_video(
                         "→ giữ renderer hiện tại"
                     )
 
-        special_frame_mode = frame_transition_mode or frame_only_mode
-        if special_frame_mode:
-            # These two branches deliberately use Hook + Script or original
-            # source audio only; no TikTok BGM/SFX/karaoke is added.
-            music = None
-
+        special_frame_mode = frame_transition_mode
         segs = []
-        if frame_only_mode:
-            # Merge Hook + Script once, then render one static brand-frame
-            # segment for the complete voice duration.
-            frame_audio_name = f"frame_audio_{unique_session_id}.wav"
-            frame_audio_path = os.path.join(working_dir, frame_audio_name)
-            if has_intro and os.path.exists(p_aud_main_name):
-                merge_cmd = [
-                    FFMPEG_BINARY, "-y",
-                    "-i", p_aud_title_name,
-                    "-i", p_aud_main_name,
-                    "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[aout]",
-                    "-map", "[aout]", frame_audio_path,
-                ]
-                merge_result = subprocess.run(
-                    merge_cmd, capture_output=True, text=True
-                )
-                if merge_result.returncode != 0:
-                    raise Exception(
-                        "Không thể nối Hook + Script cho nhánh frame xuyên suốt: "
-                        f"{merge_result.stderr[-800:]}"
-                    )
-            elif os.path.exists(p_aud_main_name):
-                shutil.copy2(p_aud_main_name, frame_audio_path)
-            else:
-                raise Exception("Thiếu audio cho nhánh frame xuyên suốt TikTok.")
-
-            out = f"seg_frame_only_{unique_session_id}.mkv"
-            frame_settings = cfg["title_settings"].copy()
-            frame_settings["source_start"] = 0
-            frame_settings["source_end"] = "auto"
-            frame_settings.pop("duration_override", None)
-            if render_segment_to_file(
-                p_vid_name,
-                frame_audio_path,
-                out,
-                frame_settings,
-                cfg["text_overlay_settings"],
-                title_tiktok,
-                local_t_frame_name,
-                local_t_logo_name,
-                title_logo_settings,
-                working_dir,
-                tone,
-                logo_regions=logo_regions,
-            ):
-                segs.append(out)
-            else:
-                raise Exception("Render frame thương hiệu xuyên suốt thất bại")
-
-        elif frame_transition_mode:
+        if frame_transition_mode:
+            music = None
             # Intro: brand frame + Hook. Body: source video/audio from the
             # dynamic cut point to the real end, without frame or text.
             out = f"seg_frame_intro_{unique_session_id}.mkv"
@@ -1103,6 +1041,40 @@ def create_video_from_source_video(
                     segs.append(out)
             if not os.path.exists(p_aud_main_name): raise Exception("Mất file aud_main.mp3")
             base_source_start = float(cfg["content_settings"].get("source_start", 0) or 0)
+            # Preserve chronological order, absolute narration time and configured source trim.
+            scene_offsets = {}
+            if beats and len(timeline.segments) > 1 and base_source_start >= 0:
+                from shared.core.video.beat_timeline import align_beats_to_scenes_and_speech, narration_pauses
+                from shared.core.video.scene_analyzer import analyze_video_scenes
+
+                analysis = analyze_video_scenes(p_vid_name)
+                aligned = align_beats_to_scenes_and_speech(
+                    beats, scenes=[scene.to_dict() for scene in analysis.scenes],
+                    audio_duration_sec=timeline.total_duration, source_duration_sec=analysis.duration_sec,
+                    hook_duration=intro_duration, speech_segments=kwargs.get("speech_segments"),
+                    pauses=narration_pauses(p_aud_main_name, intro_duration),
+                    hook_text=title_tiktok or "", script_text=script_text or content_text or "",
+                )
+                rows = aligned["beats"]
+                if len(rows) == len(timeline.segments) and all(row["duration_sec"] > 0 for row in rows):
+                    from dataclasses import replace
+
+                    timeline = replace(timeline, segments=tuple(
+                        replace(seg, start=row["start_sec"], end=row["end_sec"], duration=row["duration_sec"])
+                        for seg, row in zip(timeline.segments, rows)
+                    ))
+                    cursor = base_source_start
+                    for seg, row in zip(timeline.segments, rows):
+                        if seg.end <= intro_duration + 0.05:
+                            continue
+                        remaining = timeline.total_duration - max(seg.start, intro_duration)
+                        latest = analysis.duration_sec - remaining
+                        if latest < cursor:
+                            break
+                        start = max(cursor, min(latest, row["source_scene"]["start_sec"]))
+                        scene_offsets[seg.index] = start
+                        cursor = start + seg.end - max(seg.start, intro_duration)
+                    print(f"[C06] {aligned['timing_source']} | {len(scene_offsets)} cảnh theo lời đọc")
             body_segments = []
             for segment in timeline.segments:
                 body_start = max(intro_duration, segment.start)
@@ -1114,10 +1086,11 @@ def create_video_from_source_video(
             for beat_index, (segment, body_start, body_end) in enumerate(body_segments):
                 relative_start = max(0.0, body_start - intro_duration)
                 relative_end = max(relative_start, body_end - intro_duration)
+                source_at = scene_offsets.get(segment.index, base_source_start + relative_start)
                 beat_settings = cfg["content_settings"].copy()
                 beat_settings.update({
-                    "source_start": base_source_start + relative_start,
-                    "source_end": base_source_start + relative_end,
+                    "source_start": source_at,
+                    "source_end": source_at + relative_end - relative_start,
                     "audio_start": relative_start,
                     "audio_end": relative_end,
                     "duration_override": relative_end - relative_start,
@@ -1421,10 +1394,19 @@ def create_video_from_source_video(
                 legacy_removed = verify_watermark_removed(final_path, logo_regions)
                 watermark_details["legacy_static_overlap"] = not legacy_removed
                 if not legacy_removed:
-                    print(
-                        "⚠️ Vùng delogo vẫn tĩnh sau render; lưu cảnh báo để kiểm tra, "
-                        "không coi đây là bằng chứng watermark còn sót."
-                    )
+                    allow_unverified = str(
+                        os.environ.get("ALLOW_UNVERIFIED_DELOGO", "0")
+                    ).strip().lower() in {"1", "true", "yes"}
+                    if allow_unverified:
+                        print(
+                            "⚠️ [ALLOW_UNVERIFIED_DELOGO=1] Vùng delogo vẫn tĩnh sau render; giữ cảnh báo để kiểm tra."
+                        )
+                    else:
+                        watermark_still_present = True
+                        watermark_details["review_required"] = True
+                        print(
+                            "⚠️ Vùng delogo vẫn còn dấu hiệu tĩnh sau render → đánh dấu watermark_detected=True để VideoQA chuyển REVIEW."
+                        )
 
             persisted_subtitle_path = ""
             if subtitle_path and os.path.exists(subtitle_path):
@@ -1438,7 +1420,7 @@ def create_video_from_source_video(
                 "final_path": final_path,
                 "watermark_detected": watermark_still_present,
                 "watermark_details": watermark_details,
-                "intentional_static_video": bool(frame_only_mode),
+                "intentional_static_video": False,
                 "subtitle_ass_path": persisted_subtitle_path,
             }
 

@@ -19,6 +19,10 @@ import numpy as np
 from shared.core.ffmpeg_utils import ffmpeg_command
 
 
+_FRAME_DETECT_CACHE: dict[tuple[str, int, int, float], "FrameDetectionResult"] = {}
+_FRAME_DETECT_CACHE_MAX = 64
+
+
 @dataclass
 class FrameDetectionResult:
     has_frame: bool = False
@@ -29,6 +33,7 @@ class FrameDetectionResult:
     duration_sec: float = 0.0
     anchor_bands: list[int] = field(default_factory=list)
     confidence: float = 0.0
+    frame_mode: str = "none"  # "none" | "intro_only" | "full_duration" | "intermittent_or_outro"
     reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -41,6 +46,7 @@ class FrameDetectionResult:
             "duration_sec": round(self.duration_sec, 2),
             "anchor_bands": self.anchor_bands,
             "confidence": round(self.confidence, 3),
+            "frame_mode": self.frame_mode,
             "reason": self.reason,
         }
 
@@ -203,6 +209,24 @@ def detect_competitor_frame_timeline(
     if not video_path or not os.path.exists(video_path):
         return FrameDetectionResult(reason="Video path không tồn tại")
 
+    # C02: Memoize by (abspath, mtime_ns, file_size, sample_fps) to eliminate duplicate scans per job
+    cache_key: tuple[str, int, int, float] | None = None
+    try:
+        st = os.stat(video_path)
+        cache_key = (os.path.abspath(video_path), int(st.st_mtime_ns), int(st.st_size), float(sample_fps))
+        cached_res = _FRAME_DETECT_CACHE.get(cache_key)
+        if cached_res is not None:
+            return cached_res
+    except OSError:
+        cache_key = None
+
+    def _cache_and_return(res: FrameDetectionResult) -> FrameDetectionResult:
+        if cache_key is not None:
+            if len(_FRAME_DETECT_CACHE) >= _FRAME_DETECT_CACHE_MAX:
+                _FRAME_DETECT_CACHE.clear()
+            _FRAME_DETECT_CACHE[cache_key] = res
+        return res
+
     step_sec = 1.0 / max(1.0, sample_fps)
     frames_bgr, times = _sample_frames_via_ffmpeg(
         video_path,
@@ -247,69 +271,96 @@ def detect_competitor_frame_timeline(
                 cap.release()
 
     if len(frames_bgr) < 4:
-        return FrameDetectionResult(duration_sec=duration, reason="Video quá ngắn để phân tích frame")
+        return _cache_and_return(FrameDetectionResult(duration_sec=duration, reason="Video quá ngắn để phân tích frame"))
 
-    # 1. Analyze intro window (0.25s -> min(2.0s, 35% of video)) to discover anchor frame bands
-    intro_end_idx = min(len(frames_bgr) - 1, max(3, int(round(min(2.0, duration * 0.35) / step_sec))))
-    intro_frames = frames_bgr[1 : intro_end_idx + 1] if len(frames_bgr) > 2 else frames_bgr
-    anchor_idx = min(len(frames_bgr) - 1, max(1, int(round(0.5 / step_sec))))
-    anchor_frame = frames_bgr[anchor_idx]
+    # C02 frozen/slideshow guard: if the center video itself barely moves across the entire timeline,
+    # static top/bottom bands are just still-photo footage, NOT a competitor overlay frame!
+    center_y0, center_y1 = _band_slice(target_h, 7, num_bands)[0], _band_slice(target_h, 12, num_bands)[1]
+    center_diffs = [
+        float(np.mean(np.abs(frames_bgr[i][center_y0:center_y1].astype(np.float32) - frames_bgr[i - 1][center_y0:center_y1].astype(np.float32))))
+        for i in range(1, len(frames_bgr))
+    ]
+    if center_diffs and float(np.percentile(center_diffs, 85)) < 1.2:
+        return _cache_and_return(
+            FrameDetectionResult(
+                has_frame=False,
+                duration_sec=duration,
+                confidence=0.6,
+                frame_mode="none",
+                reason="Video dạng tĩnh/ảnh đứng xuyên suốt — không gán nhầm làm frame đối thủ",
+            )
+        )
 
-    # Measure per-band static ratio & graphic flatness across intro
-    candidate_bands: list[int] = []
-    band_scores: dict[int, float] = {}
-
-    # We inspect top region (bands 0..7 -> 0%..40%) and bottom region (bands 10..19 -> 50%..100%)
-    # Mid-center (bands 8..9) is excluded from anchor seeding so normal centered subjects aren't seeded.
+    # C02 multi-window anchor discovery: scan intro + mid + outro windows so mid/outro frames are also detected
     inspect_bands = list(range(0, 8)) + list(range(10, num_bands))
-    for b in inspect_bands:
-        y0, y1 = _band_slice(target_h, b, num_bands)
-        # Temporal stability across intro frames (full-width pixel stability)
-        diffs = [
-            np.mean(np.abs(intro_frames[i][y0:y1].astype(np.float32) - intro_frames[i - 1][y0:y1].astype(np.float32)), axis=2)
-            for i in range(1, len(intro_frames))
-        ]
-        mean_diff_map = np.mean(diffs, axis=0) if diffs else np.zeros((y1 - y0, target_w), dtype=np.float32)
-        static_ratio = float(np.mean(mean_diff_map < 9.0))
-
-        # Graphic overlay signal: color uniformity / saturation concentration in anchor band
-        patch = anchor_frame[y0:y1]
-        hsv_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-        sat_mean = float(np.mean(hsv_patch[:, :, 1]))
-        val_mean = float(np.mean(hsv_patch[:, :, 2]))
-        # Low spatial texture in majority of pixels (smooth banner / solid background)
-        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-        gx = np.abs(np.diff(gray.astype(np.float32), axis=1))
-        flat_ratio = float(np.mean(gx < 6.0))
-
-        # Strong opaque band: >=72% full-width temporally static AND >=55% spatially flat
-        is_graphic_band = (static_ratio >= 0.72 and flat_ratio >= 0.55) or (static_ratio >= 0.84 and flat_ratio >= 0.40)
-        # Semi-transparent colored gradient overlay (e.g., 60s red tint / 28 green tint over moving video)
-        if not is_graphic_band and b >= 12 and sat_mean >= 95.0 and flat_ratio >= 0.58 and static_ratio >= 0.42:
-            is_graphic_band = True
-        # Dark gradient vignette at bottom with static white news text overlay
-        if not is_graphic_band and b >= 14 and val_mean <= 75.0 and flat_ratio >= 0.65 and static_ratio >= 0.48:
-            is_graphic_band = True
-
-        if is_graphic_band:
-            candidate_bands.append(b)
-            band_scores[b] = min(1.0, 0.5 * static_ratio + 0.5 * flat_ratio)
-
-    # Require contiguous run of >=3 bands (>=15% height) so small corner logos/thin bars are ignored
-    top_runs = _find_contiguous_runs([b for b in candidate_bands if b < 8], min_len=3)
-    bot_runs = _find_contiguous_runs([b for b in candidate_bands if b >= 10], min_len=3)
+    n_f = len(frames_bgr)
+    intro_end_idx = min(n_f - 1, max(3, int(round(min(2.0, duration * 0.35) / step_sec))))
+    mid_start = max(1, int(n_f * 0.40))
+    mid_end = min(n_f - 1, max(mid_start + 3, int(n_f * 0.60)))
+    outro_start = max(1, n_f - max(4, int(round(min(2.5, duration * 0.25) / step_sec))))
+    candidate_windows: list[tuple[str, int, int]] = [
+        ("intro", 1 if n_f > 2 else 0, intro_end_idx),
+    ]
+    if n_f >= 12:
+        candidate_windows.append(("mid", mid_start, mid_end))
+        candidate_windows.append(("outro", outro_start, n_f - 1))
 
     selected_bands: list[int] = []
-    for run in top_runs + bot_runs:
-        selected_bands.extend(run)
-    selected_bands = sorted(set(selected_bands))
+    band_scores: dict[int, float] = {}
+    anchor_frame = frames_bgr[min(n_f - 1, max(1, int(round(0.5 / step_sec))))]
+
+    for _win_name, w_start, w_end in candidate_windows:
+        win_frames = frames_bgr[w_start : w_end + 1]
+        if len(win_frames) < 2:
+            continue
+        win_anchor = win_frames[min(len(win_frames) - 1, max(0, len(win_frames) // 3))]
+        win_candidates: list[int] = []
+        win_scores: dict[int, float] = {}
+        for b in inspect_bands:
+            y0, y1 = _band_slice(target_h, b, num_bands)
+            diffs = [
+                np.mean(np.abs(win_frames[i][y0:y1].astype(np.float32) - win_frames[i - 1][y0:y1].astype(np.float32)), axis=2)
+                for i in range(1, len(win_frames))
+            ]
+            mean_diff_map = np.mean(diffs, axis=0) if diffs else np.zeros((y1 - y0, target_w), dtype=np.float32)
+            static_ratio = float(np.mean(mean_diff_map < 9.0))
+
+            patch = win_anchor[y0:y1]
+            hsv_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            sat_mean = float(np.mean(hsv_patch[:, :, 1]))
+            val_mean = float(np.mean(hsv_patch[:, :, 2]))
+            gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+            gx = np.abs(np.diff(gray.astype(np.float32), axis=1))
+            flat_ratio = float(np.mean(gx < 6.0))
+
+            is_graphic_band = (static_ratio >= 0.72 and flat_ratio >= 0.55) or (static_ratio >= 0.84 and flat_ratio >= 0.40)
+            if not is_graphic_band and b >= 12 and sat_mean >= 95.0 and flat_ratio >= 0.58 and static_ratio >= 0.42:
+                is_graphic_band = True
+            if not is_graphic_band and b >= 14 and val_mean <= 75.0 and flat_ratio >= 0.65 and static_ratio >= 0.48:
+                is_graphic_band = True
+
+            if is_graphic_band:
+                win_candidates.append(b)
+                win_scores[b] = min(1.0, 0.5 * static_ratio + 0.5 * flat_ratio)
+
+        top_runs = _find_contiguous_runs([b for b in win_candidates if b < 8], min_len=3)
+        bot_runs = _find_contiguous_runs([b for b in win_candidates if b >= 10], min_len=3)
+        win_selected = sorted({b for run in (top_runs + bot_runs) for b in run})
+        if win_selected:
+            selected_bands = win_selected
+            band_scores = win_scores
+            anchor_frame = win_anchor
+            break
 
     if not selected_bands:
-        return FrameDetectionResult(
-            has_frame=False,
-            duration_sec=duration,
-            confidence=0.45,
-            reason="Không phát hiện dải frame đồ họa toàn chiều ngang (có thể là video sạch hoặc lớp phủ bán trong suốt)",
+        return _cache_and_return(
+            FrameDetectionResult(
+                has_frame=False,
+                duration_sec=duration,
+                confidence=0.45,
+                frame_mode="none",
+                reason="Không phát hiện dải frame đồ họa toàn chiều ngang (có thể là video sạch hoặc lớp phủ bán trong suốt)",
+            )
         )
 
     # Guard against a completely frozen/slideshow video where ALL bands are static
@@ -341,12 +392,15 @@ def detect_competitor_frame_timeline(
     intervals = _smooth_boolean_timeline(flags, times, duration, min_segment_sec=0.75, merge_gap_sec=0.55)
 
     if not intervals:
-        return FrameDetectionResult(
-            has_frame=False,
-            duration_sec=duration,
-            anchor_bands=selected_bands,
-            confidence=0.5,
-            reason="Dải nghi ngờ không duy trì đủ lâu để xác nhận frame",
+        return _cache_and_return(
+            FrameDetectionResult(
+                has_frame=False,
+                duration_sec=duration,
+                anchor_bands=selected_bands,
+                confidence=0.5,
+                frame_mode="none",
+                reason="Dải nghi ngờ không duy trì đủ lâu để xác nhận frame",
+            )
         )
 
     covered = sum(max(0.0, e - s) for s, e in intervals)
@@ -358,6 +412,13 @@ def detect_competitor_frame_timeline(
     if intervals[0][0] <= 1.25:
         intro_end = round(intervals[0][1], 2)
 
+    if full_frame_mode:
+        frame_mode = "full_duration"
+    elif intro_end is not None and len(intervals) == 1:
+        frame_mode = "intro_only"
+    else:
+        frame_mode = "intermittent_or_outro"
+
     # Confidence calculation
     avg_band_score = float(np.mean([band_scores[b] for b in selected_bands]))
     # Higher confidence when there's a clear transition drop (intro -> body)
@@ -367,19 +428,22 @@ def detect_competitor_frame_timeline(
 
     reason = (
         f"OpenCV phát hiện {len(selected_bands)} dải frame ngang ({len(selected_bands) * 5}% chiều cao), "
-        f"{len(intervals)} khoảng thời gian, phủ {coverage_ratio * 100:.0f}% video"
+        f"{len(intervals)} khoảng thời gian ({frame_mode}), phủ {coverage_ratio * 100:.0f}% video"
     )
 
-    return FrameDetectionResult(
-        has_frame=True,
-        intro_frame_end_sec=intro_end,
-        intervals=intervals,
-        coverage_ratio=coverage_ratio,
-        full_frame_mode=full_frame_mode,
-        duration_sec=duration,
-        anchor_bands=selected_bands,
-        confidence=confidence,
-        reason=reason,
+    return _cache_and_return(
+        FrameDetectionResult(
+            has_frame=True,
+            intro_frame_end_sec=intro_end,
+            intervals=intervals,
+            coverage_ratio=coverage_ratio,
+            full_frame_mode=full_frame_mode,
+            duration_sec=duration,
+            anchor_bands=selected_bands,
+            confidence=confidence,
+            frame_mode=frame_mode,
+            reason=reason,
+        )
     )
 
 

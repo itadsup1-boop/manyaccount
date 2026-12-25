@@ -261,9 +261,21 @@ class KnowledgeVaultRetrievalMixin:
         max_anti = 2
         agnostic_taken = 0
 
+        from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
         for _, is_agnostic, item in scored:
             if len(selected) >= top_k:
                 break
+            if (
+                evaluate_domestic_life_scope(
+                    title=str(item.get("title") or ""),
+                    body=f"{item.get('content') or ''} {item.get('example_text') or ''}",
+                    url=str(item.get("source_url") or ""),
+                    stage="hermes_learning",
+                ).decision
+                != "ALLOW"
+            ):
+                continue
             if is_agnostic and q_domains:
                 if agnostic_taken >= 1:
                     continue

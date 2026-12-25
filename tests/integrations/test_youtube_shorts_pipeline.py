@@ -705,14 +705,14 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         )
         self.assertEqual(sanitized["distribution_mode"], "auto_route")
 
-        # 2) Topic router maps each Short to its matching niche channel (general news -> Adsupnews)
+        # 2) Topic router maps each domestic Vietnam Short to its matching niche channel (everyday life -> Adsupnews)
         cases = [
             ("Porsche GT3 giá 10 tỷ đồng gây tranh luận trên thị trường ô tô", "gbn.car.24h"),
-            ("Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League", "adsup_sport"),
+            ("Đội tuyển bóng đá nữ Việt Nam phối hợp ghi bàn đẹp mắt tại sân Mỹ Đình", "adsup_sport"),
             ("Giá vàng SJC và lãi suất ngân hàng biến động mạnh cuối tuần", "taichinh24444h"),
             ("Bác sĩ da liễu cảnh báo biến chứng tiêm filler nâng mũi tại spa chui", "tintucthammy24h"),
             ("Ca sĩ Sơn Tùng M-TP tung MV mới lập kỷ lục âm nhạc", "showbiz124h"),
-            ("Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế vì sai phạm", "Adsupnews"),
+            ("Một gia đình ở Huế đi chợ với 150.000 đồng nấu bữa cơm đủ 4 món", "Adsupnews"),
         ]
         for title, expected_ch in cases:
             chosen, reason, should_skip = yt_pipe.resolve_auto_route_channel(
@@ -722,6 +722,18 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
             )
             self.assertFalse(should_skip, title)
             self.assertEqual(chosen, expected_ch, f"{title} -> {chosen} ({reason})")
+
+        # P0 Domestic Life Scope: foreign leagues & criminal arrests MUST be skipped globally
+        for oos_title in (
+            "Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League",
+            "Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế vì sai phạm",
+        ):
+            _ch, _reason, oos_skip = yt_pipe.resolve_auto_route_channel(
+                {"title": oos_title, "description": ""},
+                all_chs,
+                use_ai=False,
+            )
+            self.assertTrue(oos_skip, f"P0 must block OOS Short: {oos_title}")
 
         # 3) Cross-process slot claim respects `preferred_channel` in `auto_route` and blocks duplicate video_id
         with patch.object(yt_cfg, "_is_pid_alive", return_value=True):
@@ -776,12 +788,24 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
                 {
                     "video_id": "ar_news",
                     "url": "https://www.youtube.com/shorts/ar_news",
-                    "title": "Công an khởi tố vụ lừa đảo qua mạng chiếm đoạt hàng tỷ đồng",
+                    "title": "Quán cơm 0 đồng trước cổng bệnh viện ở Hà Nội ấm lòng người bệnh",
                     "description": "",
                     "duration": 50,
                     "upload_date": "2026-12-09",
                     "age_days": 1,
                     "view_count": 15000,
+                    "thumbnail": "",
+                    "channel_name": "Tin Nhanh 3 Phút",
+                },
+                {
+                    "video_id": "ar_oos_crime",
+                    "url": "https://www.youtube.com/shorts/ar_oos_crime",
+                    "title": "Công an khởi tố vụ lừa đảo qua mạng chiếm đoạt hàng tỷ đồng",
+                    "description": "",
+                    "duration": 50,
+                    "upload_date": "2026-12-09",
+                    "age_days": 1,
+                    "view_count": 20000,
                     "thumbnail": "",
                     "channel_name": "Tin Nhanh 3 Phút",
                 },
@@ -792,6 +816,8 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         self.assertEqual(prev["distribution_mode"], "auto_route")
         self.assertEqual(prev["items"][0]["planned_channels"], ["gbn.car.24h"])
         self.assertEqual(prev["items"][1]["planned_channels"], ["Adsupnews"])
+        self.assertEqual(prev["items"][2]["planned_channels"], [])
+        self.assertEqual(prev["items"][2]["scope_decision"]["decision"], "REJECT")
 
         # 5) API persists `distribution_mode="auto_route"`
         login_admin = self.client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})

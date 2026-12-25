@@ -41,6 +41,30 @@ FLAT_DESCRIPTIVE_HOOK_MARKERS = (
     "gây bão mạng",
 )
 
+# B04: Cụm sáo rỗng mơ hồ — dùng trong Hook hoặc thân bài nhưng không nêu rõ
+# sự kiện, địa điểm, nhân vật hay bằng chứng cụ thể khiến người xem không đọng lại gì.
+VAGUE_CLICKBAIT_PHRASES = (
+    "khoảnh khắc đáng chú ý",
+    "diễn biến bất ngờ",
+    "thu hút hàng trăm nghìn lượt xem",
+    "thu hút hàng triệu lượt xem",
+    "nhiều người bày tỏ sự quan tâm",
+    "khiến ai xem cũng phải ngỡ ngàng",
+    "khiến ai xem xong cũng phải ngỡ ngàng",
+    "khiến ai cũng phải ngỡ ngàng",
+    "tình huống thực tế trên đường phố",
+    "tình huống thực tế",
+    "câu chuyện đang thu hút",
+    "đang gây xôn xao",
+    "gây xôn xao mạng xã hội",
+    "khiến dân mạng không khỏi",
+    "khiến cộng đồng mạng không khỏi",
+    "điều ít ai ngờ tới",
+    "cái kết không ai ngờ",
+    "gây bão mạng xã hội",
+    "thu hút sự chú ý của",
+)
+
 BUREAUCRATIC_SCRIPT_OPENERS = (
     "vụ việc xảy ra tại",
     "vụ việc xảy ra trên",
@@ -248,6 +272,45 @@ def _starts_with_generic_hook(hook: str) -> bool:
     return any(key.startswith(prefix) for prefix in GENERIC_HOOK_PREFIXES)
 
 
+def detect_vague_filler_phrases(text: Any) -> list[str]:
+    """Trả về danh sách cụm từ sáo rỗng/mơ hồ không mang thông tin cụ thể (B04)."""
+    normalized = _key(text)
+    if not normalized:
+        return []
+    return [phrase for phrase in VAGUE_CLICKBAIT_PHRASES if _key(phrase) in normalized]
+
+
+def has_concrete_anchor(text: Any) -> bool:
+    """Kiểm tra văn bản có ít nhất một neo thông tin cụ thể (con số, tên riêng, địa danh)."""
+    raw = _compact(text)
+    if not raw:
+        return False
+    if re.search(r"\d", raw):
+        return True
+    # Tên riêng / địa danh viết hoa giữa câu (không tính chữ đầu câu hoặc câu viết HOA TOÀN BỘ)
+    tokens = re.findall(r"[0-9A-Za-zÀ-ỹĐđ]+", raw)
+    if not tokens:
+        return False
+    all_upper = all(tok.isupper() for tok in tokens if any(c.isalpha() for c in tok))
+    if all_upper:
+        return False
+    for idx, tok in enumerate(tokens):
+        if idx == 0:
+            continue
+        if len(tok) >= 2 and tok[0].isupper() and not tok.isupper():
+            return True
+    # Neo địa danh / thực thể đặc trưng thường xuất hiện cả khi viết thường
+    low = _key(raw)
+    concrete_markers = (
+        "lai châu", "hà nội", "sài gòn", "hồ chí minh", "đà nẵng", "quảng bình",
+        "nhật lệ", "phú quốc", "long thành", "tân sơn nhất", "đồng nai", "sapa",
+        "nhật bản", "mỹ", "trung quốc", "hàn quốc", "châu âu", "việt nam",
+        "đỉnh núi", "biển mây", "tàu cá", "ngư dân", "biên phòng", "bão",
+        "giá vàng", "giá xe", "thuế", "bệnh viện", "sân bay", "cầu ", "đường cao tốc",
+    )
+    return any(marker in low for marker in concrete_markers)
+
+
 def _contains_generic_cta(script: str) -> bool:
     key = _key(script)
     return any(phrase in key for phrase in GENERIC_CTAS)
@@ -388,7 +451,19 @@ def validate_content(
         )
     elif selected_hook:
         _hook_low = _key(selected_hook)
-        if any(marker in _hook_low for marker in FLAT_DESCRIPTIVE_HOOK_MARKERS):
+        _hook_vague = detect_vague_filler_phrases(selected_hook)
+        if _hook_vague:
+            add_error(
+                "HOOK_VAGUE_CLICKBAIT",
+                (
+                    f"Hook dùng cụm sáo rỗng mơ hồ ({_hook_vague[:2]}), không nói rõ chuyện gì xảy ra "
+                    "hay bất ngờ ở điểm nào; phải nêu thẳng chủ thể, cảnh tượng/sự kiện và địa điểm cụ thể."
+                ),
+                "selected_hook",
+                "hook",
+                12,
+            )
+        elif any(marker in _hook_low for marker in FLAT_DESCRIPTIVE_HOOK_MARKERS):
             add_error(
                 "HOOK_FLAT_DESCRIPTIVE",
                 "Hook đang tả cảnh bề mặt hoặc mơ hồ; hãy viết lại nêu thẳng sự kiện, con số, xung đột hoặc tác động trực diện tới người xem.",
@@ -438,8 +513,21 @@ def validate_content(
                 "SCRIPT_BUREAUCRATIC_OPENER",
                 "Thân bài đang mở kiểu biên bản hành chính ('Vụ việc xảy ra tại...', 'Sự việc bắt đầu khi...'); hãy đi thẳng vào diễn biến hoặc xung đột đắt giá nhất.",
                 "script_voice",
-                "script",
+                "clarity",
                 8,
+            )
+        _script_vague = detect_vague_filler_phrases(script)
+        if len(_script_vague) >= 2 or (len(_script_vague) >= 1 and not has_concrete_anchor(script)):
+            add_error(
+                "SCRIPT_VAGUE_FILLER",
+                (
+                    f"Lời dẫn chứa cụm sáo rỗng vô nghĩa ({_script_vague[:3]}), người xem không hiểu "
+                    "chuyện gì cụ thể đang xảy ra; phải thay bằng dữ kiện, địa điểm, nhân vật hoặc "
+                    "chi tiết trực quan thật từ nguồn."
+                ),
+                "script_voice",
+                "clarity",
+                12,
             )
 
     is_valid_script, unacc_ratio_script, script_reason = is_vietnamese_accented_valid(
@@ -1065,6 +1153,27 @@ def validate_content(
             "script_voice",
             "brand_fit",
             5,
+        )
+
+    # P0 Mandatory Domestic Everyday-Life Scope Gate (blocks politics/state/policy/law/fines/court/foreign)
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    scope_dec = evaluate_domestic_life_scope(
+        title=_compact(content.get("title_tiktok")),
+        hook=selected_hook,
+        description=_compact(content.get("main_idea")),
+        script_voice=script,
+        url=_compact(content.get("source_url")),
+        source_type=source_type,
+        stage="pre_render",
+    )
+    if scope_dec.decision == "REJECT":
+        add_error(
+            "DOMESTIC_SCOPE_REJECTED",
+            scope_dec.reason,
+            "script_voice",
+            "safety",
+            10,
         )
 
     score = max(0, min(100, sum(scores.values())))

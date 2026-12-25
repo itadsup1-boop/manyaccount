@@ -620,19 +620,14 @@ def download_youtube_short(item: dict[str, Any], output_dir: str) -> dict[str, A
         info = {}
 
     w, h, dur = _probe_media_dimensions(final_path)
-    if provider != "yt-dlp" and (w <= 0 or h <= 0 or dur <= 0):
-        print(f"   ❌ [{provider}] File nhận được không vượt qua kiểm tra ffprobe")
+    # C01: Validate ALL download providers (including yt-dlp) — never fabricate 1080x1920 on probe failure!
+    if w <= 0 or h <= 0 or dur <= 0:
+        print(f"   ❌ [{provider}] File nhận được không vượt qua kiểm tra ffprobe (w={w}, h={h}, dur={dur})")
         try:
             os.remove(final_path)
         except OSError:
             pass
         return None
-    if dur <= 0:
-        dur = float(info.get("duration") or item.get("duration") or 0.0)
-    if w <= 0:
-        w = int(info.get("width") or 1080)
-    if h <= 0:
-        h = int(info.get("height") or 1920)
 
     return {
         "path": final_path,

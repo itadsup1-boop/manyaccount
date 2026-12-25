@@ -208,6 +208,23 @@ class FBNewsPipeline:
             if rights.requires_review:
                 print(f"      ⚠️ RightsGuard: {' '.join(rights.warnings)}")
 
+            # P0 Mandatory Domestic Life Scope Gate (Pre-Download) — runs even if skip_topic_filter / single-channel / keep_all
+            from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+            pre_scope = evaluate_domestic_life_scope(
+                title=str(video.get("caption") or video.get("title") or ""),
+                description=str(video.get("description") or ""),
+                url=str(video.get("url") or ""),
+                source_type=str(source.get("source_type") or "facebook"),
+                stage="pre_download",
+                is_community_source=(str(source.get("source_type") or "").strip().lower() == "group"),
+                verified_story=bool(video.get("verified_story", False)),
+            )
+            if pre_scope.decision == "REJECT":
+                print(f"      ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.reason}")
+                handled_ids.add(video["video_id"])
+                continue
+
             record_id = None
             if not source.get("is_telegram_bot"):
                 record_id = self._claim_video_record(source, video)
@@ -345,6 +362,9 @@ class FBNewsPipeline:
                 edit_mode=edit_mode,
                 have_frame=script_out["have_frame"],
                 detected_competitor_frame=script_out["detected_competitor_frame"],
+                have_frame_ai=script_out.get("have_frame_ai"),
+                have_frame_opencv=script_out.get("have_frame_opencv"),
+                frame_intervals=script_out.get("frame_intervals"),
                 record_id=record_id,
                 finalize_video_record_fn=self._finalize_video_record,
                 on_success=on_success,

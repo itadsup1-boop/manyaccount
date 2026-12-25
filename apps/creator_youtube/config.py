@@ -600,7 +600,10 @@ def claim_youtube_processing_slot(
             "",
         ) if preferred_clean else ""
 
-        if distribution_mode == "auto_route" and matched_preferred:
+        if distribution_mode == "auto_route":
+            if not matched_preferred:
+                # A02: Never fall back to blind round-robin when auto_route found no topic-eligible channel
+                return "off_topic", [], cursor
             chosen_ch = matched_preferred
             next_cursor = cursor
         else:
@@ -908,3 +911,49 @@ def delete_youtube_cookies(*, cookies_path: str | None = None) -> bool:
             except OSError:
                 return False
         return False
+
+
+def preview_youtube_routing_migration(
+    sources: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Read-only migration preview for YouTube sources still on round_robin / skip_topic_filter=True.
+
+    Never mutates production `youtube_sources.json`; returns exact recommended diffs for human sign-off.
+    """
+    records = list(sources) if sources is not None else load_youtube_sources()
+    recommendations: list[dict[str, Any]] = []
+    for src in records:
+        if not isinstance(src, dict):
+            continue
+        cur_mode = str(src.get("distribution_mode") or "round_robin").strip().lower()
+        cur_skip = bool(src.get("skip_topic_filter", True))
+        targets = list(src.get("target_channels") or [])
+        needs_change = (cur_mode != "auto_route") or cur_skip
+        recommendations.append(
+            {
+                "id": str(src.get("id") or ""),
+                "name": str(src.get("name") or ""),
+                "channel_url": str(src.get("channel_url") or ""),
+                "target_channels": targets,
+                "current": {
+                    "distribution_mode": cur_mode,
+                    "skip_topic_filter": cur_skip,
+                },
+                "recommended": {
+                    "distribution_mode": "auto_route",
+                    "skip_topic_filter": False,
+                },
+                "needs_change": needs_change,
+                "reason": (
+                    "Bật auto_route + tắt skip_topic_filter để chống phân phối bài lệch chủ đề sang kênh ngách."
+                    if needs_change
+                    else "Đã ở cấu hình phân luồng chủ đề an toàn."
+                ),
+            }
+        )
+    return {
+        "dry_run": True,
+        "total_sources": len(recommendations),
+        "sources_needing_change": sum(1 for r in recommendations if r["needs_change"]),
+        "recommendations": recommendations,
+    }

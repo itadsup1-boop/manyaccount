@@ -470,7 +470,22 @@ def partition_videos_for_learning(
     off_topic_craft: list[dict[str, Any]] = []
     dropped = 0
 
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
     for item in raw_list:
+        # P0 Mandatory Scope Guard: NEVER let Hermes learn topic rules, winning hooks, OR craft patterns
+        # from out-of-scope old high-view videos (politics, state agencies, policies, fines, courts, foreign)!
+        scope_check = evaluate_domestic_life_scope(
+            title=str(item.get("title") or item.get("title_tiktok") or ""),
+            hook=str(item.get("hook") or ""),
+            script_voice=str(item.get("script_voice") or ""),
+            description=str(item.get("description") or ""),
+            url=str(item.get("url") or item.get("source_url") or ""),
+            stage="hermes_learning",
+        )
+        if scope_check.decision != "ALLOW":
+            dropped += 1
+            continue
         vkey = _topic_video_key(item)
         cached = cache_map.get(vkey) if vkey and isinstance(cache_map, Mapping) else None
         is_ok, _ambig, reason = _evaluate_video_topic_fit(clean_ch, item, cached_verdict=cached)
@@ -507,9 +522,24 @@ def _filter_on_topic_videos(
         topic_cache=topic_cache,
         enrich_scripts=enrich_scripts,
     )
-    # Nếu lọc quá chặt làm rỗng tập mẫu (< 2 video) thì vẫn trả về giữ tối thiểu để không lỗi prompt
+    # P0: Nếu lọc quá chặt làm rỗng tập mẫu, chỉ fallback sang tập ĐÃ LOẠI bỏ bài ngoài phạm vi đời sống trong nước
     if allow_min_fallback and len(kept) < 2 and len(raw_list) >= 2:
-        return raw_list, 0
+        from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+        in_scope_raw = [
+            it
+            for it in raw_list
+            if evaluate_domestic_life_scope(
+                title=str(it.get("title") or it.get("title_tiktok") or ""),
+                hook=str(it.get("hook") or ""),
+                script_voice=str(it.get("script_voice") or ""),
+                description=str(it.get("description") or ""),
+                url=str(it.get("url") or it.get("source_url") or ""),
+                stage="hermes_learning",
+            ).decision
+            == "ALLOW"
+        ]
+        return in_scope_raw, len(raw_list) - len(in_scope_raw)
     return kept, dropped
 
 
@@ -586,20 +616,22 @@ def _enrich_videos_with_recent_scripts(
 
 
 def _channel_identity_guard_text(channel_id: str) -> str:
-    """Mô tả định vị chủ đề bắt buộc để khóa Critic không bao giờ học lệch ngành."""
+    """Mô tả định vị chủ đề bắt buộc (P0: CHỈ tin đời sống trong nước) để khóa Critic không bao giờ học lệch phạm vi."""
     guards = {
-        "Adsupnews": "Tin thời sự, xã hội, pháp luật, đời sống, giao thông, thiên tai, công nghệ, quốc tế nổi bật.",
-        "adsup_sport": "CHỈ chuyên về thể thao, bóng đá, bóng rổ, pickleball, cầu lông, VĐV, HLV, giải đấu.",
-        "gbn.car.24h": "CHỈ chuyên về ô tô, xe điện, xe máy, giá xe, đánh giá xe, thị trường xe.",
-        "showbiz124h": "CHỈ chuyên về ca sĩ, diễn viên, nghệ sĩ biểu diễn, hoa hậu, idol, âm nhạc, phim ảnh (TUYỆT ĐỐI KHÔNG đưa tin tòa án doanh nhân/thời sự).",
-        "taichinh24444h": "CHỈ chuyên về kinh tế, tài chính cá nhân, giá vàng, chứng khoán, ngân hàng, doanh nghiệp, thuế, BĐS, BHXH, túi tiền (TUYỆT ĐỐI KHÔNG dạy làm tin thiên tai/chiến tranh/chính trị không liên quan tài chính).",
-        "tintucthammy24h": "CHỈ chuyên về thẩm mỹ, phẫu thuật thẩm mỹ, da liễu, chăm sóc da, nha khoa, cảnh báo rủi ro làm đẹp.",
+        "Adsupnews": "CHỈ tin đời sống trong nước Việt Nam gần gũi (gia đình, chợ và bữa cơm, nghề nghiệp, trường lớp, nhà ở, mẹo tiêu dùng, chuyện tử tế, du lịch, ẩm thực; TUYỆT ĐỐI LOẠI chính trị, cơ quan nhà nước, chính sách, pháp luật, xử phạt, vụ án, tin quốc tế).",
+        "adsup_sport": "CHỈ thể thao phong trào và thể thao trong nước (cầu lông, pickleball, chạy bộ, bóng đá Việt Nam; TUYỆT ĐỐI LOẠI tin chính trị, pháp luật, giải quốc tế ngoài Việt Nam).",
+        "gbn.car.24h": "CHỈ xe gia đình, gara, chi phí bảo dưỡng/nuôi xe, trải nghiệm đi xa trong nước (TUYỆT ĐỐI LOẠI quy định mức phạt, đăng kiểm, thủ tục sang tên, tai nạn nước ngoài).",
+        "showbiz124h": "CHỈ văn hóa giải trí Việt Nam, hậu trường phim Việt, nghệ sĩ trong nước (TUYỆT ĐỐI LOẠI phát ngôn chính trị, vụ kiện, điều tra, tin sao nước ngoài).",
+        "taichinh24444h": "CHỈ giá chợ, hóa đơn thực tế, chi tiêu gia đình, mẹo tiêu dùng và ngân sách trong nước (TUYỆT ĐỐI LOẠI quy định nhà nước về giá, trợ cấp, thuế, BHXH, chính sách, chính trị).",
+        "tintucthammy24h": "CHỈ chăm sóc tóc/da hằng ngày, thói quen làm đẹp, mẹo chăm sóc cá nhân trong nước (TUYỆT ĐỐI LOẠI xử phạt, tranh chấp pháp lý, nội dung nước ngoài).",
     }
-    return guards.get(_clean_channel_id(channel_id), "Bám sát đúng định vị chủ đề của kênh.")
+    return guards.get(_clean_channel_id(channel_id), "CHỈ bám sát tin đời sống trong nước Việt Nam đúng chủ đề kênh.")
 
 
 def _sanitize_playbook_lessons(channel_id: str, lessons: list[str]) -> list[str]:
-    """Loại bỏ các câu bài học tự mâu thuẫn thời lượng chuẩn (13s vs 50-55s) hoặc lệch chủ đề."""
+    """Loại bỏ các câu bài học tự mâu thuẫn thời lượng chuẩn (13s vs 50-55s), lệch chủ đề hoặc ngoài phạm vi P0 đời sống trong nước."""
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
     clean_ch = _clean_channel_id(channel_id).lower()
     out: list[str] = []
     for raw in lessons:
@@ -607,6 +639,9 @@ def _sanitize_playbook_lessons(channel_id: str, lessons: list[str]) -> list[str]
         if not text:
             continue
         low = text.lower()
+        # P0 Mandatory Scope Guard: never keep Hermes lessons/winning hooks derived from OOS topics
+        if evaluate_domestic_life_scope(title=text, stage="hermes_learning").decision != "ALLOW":
+            continue
         # Chặn hướng dẫn thời lượng sai (VD: "10 giây tiếp theo" gây mâu thuẫn với chuẩn 50-55s)
         if re.search(r"\b(10|12|15)\s*giây\s*tiếp\s*theo\b", low):
             text = re.sub(

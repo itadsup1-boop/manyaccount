@@ -219,6 +219,33 @@ def extract_content_tags(
     }
 
 
+def make_stable_content_id(
+    *,
+    source_type: str = "",
+    source_url: str = "",
+    channel_id: str = "",
+    production_job_id: str = "",
+    title: str = "",
+) -> str:
+    """Derive a deterministic 16-char content_id when source_url, job_id, or title is available (A01)."""
+    import hashlib
+
+    job_clean = str(production_job_id or "").strip()
+    url_clean = str(source_url or "").strip()
+    title_clean = normalize_match_text(title)
+    ch_clean = _clean_channel_id(channel_id).lower()
+    src_clean = str(source_type or "").strip().lower()
+    if job_clean:
+        seed = f"job:{job_clean}|{ch_clean}"
+    elif url_clean:
+        seed = f"src:{src_clean}|{url_clean}|{ch_clean}"
+    elif title_clean:
+        seed = f"title:{src_clean}|{title_clean}|{ch_clean}"
+    else:
+        return uuid.uuid4().hex[:16]
+    return hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
 def record_production_item(
     *,
     channel_id: str,
@@ -234,11 +261,20 @@ def record_production_item(
     music_mood: str = "",
     edit_mode: str = "",
     have_frame: bool = False,
+    have_frame_ai: bool | None = None,
+    have_frame_opencv: bool | None = None,
+    frame_intervals: list[dict[str, Any]] | None = None,
     duration_sec: float = 0.0,
     drive_link: str = "",
     sheet_row: int | None = None,
     playbook_version: int = 0,
     prompt_directive_version: int = 0,
+    template_version: str = "",
+    config_version: str = "",
+    encode_passes: int | None = None,
+    layout_strategy: str = "",
+    publish_status: str = "published",
+    video_id: str = "",
     experiment_id: str = "",
     experiment_variant: str = "",
     content_id: str = "",
@@ -248,6 +284,7 @@ def record_production_item(
     beats_count: int = 0,
     editorial_rubric_score: int | None = None,
     content_tags: Mapping[str, Any] | None = None,
+    deduplicate: bool = True,
     path: str | Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
     """Ghi 1 dòng video đã sản xuất thành công vào sổ cái (thread-safe, không làm lỗi pipeline)."""
@@ -279,10 +316,21 @@ def record_production_item(
             if str(v or "").strip():
                 inferred_tags[str(k)] = str(v).strip()
 
+    resolved_content_id = (
+        str(content_id or "").strip()
+        or make_stable_content_id(
+            source_type=source_type,
+            source_url=source_url,
+            channel_id=clean_channel,
+            production_job_id=production_job_id,
+        )
+    )
+    resolved_have_frame = bool(have_frame_opencv if have_frame_opencv is not None else have_frame)
     entry: dict[str, Any] = {
-        "content_id": str(content_id or "").strip() or uuid.uuid4().hex[:16],
+        "content_id": resolved_content_id,
         "decision_id": str(decision_id or "").strip(),
         "production_job_id": str(production_job_id or "").strip(),
+        "video_id": str(video_id or "").strip(),
         "channel_id": clean_channel,
         "source_type": str(source_type or "unknown").strip().lower(),
         "source_name": str(source_name or "").strip(),
@@ -295,7 +343,10 @@ def record_production_item(
         "tone": str(tone or "").strip(),
         "music_mood": str(music_mood or "").strip().lower(),
         "edit_mode": str(edit_mode or "").strip().lower(),
-        "have_frame": bool(have_frame),
+        "have_frame": resolved_have_frame,
+        "have_frame_ai": bool(have_frame_ai) if have_frame_ai is not None else None,
+        "have_frame_opencv": bool(have_frame_opencv) if have_frame_opencv is not None else None,
+        "frame_intervals": list(frame_intervals or []),
         "duration_sec": round(max(0.0, float(duration_sec or 0.0)), 2),
         "hook_word_count": _word_count(clean_hook),
         "script_word_count": _word_count(clean_script),
@@ -303,8 +354,13 @@ def record_production_item(
         "editorial_rubric_score": int(editorial_rubric_score) if editorial_rubric_score is not None else None,
         "drive_link": str(drive_link or "").strip(),
         "sheet_row": int(sheet_row) if sheet_row not in (None, "") else None,
+        "publish_status": str(publish_status or "published").strip().lower(),
         "playbook_version": resolved_pb_ver,
         "prompt_directive_version": resolved_dir_ver,
+        "template_version": str(template_version or "").strip(),
+        "config_version": str(config_version or "").strip(),
+        "encode_passes": int(encode_passes) if encode_passes is not None else None,
+        "layout_strategy": str(layout_strategy or "").strip(),
         "hermes_prompt_active": bool(auto_pb_enabled or resolved_pb_ver > 0 or resolved_dir_ver > 0),
         "experiment_id": str(experiment_id or "").strip(),
         "experiment_variant": str(experiment_variant or "").strip(),
@@ -313,6 +369,30 @@ def record_production_item(
 
     with _LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
+        if deduplicate and target.exists():
+            # A01 idempotency: avoid duplicate ledger rows when same content_id/production_job_id is re-recorded
+            try:
+                existing_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                for raw_line in reversed(existing_lines[-500:]):
+                    if not raw_line.strip():
+                        continue
+                    try:
+                        prev = json.loads(raw_line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(prev, dict):
+                        continue
+                    same_cid = bool(resolved_content_id and prev.get("content_id") == resolved_content_id)
+                    same_job = bool(
+                        entry["production_job_id"]
+                        and prev.get("production_job_id") == entry["production_job_id"]
+                        and _clean_channel_id(prev.get("channel_id")).lower() == clean_channel.lower()
+                    )
+                    if same_cid or same_job:
+                        prev["duplicate_skipped"] = True
+                        return prev
+            except OSError:
+                pass
         with target.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
