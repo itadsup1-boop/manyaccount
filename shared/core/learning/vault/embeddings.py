@@ -375,21 +375,9 @@ def _embeddings_enabled_in_env() -> bool:
 
 
 def _get_gemini_api_key() -> str:
-    key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if key:
-        return key
-    env_file = PROJECT_ROOT / ".env"
-    if env_file.is_file():
-        try:
-            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                s = line.strip()
-                if s.startswith("GEMINI_API_KEY="):
-                    val = s.split("=", 1)[1].strip().strip('"').strip("'")
-                    if val:
-                        return val
-        except Exception:
-            pass
-    return ""
+    from shared.core.gemini_keys import get_primary_gemini_api_key
+
+    return get_primary_gemini_api_key()
 
 
 def compute_entry_embedding(

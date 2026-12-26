@@ -22,6 +22,12 @@ from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_
 from shared.core.channel_editorial import TARGET_VIDEO_DURATION_SECONDS
 from shared.core.ffmpeg_utils import ffprobe_command
 from shared.core.safe_zone import plan_text_layout
+from shared.core.video.layout_planner import (
+    LayoutPlan,
+    build_layout_video_filter_chain,
+    plan_video_layout,
+)
+from shared.core.video.source_credit import build_source_credit_drawtext_filter
 from shared.core.video_encoding import build_color_filter, final_output_args, resolve_color_grade
 from shared.modules.subtitle_renderer import (
     generate_text_ass,
@@ -29,6 +35,18 @@ from shared.modules.subtitle_renderer import (
     get_subtitle_preset,
 )
 from shared.services.music_selector import build_ducked_mix_filter, select_music
+
+
+_LOSSLESS_INTERMEDIATE_ARGS = (
+    "-c:v", "libx264",
+    "-crf", "0",
+    "-preset", "ultrafast",
+    "-pix_fmt", "yuv420p",
+    "-r", "30",
+    "-c:a", "pcm_s16le",
+    "-ar", "48000",
+    "-ac", "2",
+)
 
 
 def edit_video_no_frame(
@@ -45,7 +63,7 @@ def edit_video_no_frame(
     channel_id=None,
     beats=None,
     preserve_full_source_audio=False,
-    title_on_body=True,
+    title_on_body=False,
     title_text="",
     body_start_sec=0.0,
     intro_overlay_text="",
@@ -59,12 +77,28 @@ def edit_video_no_frame(
     enable_delogo: bool | None = None,
     enable_logo: bool | None = None,
     script_text: str = "",
+    subtitle_duration_sec: float | None = None,
     edit_mode_id: str = "",
+    source_name: str = "",
+    use_smart_layout: bool | None = None,
+    editorial_plan: dict | None = None,
 ):
     """Mode 2: Intro (frame + hook voice/text) -> Body (source video or clean AI voice) -> Concat."""
+    if editorial_plan is not None:
+        from shared.core.video.editorial_cut import render_editorial_cut
+
+        return render_editorial_cut(os.path.join(work_dir, f"final_{job_id}.mp4"), beats,
+                                    [hook_voice_path, body_voice_path], video=source_video, **editorial_plan)
+    if use_smart_layout is None:
+        use_smart_layout = str(os.environ.get("LEGACY_BLUR_LAYOUT", "0")).strip().lower() not in {
+            "1", "true", "yes", "on"
+        }
+
     final_path = os.path.join(work_dir, f"final_{job_id}.mp4")
-    temp_intro = os.path.join(work_dir, f"intro_{job_id}.mp4")
-    temp_body = os.path.join(work_dir, f"body_{job_id}.mp4")
+    inter_ext = ".mkv" if use_smart_layout else ".mp4"
+    temp_intro = os.path.join(work_dir, f"intro_{job_id}{inter_ext}")
+    temp_body = os.path.join(work_dir, f"body_{job_id}{inter_ext}")
+    credit_txt_path = os.path.join(work_dir, f"source_credit_{job_id}.txt")
     render_errors: list[str] = []
 
     hook_duration = 5.0
@@ -84,7 +118,49 @@ def edit_video_no_frame(
         body_start_sec = max(0.0, min(float(body_start_sec or 0.0), source_duration))
     except (TypeError, ValueError):
         body_start_sec = 0.0
-    remaining_source_duration = max(0.1, source_duration - body_start_sec)
+
+    # C02 + C05 + C06: Analyze source scenes, subject span, burned-in text, and smart layout
+    layout_plan: LayoutPlan | None = None
+    intro_start_sec = 0.0
+    duplicate_opening_avoided = False
+    if use_smart_layout and source_video and os.path.exists(source_video):
+        try:
+            layout_plan = plan_video_layout(
+                source_video,
+                hook_duration=hook_duration,
+                body_start_sec=body_start_sec,
+                channel_id=str(channel_id or ""),
+            )
+            intro_start_sec = float(layout_plan.intro_start_sec or 0.0)
+            if layout_plan.recommended_body_start_sec > body_start_sec + 0.001:
+                body_start_sec = float(layout_plan.recommended_body_start_sec)
+            if layout_plan.competitor_frame_detected:
+                print(
+                    f"      🛡️ C02/A04 Tự chặn frame đối thủ ({layout_plan.competitor_frame_mode}, "
+                    f"end={layout_plan.competitor_frame_end_sec}s) → cắt Body từ {body_start_sec:.2f}s, "
+                    f"Intro lấy cảnh sạch {intro_start_sec:.2f}s"
+                )
+            if layout_plan.requires_body_brand_frame:
+                return {"final_path": "", "review_required": True,
+                        "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
+            duplicate_opening_avoided = bool(layout_plan.duplicate_opening_avoided)
+            print(
+                f"      🎯 C05 Smart Layout: {layout_plan.strategy} | "
+                f"main_area={layout_plan.main_visual_area_ratio * 100:.1f}% | "
+                f"blur={layout_plan.blur_area_ratio * 100:.1f}% | "
+                f"subject_keep={layout_plan.subject_retention_score * 100:.0f}% | "
+                f"intro_seek={intro_start_sec:.1f}s | body_start={body_start_sec:.1f}s"
+            )
+        except Exception as lp_err:
+            print(f"      ⚠️ Smart Layout lỗi ({lp_err}) → fallback bố cục cũ")
+            layout_plan = None
+
+    effective_source_end = (
+        min(source_duration, float(layout_plan.recommended_body_end_sec))
+        if (layout_plan is not None and layout_plan.recommended_body_end_sec)
+        else source_duration
+    )
+    remaining_source_duration = max(0.1, effective_source_end - body_start_sec)
     if has_body_voice:
         body_duration = max(0.5, body_voice_dur + 0.25)
     else:
@@ -109,13 +185,23 @@ def edit_video_no_frame(
 
     is_tele_bot = source.get("is_telegram_bot", False)
     raw_logo = source.get("logo_path")
-    logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
-    if not (logo_path and os.path.exists(logo_path)):
-        _ch_logo = os.path.join(
-            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "logo.png"
-        )
-        if os.path.exists(_ch_logo):
-            logo_path = _ch_logo
+    _clean_ch = str(channel_id or "").strip().lstrip("@")
+    _ch_logo = (
+        os.path.join(PROJECT_ROOT, "assets", "channels", _clean_ch, "logo.png")
+        if _clean_ch
+        else ""
+    )
+    if is_tele_bot and raw_logo:
+        logo_path = download_asset_safe("logo", raw_logo)
+    elif raw_logo and os.path.exists(str(raw_logo)):
+        logo_path = str(raw_logo)
+    elif _ch_logo and os.path.exists(_ch_logo):
+        logo_path = _ch_logo
+    elif not _clean_ch or _clean_ch.lower() == "adsupnews":
+        # assets/logo.png là logo riêng của Adsupnews — TUYỆT ĐỐI không gắn đè lên kênh khác
+        logo_path = LOGO_PATH
+    else:
+        logo_path = ""
 
     raw_title_frame = source.get("title_frame_path")
     title_frame_path = (
@@ -159,6 +245,7 @@ def edit_video_no_frame(
     )
     bg_init = "[bg_pre]" if logo_regions else "[bg]"
     common_output = final_output_args()
+    intermediate_output = list(_LOSSLESS_INTERMEDIATE_ARGS) if use_smart_layout else common_output
 
     has_audio = False
     try:
@@ -188,8 +275,11 @@ def edit_video_no_frame(
         print(f"      ⚠️ Không có BGM phù hợp cho mood={music_mood or tone}; giữ audio chính")
 
     # ── PASS 1: INTRO ──
-    print(f"         Tạo video KHÔNG FRAME - Bước 1: Dựng Intro (Độ dài: {hook_duration}s)...")
-    intro_inputs = ["-stream_loop", "-1", "-i", source_video]
+    print(f"         Tạo video KHÔNG FRAME - Bước 1: Dựng Intro (Độ dài: {hook_duration}s, seek={intro_start_sec:.2f}s)...")
+    if intro_start_sec > 0.001:
+        intro_inputs = ["-ss", f"{intro_start_sec:.3f}", "-i", source_video]
+    else:
+        intro_inputs = ["-stream_loop", "-1", "-i", source_video]
     if has_hook_voice:
         intro_inputs += ["-i", hook_voice_path]
     else:
@@ -203,7 +293,21 @@ def edit_video_no_frame(
         intro_inputs += ["-stream_loop", "-1", "-i", music.path]
 
     intro_filters: list[str] = []
-    if is_horiz:
+    if layout_plan is not None:
+        # When brand intro frame covers bottom half (y~1000..1920), place intro showcase cleanly in top transparent window!
+        intro_dst_y = None
+        if has_intro_frame and layout_plan.use_editorial_dark_canvas:
+            intro_dst_y = max(130, min(220, (1050 - layout_plan.dst_h) // 2 + 40))
+        intro_filters.extend(
+            build_layout_video_filter_chain(
+                layout_plan,
+                input_label="[0:v]",
+                output_label=bg_init,
+                eq_filter=eq_filter,
+                dst_y_override=intro_dst_y,
+            )
+        )
+    elif is_horiz:
         intro_filters.extend([
             "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=10:2[bg_blur]",
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=decrease{eq_filter}[fg]",
@@ -279,13 +383,16 @@ def edit_video_no_frame(
         if no_frame_align not in {"left", "center", "right"}:
             no_frame_align = "center"
         no_frame_max_w, title_x = resolve_title_layout_box(text_cfg)
+        effective_intro_y = title_intro_y
+        if layout_plan is not None and layout_plan.use_editorial_dark_canvas and not has_intro_frame:
+            effective_intro_y = layout_plan.overlay.title_y
         layout = plan_text_layout(
             title_overlay_text,
             font_size=title_font_size,
             preferred_x=title_x,
-            preferred_y=title_intro_y,
+            preferred_y=effective_intro_y,
             max_width=no_frame_max_w,
-            clamp_to_safe_zone=not title_manual_position,
+            clamp_to_safe_zone=(not title_manual_position) or (layout_plan is not None and not has_intro_frame),
             allow_extra_lines=True,
         )
         border_part = (
@@ -326,7 +433,7 @@ def edit_video_no_frame(
     cmd_intro = (
         [FFMPEG_BINARY, "-y"] + intro_inputs
         + ["-filter_complex", ";".join(intro_filters), "-map", "[vout]", "-map", "[aout]", "-t", str(intro_mux_duration)]
-        + common_output + [temp_intro]
+        + intermediate_output + [temp_intro]
     )
     try:
         subprocess.run(cmd_intro, check=True, capture_output=True, text=True)
@@ -390,7 +497,16 @@ def edit_video_no_frame(
         next_idx += 1
 
     body_filters: list[str] = []
-    if is_horiz:
+    if layout_plan is not None:
+        body_filters.extend(
+            build_layout_video_filter_chain(
+                layout_plan,
+                input_label="[0:v]",
+                output_label=bg_init,
+                eq_filter=eq_filter,
+            )
+        )
+    elif is_horiz:
         body_filters.extend([
             "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=10:2[bg_blur]",
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=decrease{eq_filter}[fg]",
@@ -455,14 +571,23 @@ def edit_video_no_frame(
             "text_align": text_cfg.get("sub_align"),
         }
         subtitle_preset = get_subtitle_preset(channel_id, sub_overrides)
+        if layout_plan is not None and (
+            layout_plan.use_editorial_dark_canvas or layout_plan.overlay.subtitle_shifted
+        ):
+            subtitle_preset["margin_v"] = int(layout_plan.overlay.subtitle_margin_v)
         manual_sub = str(text_cfg.get("text_position_mode", "manual")).strip().lower() == "manual"
         body_ass_target = os.path.join(work_dir, f"subtitle_{job_id}.ass")
         body_ass_path = None
         if script_text:
+            effective_sub_dur = (
+                max(1.0, min(body_duration, float(subtitle_duration_sec)))
+                if subtitle_duration_sec is not None and float(subtitle_duration_sec) > 0.5
+                else max(body_duration, 1.0)
+            )
             body_ass_path = generate_text_ass(
                 script_text,
                 body_ass_target,
-                duration=max(body_duration, 1.0),
+                duration=effective_sub_dur,
                 time_offset=0.0,
                 words_per_line=subtitle_preset["max_words"],
                 font_size=subtitle_preset["font_size"],
@@ -519,7 +644,7 @@ def edit_video_no_frame(
     cmd_body = (
         [FFMPEG_BINARY, "-y"] + body_inputs
         + ["-filter_complex", ";".join(body_filters), "-map", "[vout]", "-map", audio_map, "-t", f"{body_duration:.3f}"]
-        + common_output + extra_tail + [temp_body]
+        + intermediate_output + extra_tail + [temp_body]
     )
     try:
         subprocess.run(cmd_body, check=True, capture_output=True, text=True)
@@ -528,27 +653,53 @@ def edit_video_no_frame(
         render_errors.append(f"body: {detail}")
         print(f"❌ Lỗi render Body: {detail}")
 
-    # ── PASS 3: CONCAT ──
+    # ── PASS 3: CONCAT (+ FUSED SOURCE CREDIT IN SINGLE FINAL DELIVERY ENCODE) ──
     print("         Tạo video KHÔNG FRAME - Bước 3: Ghép nối (Concat)...")
     concat_files = [path for path in (temp_intro, temp_body) if os.path.exists(path)]
+    clean_credit_src = str(source_name or "").strip()
+    credit_drawtext = ""
+    if use_smart_layout and clean_credit_src:
+        try:
+            credit_x = layout_plan.overlay.source_credit_x if layout_plan else None
+            credit_y = layout_plan.overlay.source_credit_y if layout_plan else None
+            credit_drawtext = build_source_credit_drawtext_filter(
+                clean_credit_src,
+                credit_txt_path,
+                x=credit_x,
+                y=credit_y,
+            )
+        except Exception as sc_err:
+            print(f"         ⚠️ Không gộp được source_credit vào pass cuối ({sc_err}) → fallback hậu kỳ")
+            credit_drawtext = ""
+
     if len(concat_files) == 2:
+        vcat_out = "[vcat_pre]" if credit_drawtext else "[vcat]"
         concat_filter = (
             "[0:v:0]setpts=PTS-STARTPTS[v0];"
             "[0:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
             "[1:v:0]setpts=PTS-STARTPTS[v1];"
             "[1:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
-            "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vcat][acat]"
+            f"[v0][a0][v1][a1]concat=n=2:v=1:a=1{vcat_out}[acat]"
         )
+        if credit_drawtext:
+            concat_filter += f";[vcat_pre]{credit_drawtext}[vcat]"
         cmd_concat = [
             FFMPEG_BINARY, "-y", "-i", concat_files[0], "-i", concat_files[1],
             "-filter_complex", concat_filter, "-map", "[vcat]", "-map", "[acat]",
             *common_output, final_path,
         ]
     elif len(concat_files) == 1:
-        cmd_concat = [
-            FFMPEG_BINARY, "-y", "-i", concat_files[0],
-            "-map", "0:v:0", "-map", "0:a:0?", *common_output, final_path,
-        ]
+        if credit_drawtext:
+            cmd_concat = [
+                FFMPEG_BINARY, "-y", "-i", concat_files[0],
+                "-vf", credit_drawtext,
+                "-map", "0:v:0", "-map", "0:a:0?", *common_output, final_path,
+            ]
+        else:
+            cmd_concat = [
+                FFMPEG_BINARY, "-y", "-i", concat_files[0],
+                "-map", "0:v:0", "-map", "0:a:0?", *common_output, final_path,
+            ]
     else:
         cmd_concat = []
 
@@ -561,7 +712,7 @@ def edit_video_no_frame(
         render_errors.append(f"concat: {detail}")
         print(f"❌ Lỗi Concat: {detail}")
 
-    for tmp in (temp_intro, temp_body):
+    for tmp in (temp_intro, temp_body, credit_txt_path):
         try:
             os.remove(tmp)
         except OSError:
@@ -576,12 +727,32 @@ def edit_video_no_frame(
         }
 
     size_mb = os.path.getsize(final_path) / 1024 / 1024
-    print(f"         ✅ Video NO FRAME: {size_mb:.1f}MB")
+    print(f"         ✅ Video NO FRAME: {size_mb:.1f}MB (lossy_passes={1 if use_smart_layout else 2})")
 
+    watermark_still_detected = False
+    watermark_details: dict[str, Any] = {
+        "source_regions": [list(r) for r in (logo_regions or [])],
+        "delogo_applied": bool(logo_regions),
+    }
     if logo_regions:
         from shared.modules.logo_detector import verify_watermark_removed
 
         if not verify_watermark_removed(final_path, logo_regions):
-            print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur (đã xử lý blur).")
+            print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur → đánh dấu để QA kiểm duyệt (A04).")
+            watermark_still_detected = True
+            watermark_details["residual_detected"] = True
 
-    return {"final_path": final_path, "watermark_detected": False}
+    return {
+        "final_path": final_path,
+        "watermark_detected": watermark_still_detected,
+        "watermark_details": watermark_details,
+        "source_credit_applied": bool(credit_drawtext),
+        "encode_passes": 1 if use_smart_layout else 2,
+        "layout_strategy": layout_plan.strategy if layout_plan else "legacy_blur_strip",
+        "layout_plan": layout_plan.to_dict() if layout_plan else None,
+        "duplicate_opening_avoided": duplicate_opening_avoided,
+        "intro_start_sec": intro_start_sec,
+        "body_start_sec": body_start_sec,
+        "competitor_frame_detected": bool(layout_plan.competitor_frame_detected) if layout_plan else False,
+        "competitor_frame_mode": layout_plan.competitor_frame_mode if layout_plan else "none",
+    }

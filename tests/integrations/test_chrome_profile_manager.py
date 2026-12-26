@@ -57,6 +57,41 @@ class ChromeProfileManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "profile dùng chung"):
             manager.delete_profile("chatgpt_general", "chrome_chatgpt", "chrome_chatgpt", "admin")
 
+    def test_sync_to_targets_overwrites_existing_and_supports_cross_chatgpt_tools(self):
+        src = _profile(self.root, "chrome_chatgpt_Adsupnews")
+        (src / "Default" / "Network" / "Cookies").write_bytes(b"fresh_logged_in_cookie")
+        stale_video = _profile(self.root, "chrome_chatgpt_gbn.car.24h")
+        (stale_video / "Default" / "Network" / "Cookies").write_bytes(b"expired")
+        stale_article = _profile(self.root, "chrome_article_chatgpt_Adsupnews")
+        (stale_article / "Default" / "Network" / "Cookies").write_bytes(b"expired_article")
+
+        manager = ChromeProfileManager(self.root)
+        res = manager.sync_to_targets(
+            "chatgpt_general",
+            "chrome_chatgpt_Adsupnews",
+            [
+                "chatgpt_general:chrome_chatgpt_gbn.car.24h",
+                "chatgpt_article:chrome_article_chatgpt_Adsupnews",
+            ],
+            "admin",
+            new_channels=["showbiz124h"],
+        )
+        self.assertEqual(res["cloned_count"], 3)
+        self.assertEqual(
+            (stale_video / "Default" / "Network" / "Cookies").read_bytes(),
+            b"fresh_logged_in_cookie",
+        )
+        self.assertEqual(
+            (stale_article / "Default" / "Network" / "Cookies").read_bytes(),
+            b"fresh_logged_in_cookie",
+        )
+        created_new = self.root / "data" / "chrome_profiles" / "chatgpt" / "chrome_chatgpt_showbiz124h"
+        self.assertEqual(
+            (created_new / "Default" / "Network" / "Cookies").read_bytes(),
+            b"fresh_logged_in_cookie",
+        )
+
+
 
 if __name__ == "__main__":
     unittest.main()

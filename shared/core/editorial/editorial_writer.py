@@ -31,6 +31,7 @@ from shared.core.content_validator import (
     FLAT_DESCRIPTIVE_HOOK_MARKERS,
     GENERIC_CTAS,
     GENERIC_HOOK_PREFIXES,
+    detect_vague_filler_phrases,
     validate_content,
 )
 from shared.core.prompt_builder import get_content_profile
@@ -453,14 +454,15 @@ def evaluate_editorial_rubric(
         hook_score += 3
     has_generic = any(hook_low.startswith(p) for p in GENERIC_HOOK_PREFIXES)
     has_flat = any(m in hook_low for m in FLAT_DESCRIPTIVE_HOOK_MARKERS)
-    if hook and not has_generic and not has_flat:
+    has_vague_hook = bool(detect_vague_filler_phrases(hook))
+    if hook and not has_generic and not has_flat and not has_vague_hook:
         hook_score += 5
     has_num = bool(re.search(r"\d", hook))
     has_proper = bool(re.search(r"(?<!^)\b[A-ZÀ-Ỹ][a-zà-ỹ]{2,}", hook))
     has_signal = any(sig in hook_low for sig in _CONFLICT_OR_CONCRETE_SIGNALS)
-    if has_num or has_signal or has_proper:
+    if (has_num or has_signal or has_proper) and not has_vague_hook:
         hook_score += 5
-    elif hook:
+    elif hook and not has_vague_hook:
         hook_score += 2
 
     # 4. Narrative arc (0-15)
@@ -505,6 +507,9 @@ def evaluate_editorial_rubric(
         value_score += 4
     elif not is_hook_only:
         value_score += 2
+    vague_surface_hits = detect_vague_filler_phrases(surface)
+    if vague_surface_hits:
+        value_score = max(0, value_score - min(10, 5 * len(vague_surface_hits)))
 
     # 6. Prose craft (0-15)
     prose_score = 0
@@ -676,8 +681,10 @@ def polish_editorial_content(
     if hook_wc < 7 or hook_wc > 20:
         return base, {"applied": False, "reason": f"hook_word_count_out_of_range({hook_wc})"}
     hook_low = cand_hook.lower()
-    if any(hook_low.startswith(p) for p in GENERIC_HOOK_PREFIXES) or any(
-        m in hook_low for m in FLAT_DESCRIPTIVE_HOOK_MARKERS
+    if (
+        any(hook_low.startswith(p) for p in GENERIC_HOOK_PREFIXES)
+        or any(m in hook_low for m in FLAT_DESCRIPTIVE_HOOK_MARKERS)
+        or bool(detect_vague_filler_phrases(cand_hook))
     ):
         return base, {"applied": False, "reason": "hook_still_flat_or_generic"}
 
@@ -688,6 +695,8 @@ def polish_editorial_content(
         script_low = cand_script.lower()
         if any(cta in script_low for cta in GENERIC_CTAS):
             return base, {"applied": False, "reason": "generic_cta_detected"}
+        if len(detect_vague_filler_phrases(cand_script)) >= 2:
+            return base, {"applied": False, "reason": "script_vague_filler_detected"}
         if len(re.findall(r"\bnăm\s+(?:19|20)\d{2}\b", script_low)) >= 4:
             return base, {"applied": False, "reason": "timeline_listing_detected"}
 

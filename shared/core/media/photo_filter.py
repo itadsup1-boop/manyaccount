@@ -194,10 +194,21 @@ def check_context_match(
 
     reasons: list[str] = []
 
-    # 1. Optional Vision AI verdict overrides when explicitly failed
-    if isinstance(vision_check, Mapping) and vision_check.get("passed") is False:
-        reasons.append(f"vision_mismatch:{vision_check.get('reason', '')}")
-        return {"passed": False, "score": float(vision_check.get("score") or 0) / 100.0, "reasons": reasons}
+    # 1. Optional Vision AI verdict: NEVER treat skipped/unverified Vision as verified passing (A03)
+    if isinstance(vision_check, Mapping) and vision_check:
+        is_unverified = (
+            bool(vision_check.get("skipped"))
+            or vision_check.get("verified") is False
+            or str(vision_check.get("status") or "").strip().lower() == "unverified"
+        )
+        if is_unverified:
+            reasons.append(f"vision_unverified:{vision_check.get('reason', 'skipped')}")
+            return {"passed": False, "verified": False, "score": None, "reasons": reasons}
+        if vision_check.get("passed") is not True:
+            reasons.append(f"vision_mismatch:{vision_check.get('reason', '')}")
+            raw_score = vision_check.get("score")
+            norm_score = (float(raw_score) / 100.0) if raw_score is not None else None
+            return {"passed": False, "verified": True, "score": norm_score, "reasons": reasons}
 
     tags = candidate.get("tags")
     tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")

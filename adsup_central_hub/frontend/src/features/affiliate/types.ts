@@ -1,3 +1,16 @@
+export type AffiliateVideoEngine = 'flow' | 'grok';
+export type AffiliateFlowMode = 'custom_project' | 'frames_to_video' | 'ingredients_to_video';
+export type AffiliateAspectRatio = '9:16' | '16:9';
+
+export interface AffiliateSettings {
+  video_engine: AffiliateVideoEngine;
+  flow_url: string;
+  flow_mode: AffiliateFlowMode;
+  flow_aspect_ratio: AffiliateAspectRatio;
+  use_nano_banana: boolean;
+  upload_drive: boolean;
+}
+
 export interface AffiliateMediaFile {
   id: string;
   name: string;
@@ -12,6 +25,12 @@ export interface RenderQueueItem {
   image_file: string;
   video_file: string;
   audio_file: string;
+  video_engine?: AffiliateVideoEngine;
+  flow_url?: string;
+  flow_mode?: AffiliateFlowMode;
+  flow_aspect_ratio?: AffiliateAspectRatio;
+  use_nano_banana?: boolean;
+  output_file?: string;
   prompt: string;
   outfit: string;
   status: 'pending' | 'processing' | 'completed' | 'failed';
@@ -25,6 +44,19 @@ export interface OutputVideoItem {
   size: number;
   created_at: string;
   url: string;
+}
+
+export interface AffiliateChromeProfile {
+  id: string;
+  label: string;
+  subtitle: string;
+  path: string;
+  login_url: string;
+  in_use: boolean;
+  has_session: boolean;
+  status: 'ready' | 'in_use' | 'not_logged_in';
+  size_mb: number;
+  last_used: string;
 }
 
 export function formatFileSize(bytes: number) {

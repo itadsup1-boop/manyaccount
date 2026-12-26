@@ -8,7 +8,12 @@ from typing import Any, Callable, Mapping
 
 from shared.core.content_normalizer import normalize_content
 from shared.core.content_repair import PreparedContent
-from shared.core.content_validator import ContentValidationReport, ValidationIssue
+from shared.core.content_validator import (
+    ContentValidationReport,
+    ValidationIssue,
+    detect_vague_filler_phrases,
+    has_concrete_anchor,
+)
 from shared.core.prompt_builder import build_channel_instruction
 
 
@@ -260,14 +265,19 @@ def build_hook_prompt(
             operator_profiles=operator_profiles,
         ),
         (
-            "Xem video, lời thoại (nếu có) và caption để tạo ĐÚNG MỘT câu hook tiếng Việt tự nhiên cho Voice AI đọc mở đầu:\n"
-            "- Nếu bài viết thiếu dữ liệu và tiêu đề/caption ngắn gọn (≤ 18 từ): dùng sát nội dung tiêu đề bài viết đó làm `hook`.\n"
-            "- Nếu tiêu đề/caption bài viết dài, đầy đủ nội dung (> 18 từ hoặc nhiều câu): biến tấu lại thành 1 đoạn `hook` súc tích, "
-            "thu hút dài 7-18 từ, nêu thẳng chủ thể và sự việc cốt lõi, không dài dòng và không bịa thêm dữ kiện.\n"
+            "Xem video, lời thoại (nếu có) và caption để tạo ĐÚNG MỘT câu `hook` tiếng Việt tự nhiên (9-18 từ) cho Voice AI đọc mở đầu:\n"
+            "- QUY TẮC B04 CỐT LÕI (CHỐNG VIẾT VÔ NGHĨA): Phải nêu thẳng CHỦ THỂ + SỰ VIỆC/CẢNH TƯỢNG CỤ THỂ + ĐỊA ĐIỂM/CON SỐ (nếu có) ngay trong câu hook để người xem hiểu ngay vì sao đáng xem.\n"
+            "  + Cấm tuyệt đối câu mơ hồ rỗng nghĩa không nói rõ chuyện gì: 'Khoảnh khắc đáng chú ý...', 'Diễn biến bất ngờ...', 'Đang gây xôn xao mạng xã hội...', 'Khiến ai xem cũng phải ngỡ ngàng...'.\n"
+            "  + Ví dụ: thay 'Khoảnh khắc đáng chú ý đang gây xôn xao' bằng 'Mây vàng phủ kín đỉnh núi lúc hoàng hôn ngay giữa thành phố Lai Châu'.\n"
+            "- Viết câu `hook` súc tích, thu hút, KHÔNG chép y hệt `title_tiktok` và TUYỆT ĐỐI KHÔNG bịa thêm dữ kiện ngoài caption/lời thoại/video.\n"
+            "- Áp dụng ưu tiên các bài học hiệu suất & mẫu Hook thắng/flop mà Hermes tự học bên dưới (nếu có) để quyết định góc mở và cách dẫn.\n"
+            "- LẰN RANH ĐỎ AN TOÀN BẮT BUỘC:\n"
+            "  + CHÍNH TRỊ & NHÀ NƯỚC: TUYỆT ĐỐI KHÔNG nhắc đến, không ám chỉ, không tạo hiểu lầm hay kích động tranh cãi liên quan tới chính trị, Đảng, Nhà nước, lãnh đạo, cơ quan công quyền.\n"
+            "  + TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người, bệnh hiểm nghèo): bắt buộc viết NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG và tôn trọng nạn nhân.\n"
             "- Giọng TTS chỉ đọc câu này ở đầu video; phần sau giữ nguyên video và âm thanh gốc nên `script_voice` và `beats` bắt buộc "
             "để trống, `have_frame` bắt buộc false.\n"
-            "- KHÔNG ĐƯỢC đặt should_make_video=false hay topic_fit=false chỉ vì thiếu dữ kiện, thiếu lời thoại hay video ngắn; "
-            "chỉ từ chối nếu nội dung vi phạm an toàn/chính sách nghiêm trọng."
+            "- Nếu nội dung SAI CHỦ ĐỀ định vị kênh hoặc vi phạm an toàn/chính sách nghiêm trọng, BẮT BUỘC đặt `topic_fit=false` và `should_make_video=false` "
+            "(TUYỆT ĐỐI không ép `topic_fit=true` để kéo sang kênh khác chủ đề). Chỉ bỏ qua thiếu dữ kiện khi nội dung thực sự đúng chủ đề kênh."
         ),
         f"CAPTION / TIÊU ĐỀ BÀI VIẾT\n{cleaned_caption}",
     ]
@@ -276,13 +286,26 @@ def build_hook_prompt(
             f"LỜI THOẠI BÓC TÁCH TỪ VIDEO (WHISPER)\n{whisper_transcript.strip()}"
         )
     try:
-        from shared.core.channel_learning import load_prompt_learning
+        from shared.core.channel_learning import load_prompt_learning_bundle
 
-        learning_lessons = load_prompt_learning(channel_id)
-        if learning_lessons:
+        bundle = load_prompt_learning_bundle(channel_id)
+        learning_lines: list[str] = [f"- {lesson}" for lesson in (bundle.get("prompt_lessons") or [])[:4]]
+        winners = bundle.get("winning_hooks") or []
+        if winners:
+            learning_lines.append(
+                "🔥 MẪU HOOK THẮNG THẬT CỦA KÊNH (học nhịp & góc mở, không chép dữ kiện): "
+                + " | ".join(f'"{h}"' for h in winners[:3])
+            )
+        flops = bundle.get("losing_examples") or []
+        if flops:
+            learning_lines.append(
+                "❄️ MẪU HOOK FLOP CẦN NÉ TUYỆT ĐỐI: "
+                + " | ".join(f'"{h}"' for h in flops[:3])
+            )
+        if learning_lines:
             sections.append(
-                "BÀI HỌC HIỆU SUẤT KÊNH (CHỈ DÙNG ĐỂ VIẾT HOOK HAY HƠN, KHÔNG BỊA DỮ KIỆN)\n"
-                + "\n".join(f"- {lesson}" for lesson in learning_lessons[:6])
+                "BÀI HỌC HIỆU SUẤT KÊNH (ƯU TIÊN ÁP DỤNG ĐỂ VIẾT HOOK TRANH LUẬN KÉO VIEW/LIKE/CMT, KHÔNG BỊA DỮ KIỆN)\n"
+                + "\n".join(learning_lines)
             )
     except Exception:
         pass
@@ -340,7 +363,8 @@ def prepare_hook_content(
 
     errors: list[ValidationIssue] = []
     warnings: list[ValidationIssue] = []
-    hook_words = _words(content.get("selected_hook") or content.get("hook"))
+    final_hook = str(content.get("selected_hook") or content.get("hook") or "").strip()
+    hook_words = _words(final_hook)
     if len(hook_words) < 2:
         errors.append(
             ValidationIssue("HOOK_EMPTY", "Không tạo được hook từ video/caption.", "hook", "error")
@@ -352,6 +376,48 @@ def prepare_hook_content(
                 "Hook ngoài khung 7-18 từ nhưng vẫn hợp lệ cho chế độ đọc title/hook.",
                 "hook",
                 "warning",
+            )
+        )
+    vague_hook_hits = detect_vague_filler_phrases(final_hook)
+    if vague_hook_hits:
+        if not has_concrete_anchor(final_hook):
+            errors.append(
+                ValidationIssue(
+                    "HOOK_VAGUE_CLICKBAIT",
+                    (
+                        f"Hook chỉ chứa cụm mơ hồ vô nghĩa ({vague_hook_hits[:2]}) và không có "
+                        "địa điểm/chủ thể/sự kiện cụ thể; hãy nêu thẳng chuyện gì xảy ra ở đâu."
+                    ),
+                    "hook",
+                    "error",
+                )
+            )
+        else:
+            warnings.append(
+                ValidationIssue(
+                    "HOOK_CONTAINS_CLICHE",
+                    f"Hook vẫn còn cụm sáo rỗng ({vague_hook_hits[:2]}); nên cắt gọn để giữ chi tiết cụ thể.",
+                    "hook",
+                    "warning",
+                )
+            )
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    hook_scope = evaluate_domestic_life_scope(
+        title=str(content.get("title_tiktok") or ""),
+        hook=final_hook,
+        description=caption,
+        url=source_url,
+        source_type="facebook",
+        stage="pre_render",
+    )
+    if hook_scope.decision == "REJECT":
+        errors.append(
+            ValidationIssue(
+                "DOMESTIC_SCOPE_REJECTED",
+                hook_scope.reason,
+                "hook",
+                "error",
             )
         )
     if not str(content.get("title_tiktok") or "").strip():
@@ -404,6 +470,9 @@ def build_low_data_hook_fallback(
     """
     raw = dict(raw_content or {})
     if is_safety_rejection(raw):
+        return None
+    # A02: Never rescue an explicit off-topic rejection by switching into hook_then_original mode
+    if raw.get("topic_fit") is False or str(raw.get("topic_fit", "")).strip().lower() == "false":
         return None
 
     clean_cap = clean_facebook_caption(caption)
@@ -504,7 +573,6 @@ def build_low_data_hook_fallback(
 _ORIGINAL_SOURCE_QA_NON_BLOCKING = frozenset(
     {
         "LONG_SILENCE_DETECTED",
-        "FREEZE_FRAME_DETECTED",
         "LOUDNESS_OUT_OF_RANGE",
         "LOUDNESS_UNMEASURABLE",
     }
@@ -515,17 +583,20 @@ def filter_qa_blocking_errors(
     blocking_errors: Any,
     *,
     preserve_original_audio: bool = False,
+    source_static_verified: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """Tách lỗi VideoQA thực sự chặn upload khỏi cảnh báo chấp nhận được.
+    """Tách lỗi VideoQA thực sự chặn/chuyển duyệt khỏi cảnh báo nguồn gốc hợp lệ (A04).
 
-    - Luôn bỏ qua WATERMARK_DETECTED vì pipeline đã xử lý delogo/blur.
-    - Với chế độ giữ video & âm thanh gốc (Hook + video gốc / chỉ tiêu đề /
-      giữ nguyên), clip camera/đường phố tự nhiên có thể im lặng hoặc đứng
-      hình trên 8 giây nên không chặn upload vì các lỗi nội dung nguồn này.
+    - KHÔNG tự động bỏ qua WATERMARK_DETECTED (phải chặn/chuyển duyệt REVIEW).
+    - KHÔNG tự động bỏ qua FREEZE_FRAME_DETECTED trừ khi đã đối chiếu khung nguồn
+      xác nhận chính nguồn là cảnh tĩnh hợp lệ (`source_static_verified=True`).
+    - Với chế độ giữ âm thanh gốc, chỉ miễn các lỗi im lặng / loudness thuộc âm thanh gốc.
     """
-    ignored = {"WATERMARK_DETECTED"}
+    ignored: set[str] = set()
     if preserve_original_audio:
         ignored.update(_ORIGINAL_SOURCE_QA_NON_BLOCKING)
+    if source_static_verified:
+        ignored.add("FREEZE_FRAME_DETECTED")
     real_blocking: list[str] = []
     downgraded: list[str] = []
     for err in blocking_errors or ():

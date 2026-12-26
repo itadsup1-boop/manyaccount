@@ -140,18 +140,30 @@ def evaluate_job_media_readiness(
         intentional = is_intentional_text_only_beat(merged)
         asset_id = str(merged.get("asset_id") or "").strip()
         asset_exists: bool | None = None
+        filter_passed: bool | None = None
         if asset_id and manifest_by_id:
             rec = manifest_by_id.get(asset_id)
             if rec is None:
                 asset_exists = False
-            elif job_dir:
-                local_rel = str(rec.get("local_path") or "")
-                full = local_rel if os.path.isabs(local_rel) else os.path.join(job_dir, local_rel)
-                asset_exists = bool(local_rel and os.path.isfile(full))
             else:
-                asset_exists = True
+                vc = rec.get("vision_check")
+                if isinstance(vc, Mapping) and (
+                    bool(vc.get("skipped"))
+                    or vc.get("verified") is False
+                    or str(vc.get("status") or "").strip().lower() == "unverified"
+                    or vc.get("passed") is False
+                ):
+                    filter_passed = False
+                    merged = dict(merged)
+                    merged["reason"] = str(merged.get("reason") or f"vision_unverified:{vc.get('reason', '')}")
+                if job_dir:
+                    local_rel = str(rec.get("local_path") or "")
+                    full = local_rel if os.path.isabs(local_rel) else os.path.join(job_dir, local_rel)
+                    asset_exists = bool(local_rel and os.path.isfile(full))
+                else:
+                    asset_exists = True
 
-        status = resolve_beat_asset_status(merged, asset_exists=asset_exists)
+        status = resolve_beat_asset_status(merged, asset_exists=asset_exists, filter_passed=filter_passed)
         requires_real = not intentional
 
         if status == "text_only_intentional":

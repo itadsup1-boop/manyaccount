@@ -20,6 +20,7 @@ from shared.core.channels.registry import (
     get_all_target_channels,
     load_custom_routing_rules,
 )
+from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
 
 def get_effective_channel_rules(
@@ -160,25 +161,20 @@ CHANNEL_RULES: dict[str, dict[str, Any]] = {
     "Adsupnews": {
         "label": "Adsup News",
         "categories": (
-            "trong nước", "quốc tế", "thế giới", "đời sống", "công nghệ",
-            "chuyển đổi số", "giải thích", "news explainer", "thời sự",
-            "pháp luật", "nhân ái", "du lịch", "giáo dục",
+            "trong nước", "đời sống", "công nghệ",
+            "giải thích", "news explainer", "nhân ái", "du lịch", "giáo dục", "ẩm thực", "gia đình",
         ),
         "strong_keywords": (
-            "hầu tòa", "ra tòa", "tạm giam", "phiên tòa", "tòa án", "tand",
-            "bị cáo", "bị hại", "xét xử", "khởi tố", "bắt tạm giam", "lừa đảo",
-            "chiếm đoạt tài sản", "nhận hối lộ", "pháp luật", "công an", "cảnh sát",
-            "shark thủy", "egroup", "phạm nhân", "trại giam", "trốn trại", "tội phạm",
-            "thông xe", "cầu mai lĩnh", "metro", "thi công", "giao thông", "phân luồng",
-            "cứu hộ", "lũ lụt", "bão", "thiên tai", "động đất", "sạt lở", "cháy",
-            "tai nạn", "thủy lôi", "bắt cóc", "chiến tranh", "quân sự", "ông trump",
-            "tổng thống", "xe thu gom rác", "diễn tập",
-            "giáo dục", "học sinh", "y tế", "bệnh viện", "thời tiết",
-            "quốc hội", "chính phủ", "ngoại giao", "công nghệ ai", "trí tuệ nhân tạo",
-            "khoa học", "không gian", "môi trường", "đời sống", "xã hội",
+            "cứu hộ", "lũ lụt", "bão", "thiên tai", "sạt lở", "cháy",
+            "tai nạn", "thông xe", "cầu mai lĩnh", "metro", "thi công", "giao thông",
+            "xe thu gom rác", "giáo dục",
+            "học sinh", "sinh viên", "trường lớp", "y tế", "bệnh viện", "thời tiết",
+            "công nghệ ai", "trí tuệ nhân tạo", "khoa học", "môi trường",
+            "đời sống", "gia đình", "chợ", "bữa cơm", "phòng trọ", "cải tạo phòng",
+            "chuyện tử tế", "du lịch", "ẩm thực", "nghề nghiệp", "mẹo tiêu dùng",
         ),
         "medium_keywords": (
-            "người dân", "cơ quan chức năng", "điều tra", "thông báo", "sự kiện",
+            "người dân", "cộng đồng", "trải nghiệm", "sự kiện",
         ),
     },
 }
@@ -219,6 +215,17 @@ def _load_channel_profile_summaries(
 ) -> dict[str, str]:
     root = str(project_root) if project_root else PROJECT_ROOT
     effective = get_effective_channel_rules(routing_rules_path=routing_rules_path)
+    editorial_profiles: dict[str, Any] = {}
+    ed_path = os.path.join(root, "config", "channel_editorial_profiles.json")
+    if os.path.exists(ed_path):
+        try:
+            with open(ed_path, "r", encoding="utf-8") as fh:
+                loaded_ed = json.load(fh)
+            if isinstance(loaded_ed, dict):
+                editorial_profiles = loaded_ed
+        except Exception:
+            pass
+
     summaries: dict[str, str] = {}
     for ch in enabled_channels:
         cfg_path = os.path.join(root, "assets", "channels", ch, "config.json")
@@ -238,8 +245,22 @@ def _load_channel_profile_summaries(
                 )
             except Exception:
                 pass
+        ed_entry = editorial_profiles.get(ch) if isinstance(editorial_profiles.get(ch), dict) else {}
+        ed_cp = ed_entry.get("content_profile") if isinstance(ed_entry.get("content_profile"), dict) else {}
+        avoid_txt = str(ed_cp.get("avoid") or "").strip()
+        if not niche and ed_cp:
+            niche = " | ".join(
+                part
+                for part in (
+                    str(ed_cp.get("channel_name") or "").strip(),
+                    str(ed_cp.get("topic") or "").strip(),
+                )
+                if part
+            )
         if not niche:
             niche = effective.get(ch, {}).get("label", ch)
+        if avoid_txt:
+            niche = f"{niche} (TRÁNH: {avoid_txt[:140]})"
         summaries[ch] = niche
     return summaries
 
@@ -298,8 +319,14 @@ def _ai_route_with_gemini(
     routing_rules_path: str | Path | None = None,
     project_root: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        has_any_gemini_api_key,
+        is_gemini_key_rotatable_error,
+    )
+
+    if not has_any_gemini_api_key():
         return None
     try:
         import requests
@@ -313,38 +340,59 @@ def _ai_route_with_gemini(
     )
     channels_desc = "\n".join(f"- {ch}: {desc}" for ch, desc in summaries.items())
     prompt = (
-        "Bạn là biên tập viên điều phối nội dung cho hệ thống 6 kênh tin tức TikTok.\n"
-        "Hãy chọn ĐÚNG 1 kênh phù hợp nhất cho video dưới đây (hoặc `SKIP` nếu là quảng cáo/PR thuần túy).\n\n"
+        "Bạn là biên tập viên điều phối nội dung cho hệ thống kênh tin tức TikTok.\n"
+        "Hãy chọn ĐÚNG 1 kênh PHÙ HỢP NHẤT trong DANH SÁCH KÊNH được phép bên dưới, "
+        "hoặc trả về `SKIP` nếu là quảng cáo/PR HOẶC nội dung KHÔNG khớp chủ đề của BẤT KỲ kênh nào trong danh sách được phép "
+        "(tuyệt đối KHÔNG ép clip đời sống/học đường/giải trí vào kênh tài chính, thể thao, xe hơi hay thẩm mỹ chỉ để đủ số lượng).\n\n"
         f"DANH SÁCH KÊNH:\n{channels_desc}\n\n"
-        "QUY TẮC BẮT BUỘC:\n"
-        "- `showbiz124h`: CHỈ chọn khi video nói trực tiếp về ca sĩ, diễn viên, nghệ sĩ biểu diễn, hoa hậu, người mẫu, idol/nhóm nhạc, phim ảnh hoặc âm nhạc. "
-        "TUYỆT ĐỐI KHÔNG chọn `showbiz124h` cho doanh nhân/Shark (như Shark Thủy), tin tòa án/pháp luật/hầu tòa, tin cầu đường/giao thông, kinh tế hay tin động vật/xã hội!\n"
-        "- `taichinh24444h`: Kinh tế, tài chính, giá vàng, chứng khoán, ngân hàng, doanh nghiệp, chi phí/đầu tư, thuế, BĐS, BHXH, lương hưu, giá cả thị trường. "
-        "(Lưu ý: vụ án hình sự/hầu tòa lừa đảo như Shark Thủy thuộc tin thời sự - pháp luật → chọn `Adsupnews`, KHÔNG chọn `taichinh24444h`).\n"
-        "- `adsup_sport`: Thể thao, bóng đá, bóng rổ, pickleball, cầu lông, tennis, VĐV, cầu thủ, thủ môn, HLV, giải đấu.\n"
-        "- `gbn.car.24h`: Ô tô, xe điện, xe máy, giá xe, đánh giá xe, hãng xe (KHÔNG chọn cho tin xây cầu, thông xe, metro, kẹt xe hay tai nạn giao thông).\n"
-        "- `tintucthammy24h`: Thẩm mỹ, phẫu thuật thẩm mỹ, dao kéo, làm đẹp, da liễu, nha khoa, chăm sóc da.\n"
-        "- `Adsupnews`: Tin thời sự, xã hội, pháp luật, tòa án/xét xử/tạm giam (VD: Shark Thủy hầu tòa), giao thông/hạ tầng (VD: Cầu Mai Lĩnh thông xe), thiên tai, giáo dục, y tế, đời sống, công nghệ, quốc tế (mặc định).\n\n"
+        "QUY TẮC PHẠM VI BẮT BUỘC (ƯU TIÊN CAO NHẤT — CHỈ LÀM TIN ĐỜI SỐNG TRONG NƯỚC):\n"
+        "- BẮT BUỘC trả `SKIP` (TUYỆT ĐỐI không đẩy sang `Adsupnews` hay bất kỳ kênh nào) nếu nội dung thuộc: chính trị, nhân vật/phát ngôn chính trị, hoạt động/phát ngôn cơ quan nhà nước, chỉ đạo điều hành, chính sách, dự thảo, văn bản pháp luật, thủ tục hành chính, giải thích quy định, mức phạt/xử phạt/đăng kiểm/sang tên, vụ án/điều tra/xét xử/tranh chấp pháp lý, hoặc sự kiện ở nước ngoài.\n"
+        "- `showbiz124h`: CHỈ chọn khi video nói trực tiếp về văn hóa giải trí/phim Việt/ca sĩ/diễn viên/hậu trường (LOẠI mọi phát ngôn chính trị, vụ kiện, điều tra liên quan nghệ sĩ).\n"
+        "- `taichinh24444h`: Chi tiêu gia đình, giá chợ, hóa đơn thực tế, mẹo tiêu dùng, ngân sách cá nhân trong nước (LOẠI quy định mới về giá, trợ cấp, thuế, chính sách nhà nước).\n"
+        "- `adsup_sport`: Thể thao phong trào/trong nước, cầu lông, pickleball, chạy bộ, bóng đá (lưu ý: 'luật chơi cầu lông' là thể thao, KHÔNG phải pháp luật).\n"
+        "- `gbn.car.24h`: Xe gia đình, chi phí nuôi xe, bảo dưỡng, gara, trải nghiệm đi xa trong nước (LOẠI thay đổi mức phạt, đăng kiểm, thủ tục sang tên).\n"
+        "- `tintucthammy24h`: Chăm sóc tóc/da hằng ngày, thói quen làm đẹp, mẹo chăm sóc cá nhân (LOẠI tranh chấp/xử phạt pháp lý).\n"
+        "- `Adsupnews`: Đời sống trong nước gần gũi (gia đình, chợ và bữa cơm, nghề nghiệp, trường lớp, cải tạo nhà trọ, chuyện tử tế, du lịch, ẩm thực trong nước).\n\n"
         f"THÔNG TIN VIDEO:\n"
         f"- Chuyên mục gốc: {category or 'Không rõ'}\n"
         f"- Tiêu đề: {title}\n"
         f"- Lời thoại bóc tách: {(transcript or '')[:900]}\n\n"
         'Chỉ trả về JSON thuần: {"channel_id": "...", "confidence": 0.0-1.0, "reason": "1 câu tiếng Việt ngắn gọn"}'
     )
-    model = os.environ.get("VNEGO_ROUTER_GEMINI_MODEL", "gemini-2.5-flash")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    preferred_model = os.environ.get("VNEGO_ROUTER_GEMINI_MODEL", "").strip()
+    model_chain = [m for m in (preferred_model, "gemini-3.5-flash-lite", "gemini-2.5-flash") if m]
+    req_body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    }
+
+    def _call_one_key(api_key: str) -> dict[str, Any] | None:
+        rotatable: tuple[int, str, str, int] | None = None
+        for model in model_chain:
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            resp = requests.post(endpoint, json=req_body, timeout=15)
+            if resp.status_code == 200:
+                return resp.json()
+            should_rot, reason, cd_sec = is_gemini_key_rotatable_error(resp.status_code, resp.text[:300])
+            if should_rot:
+                if reason == "invalid_api_key":
+                    raise GeminiKeyRotatableError(
+                        f"{model} HTTP {resp.status_code}",
+                        status_code=resp.status_code,
+                        reason=reason,
+                        cooldown_seconds=cd_sec,
+                    )
+                if rotatable is None:
+                    rotatable = (resp.status_code, f"{model} HTTP {resp.status_code}", reason, cd_sec)
+        if rotatable is not None:
+            code, msg, reason, cd_sec = rotatable
+            raise GeminiKeyRotatableError(msg, status_code=code, reason=reason, cooldown_seconds=cd_sec)
+        return None
+
     try:
-        resp = requests.post(
-            endpoint,
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-            },
-            timeout=15,
-        )
-        if resp.status_code != 200:
+        data = execute_with_gemini_keys(_call_one_key, purpose="Channel Router")
+        if not data:
             return None
-        data = resp.json()
         raw_text = (
             data.get("candidates", [{}])[0]
             .get("content", {})
@@ -383,8 +431,11 @@ def route_vnego_video(
     category: str = "",
     transcript: str = "",
     description: str = "",
+    ocr_text: str = "",
+    url: str = "",
     enabled_channels: list[str] | None = None,
     use_ai: bool = True,
+    enforce_domestic_scope: bool = True,
     routing_rules_path: str | Path | None = None,
     project_root: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -397,12 +448,38 @@ def route_vnego_video(
     if not allowed:
         allowed = list(all_channels)
 
+    # P0 Mandatory Scope Guard — runs BEFORE channel routing, trend score, or fallback!
+    if enforce_domestic_scope:
+        scope = evaluate_domestic_life_scope(
+            title=title,
+            description=description,
+            transcript=transcript,
+            ocr_text=ocr_text,
+            category=category,
+            url=url,
+            stage="pre_render" if (transcript or ocr_text) else "pre_download",
+        )
+        if not scope.passed:
+            return {
+                "channel_id": "",
+                "should_skip": True,
+                "decision": scope.decision,
+                "confidence": 0.96 if scope.decision == "REJECT" else 0.5,
+                "method": f"domestic_scope_{scope.decision.lower()}",
+                "reason": scope.reason,
+                "scope_decision": scope.to_dict(),
+                "scores": {},
+                "eligible_channels": [],
+                "is_default_fallback": False,
+            }
+
     combined_norm = _norm(f"{title} {description} {transcript[:400]}")
     for skip_kw in SKIP_KEYWORDS:
         if skip_kw in combined_norm:
             return {
                 "channel_id": "",
                 "should_skip": True,
+                "decision": "SKIP",
                 "confidence": 0.9,
                 "method": "rule_skip",
                 "reason": f"Phát hiện dấu hiệu nội dung quảng cáo/PR ('{skip_kw.strip()}').",
@@ -421,15 +498,28 @@ def route_vnego_video(
     has_showbiz_person = any(kw in full_norm for kw in SHOWBIZ_PERSON_REQUIRED_KEYWORDS)
     has_legal_case = any(kw in full_norm for kw in LEGAL_NEWS_GUARD_KEYWORDS)
 
-    if has_legal_case and not has_showbiz_person and "Adsupnews" in allowed:
-        return {
-            "channel_id": "Adsupnews",
-            "should_skip": False,
-            "confidence": 0.94,
-            "method": "rule_legal_guard",
-            "reason": "Tin thời sự - pháp luật / phiên tòa → xếp về Adsupnews.",
-            "scores": {k: round(v, 2) for k, v in scores.items()},
-        }
+    if has_legal_case:
+        if enforce_domestic_scope:
+            return {
+                "channel_id": "",
+                "should_skip": True,
+                "decision": "REJECT",
+                "confidence": 0.96,
+                "method": "domestic_scope_legal_reject",
+                "reason": "Loại trên toàn hệ thống: vụ án / phiên tòa / khởi tố không thuộc tin đời sống trong nước.",
+                "scores": {k: round(v, 2) for k, v in scores.items()},
+                "eligible_channels": [],
+                "is_default_fallback": False,
+            }
+        if not has_showbiz_person and "Adsupnews" in allowed:
+            return {
+                "channel_id": "Adsupnews",
+                "should_skip": False,
+                "confidence": 0.94,
+                "method": "rule_legal_guard",
+                "reason": "Tin thời sự - pháp luật / phiên tòa → xếp về Adsupnews.",
+                "scores": {k: round(v, 2) for k, v in scores.items()},
+            }
 
     if "showbiz124h" in scores and not has_showbiz_person:
         scores["showbiz124h"] = 0.0
@@ -462,26 +552,54 @@ def route_vnego_video(
             return ai_decision
 
     effective_rules = get_effective_channel_rules(routing_rules_path=routing_rules_path)
-    is_default_fallback = best_score < 1.5 and "Adsupnews" in allowed
-    if is_default_fallback:
-        chosen = "Adsupnews"
-        reason = f"Tin tổng hợp ({category or 'Thời sự'}) → xếp về kênh tin nhanh mặc định Adsupnews."
-        conf = 0.72
-    else:
-        chosen = best_ch
-        matched_terms = list(dict.fromkeys(hits.get(chosen, [])))[:4]
-        term_str = ", ".join(matched_terms) if matched_terms else (category or "Thời sự")
-        reason = f"Khớp chủ đề {effective_rules.get(chosen, {}).get('label', chosen)} ({term_str})."
-        conf = min(0.96, round(0.65 + best_score * 0.05, 2))
+    eligible_channels = [ch for ch, sc in ranked if sc >= 1.5]
+    if best_score < 1.5:
+        if "Adsupnews" in allowed:
+            return {
+                "channel_id": "Adsupnews",
+                "should_skip": False,
+                "decision": "ROUTE",
+                "confidence": 0.72,
+                "method": "rule_scored",
+                "reason": f"Tin tổng hợp ({category or 'Thời sự'}) → xếp về kênh tin nhanh mặc định Adsupnews.",
+                "scores": {k: round(v, 2) for k, v in scores.items()},
+                "eligible_channels": ["Adsupnews"],
+                "is_default_fallback": True,
+            }
+        # A02: NEVER assign a 0-score / off-topic item to the first niche channel!
+        is_sparse = len(full_norm.split()) < 4
+        return {
+            "channel_id": "",
+            "should_skip": True,
+            "decision": "REVIEW" if is_sparse else "SKIP",
+            "confidence": 0.85 if not is_sparse else 0.5,
+            "method": "rule_sparse_review" if is_sparse else "rule_off_topic",
+            "reason": (
+                "Thiếu dữ kiện tiêu đề/mô tả để xác định chủ đề kênh — chuyển REVIEW sau khi có lời thoại."
+                if is_sparse
+                else f"Nội dung không khớp chủ đề các kênh mục tiêu ({', '.join(allowed)}) — chặn chia nhầm kênh."
+            ),
+            "scores": {k: round(v, 2) for k, v in scores.items()},
+            "eligible_channels": [],
+            "is_default_fallback": False,
+        }
+
+    chosen = best_ch
+    matched_terms = list(dict.fromkeys(hits.get(chosen, [])))[:4]
+    term_str = ", ".join(matched_terms) if matched_terms else (category or "Thời sự")
+    reason = f"Khớp chủ đề {effective_rules.get(chosen, {}).get('label', chosen)} ({term_str})."
+    conf = min(0.96, round(0.65 + best_score * 0.05, 2))
 
     return {
         "channel_id": chosen,
         "should_skip": False,
+        "decision": "ROUTE",
         "confidence": conf,
         "method": "rule_scored",
         "reason": reason,
         "scores": {k: round(v, 2) for k, v in scores.items()},
-        "is_default_fallback": is_default_fallback,
+        "eligible_channels": eligible_channels or [chosen],
+        "is_default_fallback": False,
     }
 
 

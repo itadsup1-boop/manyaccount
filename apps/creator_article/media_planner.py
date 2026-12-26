@@ -611,6 +611,10 @@ def _download_beat_asset(
         return None
     if media_type != "video":
         _normalize_downloaded_photo(dest_path)
+    provider_name = str(selected.get("provider") or "").strip().lower()
+    is_web_scraped = provider_name in {"bing_highres", "serpapi_google", "duckduckgo"}
+    default_license_status = "unverified_web_rights" if is_web_scraped else "licensed"
+    default_license_source = f"{provider_name}_web_unverified" if is_web_scraped else "pexels_license"
     return {
         "asset_id": asset_id,
         "beat_number": entry.get("beat_number"),
@@ -620,8 +624,8 @@ def _download_beat_asset(
         "page_url": selected.get("page_url"),
         "local_path": os.path.relpath(dest_path, directory),
         "media_type": selected.get("media_type"),
-        "license_status": "licensed",
-        "license_source": str(selected.get("license_source") or "pexels_license"),
+        "license_status": str(selected.get("license_status") or default_license_status),
+        "license_source": str(selected.get("license_source") or default_license_source),
         "downloaded_at": _now_iso(),
         "relevance_score": selected.get("relevance_score"),
         "country": selected.get("country") or None,
@@ -661,24 +665,24 @@ def _scan_downloaded_asset(
 
 
 def _load_gemini_vision_key() -> str:
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = str(os.getenv(env_name) or "").strip()
-        if val:
-            return val
-    env_path = os.path.join(_PROJECT_ROOT, ".env")
-    if os.path.isfile(env_path):
-        try:
-            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    s = line.strip()
-                    for prefix in ("GEMINI_API_KEY=", "GOOGLE_API_KEY="):
-                        if s.startswith(prefix):
-                            v = s.split("=", 1)[1].strip().strip('"').strip("'")
-                            if v:
-                                return v
-        except Exception:
-            pass
-    return ""
+    from shared.core.gemini_keys import get_primary_gemini_api_key
+
+    return get_primary_gemini_api_key()
+
+
+_VISION_VERIFY_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _unverified_vision_result(reason: str) -> dict[str, Any]:
+    """Honest fail-closed result when Vision cannot verify an image (A03: never fabricate score=100)."""
+    return {
+        "passed": False,
+        "verified": False,
+        "status": "unverified",
+        "score": None,
+        "reason": reason,
+        "skipped": True,
+    }
 
 
 def _verify_image_matches_beat_vision(
@@ -690,26 +694,39 @@ def _verify_image_matches_beat_vision(
 ) -> dict[str, Any]:
     """Lớp kiểm duyệt ảnh bằng Gemini Flash Vision: xác nhận ảnh thật sự khớp chủ thể & bối cảnh beat."""
     if str(os.getenv("MEDIA_VISION_VERIFY", "on")).strip().lower() in {"0", "false", "off", "no"}:
-        return {"passed": True, "score": 100, "reason": "vision_disabled", "skipped": True}
+        return _unverified_vision_result("vision_disabled")
     api_key = _load_gemini_vision_key()
     if not api_key or not os.path.isfile(local_path):
-        return {"passed": True, "score": 100, "reason": "no_api_key_or_file", "skipped": True}
+        return _unverified_vision_result("no_api_key_or_file")
 
+    cache_key = ""
     try:
         import base64
+        import hashlib
         import io
         import json as _json
         import requests
         from PIL import Image
 
-        with Image.open(local_path) as img:
+        with open(local_path, "rb") as raw_fh:
+            raw_bytes = raw_fh.read()
+        img_hash = hashlib.sha256(raw_bytes).hexdigest()[:24]
+        ctx_hash = hashlib.sha256(
+            f"{article_title}|{visual_query}|{voice_over[:220]}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:16]
+        cache_key = f"{img_hash}:{ctx_hash}"
+        cached = _VISION_VERIFY_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
             rgb = img.convert("RGB")
             rgb.thumbnail((512, 512))
             buf = io.BytesIO()
             rgb.save(buf, format="JPEG", quality=75)
             img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
-        return {"passed": True, "score": 100, "reason": "image_encode_skipped", "skipped": True}
+        return _unverified_vision_result("image_encode_failed")
 
     prompt = (
         "Bạn là biên tập viên hình ảnh tin tức. Hãy xem bức ảnh đính kèm và đánh giá xem ảnh này có phù hợp "
@@ -734,32 +751,71 @@ def _verify_image_matches_beat_vision(
         ],
         "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
     }
-    for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            resp = requests.post(url, json=payload, timeout=10.0)
-            if resp.status_code != 200:
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        is_gemini_key_rotatable_error,
+    )
+
+    def _verify_one_key(current_key: str) -> dict[str, Any] | None:
+        rotatable: tuple[int, str, str, int] | None = None
+        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={current_key}"
+                resp = requests.post(url, json=payload, timeout=10.0)
+                if resp.status_code != 200:
+                    should_rot, reason, cd_sec = is_gemini_key_rotatable_error(
+                        resp.status_code, resp.text[:240]
+                    )
+                    if should_rot:
+                        if reason == "invalid_api_key":
+                            raise GeminiKeyRotatableError(
+                                f"{model} HTTP {resp.status_code}",
+                                status_code=resp.status_code,
+                                reason=reason,
+                                cooldown_seconds=cd_sec,
+                            )
+                        if rotatable is None:
+                            rotatable = (resp.status_code, f"{model} HTTP {resp.status_code}", reason, cd_sec)
+                    continue
+                body = resp.json()
+                text = (
+                    (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
+                    or ""
+                ).strip()
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+                parsed = _json.loads(text)
+                if isinstance(parsed, dict) and "match" in parsed:
+                    score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
+                    passed = bool(parsed["match"]) and score >= 55
+                    verdict = {
+                        "passed": passed,
+                        "verified": True,
+                        "status": "verified" if passed else "rejected",
+                        "score": score,
+                        "reason": str(parsed.get("reason") or "")[:160],
+                        "model": model,
+                        "skipped": False,
+                    }
+                    if cache_key:
+                        _VISION_VERIFY_CACHE[cache_key] = dict(verdict)
+                    return verdict
+            except GeminiKeyRotatableError:
+                raise
+            except Exception:
                 continue
-            body = resp.json()
-            text = (
-                (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
-                or ""
-            ).strip()
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
-            parsed = _json.loads(text)
-            if isinstance(parsed, dict) and "match" in parsed:
-                score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
-                passed = bool(parsed["match"]) and score >= 55
-                return {
-                    "passed": passed,
-                    "score": score,
-                    "reason": str(parsed.get("reason") or "")[:160],
-                    "model": model,
-                    "skipped": False,
-                }
-        except Exception:
-            continue
-    return {"passed": True, "score": 100, "reason": "vision_api_unavailable", "skipped": True}
+        if rotatable is not None:
+            code, msg, reason, cd_sec = rotatable
+            raise GeminiKeyRotatableError(msg, status_code=code, reason=reason, cooldown_seconds=cd_sec)
+        return None
+
+    try:
+        res = execute_with_gemini_keys(_verify_one_key, purpose="Media Vision Verify")
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        pass
+    return _unverified_vision_result("vision_api_unavailable")
 
 
 def _finalize_plan_payload(
@@ -936,11 +992,17 @@ def _download_and_filter_beat_candidates(
                 voice_over=str(entry.get("voice_over") or ""),
             )
             record["vision_check"] = v_res
-            if not v_res.get("passed", True):
-                last_reason = f"vision_mismatch: {v_res.get('reason', '')}"
+            is_unverified = bool(v_res.get("skipped")) or v_res.get("verified") is False or v_res.get("status") == "unverified"
+            is_passed = v_res.get("passed") is True and not is_unverified
+            record["vision_status"] = (
+                "unverified" if is_unverified else ("verified" if is_passed else "rejected")
+            )
+            if not is_passed:
+                err_tag = "vision_unverified" if is_unverified else "vision_mismatch"
+                last_reason = f"{err_tag}: {v_res.get('reason', '')}"
                 print(
-                    f"   👁️ [Vision Filter] Loại ảnh lạc đề Beat {entry.get('beat_number')} "
-                    f"(score={v_res.get('score')}): {v_res.get('reason')}"
+                    f"   👁️ [Vision Filter] Loại ảnh {'chưa xác minh' if is_unverified else 'lạc đề'} "
+                    f"Beat {entry.get('beat_number')} (score={v_res.get('score')}): {v_res.get('reason')}"
                 )
                 try:
                     os.remove(full_local)

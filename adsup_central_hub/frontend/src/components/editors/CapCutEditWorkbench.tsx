@@ -248,6 +248,8 @@ const QUICK_ADD_META: Record<
   tiktok: {
     urlLabel: 'Link hoặc @ID kênh nguồn TikTok',
     urlPlaceholder: 'VD: @kenhnguon hoặc tiktok.com/@...',
+    showName: true,
+    namePlaceholder: 'Tên kênh TikTok (nếu hệ thống chưa lấy được)',
   },
   youtube: {
     urlLabel: 'Link kênh YouTube (tự vào /shorts)',

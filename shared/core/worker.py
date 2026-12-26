@@ -247,6 +247,7 @@ def run_worker_process(account_id: str) -> None:
                     paths=dl["paths"],
                     vid_url=vid_url,
                     src_url=src_url,
+                    source_name=str(channel.get("source_name") or ""),
                     target_tid=target_tid,
                     target_voice_id=route["target_voice_id"],
                     target_render_settings=route["target_render_settings"],
@@ -279,6 +280,10 @@ def run_worker_process(account_id: str) -> None:
                     quality_score=quality_score,
                     state=state,
                     mark_candidate_handled=mark_candidate_handled,
+                    content_id=rendered.get("content_id", ""),
+                    have_frame_ai=rendered.get("have_frame_ai"),
+                    have_frame_opencv=rendered.get("have_frame_opencv"),
+                    frame_intervals=rendered.get("frame_intervals"),
                 )
                 processed_count += 1
 

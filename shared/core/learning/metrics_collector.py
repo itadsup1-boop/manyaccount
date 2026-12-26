@@ -82,6 +82,35 @@ def _http_get_json(url: str, *, timeout: float = 15.0) -> Any:
         return json.loads(raw)
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        val = float(value)
+        return val if math.isfinite(val) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _pick_first_present(sources: tuple[Mapping[str, Any], ...], keys: tuple[str, ...]) -> Any:
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        for key in keys:
+            if key in src and src.get(key) is not None and str(src.get(key)).strip() != "":
+                return src.get(key)
+    return None
+
+
 def _to_int(value: Any) -> int:
     try:
         return max(0, int(float(value or 0)))
@@ -218,16 +247,66 @@ def normalize_analytics_videos(
         ).strip()
         posted_at = str(raw.get("postedAt") or raw.get("createdAt") or "").strip()
 
-        # Khớp với Sổ cái sản xuất để biết nguồn (article / facebook_page / facebook_group / tiktok) & kịch bản
+        # Khớp với Sổ cái sản xuất: ưu tiên khóa định danh chính xác (video_id / content_id / source_url)
+        # trước khi mới fallback khớp mờ theo tiêu đề (fuzzy_title).
+        raw_video_id = str(
+            raw.get("id") or raw.get("tiktokVideoId") or raw.get("videoId") or ""
+        ).strip()
+        raw_content_id = str(raw.get("content_id") or raw.get("contentId") or "").strip()
+        raw_video_url = str(raw.get("videoUrl") or raw.get("url") or "").strip()
+
         best_match: dict[str, Any] | None = None
         best_score = 0.0
+        match_method = "unmatched"
         for cand in ledger_items:
-            ms = _match_score(title, cand)
-            if ms > best_score:
-                best_score = ms
+            cand_vid = str(cand.get("video_id") or "").strip()
+            cand_cid = str(cand.get("content_id") or "").strip()
+            cand_url = str(cand.get("source_url") or "").strip()
+            if (raw_content_id and cand_cid and raw_content_id == cand_cid) or (
+                raw_video_id and cand_vid and raw_video_id == cand_vid
+            ) or (raw_video_url and cand_url and raw_video_url == cand_url):
                 best_match = cand
-        if best_score < 0.45:
-            best_match = None
+                best_score = 1.0
+                match_method = "exact_id"
+                break
+
+        if best_match is None:
+            for cand in ledger_items:
+                ms = _match_score(title, cand)
+                if ms > best_score:
+                    best_score = ms
+                    best_match = cand
+            if best_score < 0.45:
+                best_match = None
+                best_score = 0.0
+                match_method = "unmatched"
+            else:
+                match_method = "fuzzy_title"
+
+        # Giữ trung thực None cho các chỉ số API công khai không cung cấp (tuyệt đối không ép về 0)
+        metric_sources = (snap, raw)
+        saves_val = _optional_int(_pick_first_present(metric_sources, ("saveCount", "collectCount", "saves")))
+        follows_val = _optional_int(_pick_first_present(metric_sources, ("follows", "followersGained", "newFollowers")))
+        retention_2s_val = _optional_float(_pick_first_present(metric_sources, ("retention_2s", "retention2s")))
+        retention_6s_val = _optional_float(_pick_first_present(metric_sources, ("retention_6s", "retention6s")))
+        avg_watch_val = _optional_float(
+            _pick_first_present(metric_sources, ("average_watch_time", "averageWatchTime", "avgWatchTime"))
+        )
+        watched_full_val = _optional_float(
+            _pick_first_present(metric_sources, ("watched_full_rate", "watchedFullRate", "completionRate"))
+        )
+        missing_fields = [
+            field_name
+            for field_name, val in (
+                ("saves", saves_val),
+                ("follows", follows_val),
+                ("retention_2s", retention_2s_val),
+                ("retention_6s", retention_6s_val),
+                ("average_watch_time", avg_watch_val),
+                ("watched_full_rate", watched_full_val),
+            )
+            if val is None
+        ]
 
         matched_source_type = (
             str(best_match.get("source_type") or "").strip().lower()
@@ -256,17 +335,32 @@ def normalize_analytics_videos(
                 channel_id=hub_channel_id,
             )
         )
+        has_playbook_ver = bool(best_match and int(best_match.get("playbook_version") or 0) > 0)
+        if match_method == "exact_id" and has_playbook_ver:
+            prompt_attribution = "ledger_exact_id"
+        elif match_method == "fuzzy_title" and has_playbook_ver:
+            prompt_attribution = "ledger_fuzzy_title"
+        else:
+            prompt_attribution = "timestamp_inferred"
+
         normalized.append(
             {
-                "video_id": str(raw.get("id") or raw.get("tiktokVideoId") or raw.get("videoId") or ""),
+                "video_id": raw_video_id,
                 "channel_id": hub_channel_id,
                 "title": title,
-                "video_url": str(raw.get("videoUrl") or raw.get("url") or ""),
+                "video_url": raw_video_url,
                 "posted_at": posted_at,
                 "views": views,
                 "likes": likes,
                 "comments": comments,
                 "shares": shares,
+                "saves": saves_val,
+                "follows": follows_val,
+                "retention_2s": retention_2s_val,
+                "retention_6s": retention_6s_val,
+                "average_watch_time": avg_watch_val,
+                "watched_full_rate": watched_full_val,
+                "missing_fields": missing_fields,
                 "growth12h_views": _to_int(g12.get("views")),
                 "growth24h_views": _to_int(g24.get("views")),
                 "growth24h_likes": _to_int(g24.get("likes")),
@@ -276,16 +370,13 @@ def normalize_analytics_videos(
                 "comments_per_1000": round((comments / views * 1000.0), 2) if views > 0 else 0.0,
                 "likes_per_1000": round((likes / views * 1000.0), 2) if views > 0 else 0.0,
                 "matched": best_match is not None,
+                "match_method": match_method,
                 "match_confidence": round(best_score, 3) if best_match else 0.0,
                 "playbook_version": int(best_match.get("playbook_version") or 0) if best_match else 0,
                 "prompt_directive_version": (
                     int(best_match.get("prompt_directive_version") or 0) if best_match else 0
                 ),
-                "prompt_attribution": (
-                    "ledger_exact"
-                    if best_match and int(best_match.get("playbook_version") or 0) > 0
-                    else "timestamp_inferred"
-                ),
+                "prompt_attribution": prompt_attribution,
                 "source_type": matched_source_type,
                 "source_name": str(best_match.get("source_name") or "") if best_match else "",
                 "hook": matched_hook,
@@ -298,7 +389,7 @@ def normalize_analytics_videos(
                 "duration_sec": matched_duration,
                 "content_tags": matched_tags,
                 "editorial_rubric_score": best_match.get("editorial_rubric_score") if best_match else None,
-                "content_id": str(best_match.get("content_id") or "") if best_match else "",
+                "content_id": str(best_match.get("content_id") or raw_content_id) if best_match else raw_content_id,
             }
         )
 
@@ -540,14 +631,67 @@ def sync_all_channels_metrics(
     return result
 
 
+def compute_sync_staleness(
+    synced_at: str | None,
+    *,
+    now_utc: datetime | None = None,
+    stale_after_hours: float = 24.0,
+) -> dict[str, Any]:
+    """Check whether synced analytics data is stale (>24h by default)."""
+    raw = str(synced_at or "").strip()
+    if not raw:
+        return {
+            "sync_age_hours": None,
+            "is_stale": True,
+            "stale_warning": "Chưa có dữ liệu đồng bộ analytics (synced_at trống).",
+        }
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        now_dt = now_utc or datetime.now(timezone.utc)
+        age_hours = round(max(0.0, (now_dt - parsed.astimezone(timezone.utc)).total_seconds() / 3600.0), 2)
+    except Exception:
+        return {
+            "sync_age_hours": None,
+            "is_stale": True,
+            "stale_warning": f"Không đọc được mốc thời gian synced_at='{raw}'.",
+        }
+    is_stale = age_hours > float(stale_after_hours)
+    warning = (
+        f"Dữ liệu analytics đã cũ {age_hours:.1f} giờ (vượt ngưỡng {stale_after_hours:.0f} giờ, synced_at={raw})."
+        if is_stale
+        else ""
+    )
+    return {
+        "sync_age_hours": age_hours,
+        "is_stale": is_stale,
+        "stale_warning": warning,
+    }
+
+
 def load_synced_metrics(
     path: str | Path = DEFAULT_SYNCED_METRICS_PATH,
+    *,
+    stale_after_hours: float = 24.0,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     target = Path(path)
     if not target.is_file():
-        return {"synced_at": "", "channels": {}, "errors": []}
+        stale = compute_sync_staleness("", now_utc=now_utc, stale_after_hours=stale_after_hours)
+        return {"synced_at": "", "channels": {}, "errors": [], **stale}
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {"synced_at": "", "channels": {}, "errors": []}
+        if not isinstance(data, dict):
+            stale = compute_sync_staleness("", now_utc=now_utc, stale_after_hours=stale_after_hours)
+            return {"synced_at": "", "channels": {}, "errors": [], **stale}
+        stale = compute_sync_staleness(
+            data.get("synced_at"),
+            now_utc=now_utc,
+            stale_after_hours=stale_after_hours,
+        )
+        data.update(stale)
+        return data
     except Exception:
-        return {"synced_at": "", "channels": {}, "errors": []}
+        stale = compute_sync_staleness("", now_utc=now_utc, stale_after_hours=stale_after_hours)
+        return {"synced_at": "", "channels": {}, "errors": [], **stale}

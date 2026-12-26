@@ -451,28 +451,43 @@ class KnowledgeHarvesterRunnerMixin:
                 if self._is_already_harvested(cid, pseudo_url):
                     skipped_dup = 1
                 else:
-                    lines = [f"Tổng hợp Google Trends Việt Nam ngày {today_key}:"]
-                    for idx, tr in enumerate(trends, 1):
-                        traffic_str = f" ({tr['traffic']})" if tr.get("traffic") else ""
-                        news_str = f" — {tr['summary']}" if tr.get("summary") else ""
-                        lines.append(f"{idx}. {tr['title']}{traffic_str}{news_str}")
-                    briefing = "\n".join(lines)
-                    distilled = self.vault.distill_raw_knowledge(
-                        channel_id=cid,
-                        raw_text=briefing,
-                        source_type="trend_signal",
-                        source_label=f"Google Trends VN ({today_key})",
-                        evidence_key=f"trend:{pseudo_url}",
-                        source_url=src["url"],
-                        publisher_name="Google Trends VN",
-                        published_at=_utc_now(),
-                        evidence_excerpt=re.sub(r"\s+", " ", briefing).strip()[:320],
-                        verification_method="unverified_observation",
-                        gemini_fn=self._gemini_fn,
-                        allow_heuristic_fallback=False,
-                    )
-                    total_created += int(distilled.get("created") or 0)
-                    total_reinforced += int(distilled.get("reinforced") or 0)
+                    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+                    filtered_trends = [
+                        tr
+                        for tr in trends
+                        if evaluate_domestic_life_scope(
+                            title=str(tr.get("title") or ""),
+                            description=str(tr.get("summary") or ""),
+                            stage="hermes_learning",
+                        ).decision
+                        == "ALLOW"
+                    ]
+                    if not filtered_trends:
+                        skipped_market_filter += len(trends)
+                    else:
+                        lines = [f"Tổng hợp Google Trends Việt Nam (đời sống trong nước) ngày {today_key}:"]
+                        for idx, tr in enumerate(filtered_trends, 1):
+                            traffic_str = f" ({tr['traffic']})" if tr.get("traffic") else ""
+                            news_str = f" — {tr['summary']}" if tr.get("summary") else ""
+                            lines.append(f"{idx}. {tr['title']}{traffic_str}{news_str}")
+                        briefing = "\n".join(lines)
+                        distilled = self.vault.distill_raw_knowledge(
+                            channel_id=cid,
+                            raw_text=briefing,
+                            source_type="trend_signal",
+                            source_label=f"Google Trends VN ({today_key})",
+                            evidence_key=f"trend:{pseudo_url}",
+                            source_url=src["url"],
+                            publisher_name="Google Trends VN",
+                            published_at=_utc_now(),
+                            evidence_excerpt=re.sub(r"\s+", " ", briefing).strip()[:320],
+                            verification_method="unverified_observation",
+                            gemini_fn=self._gemini_fn,
+                            allow_heuristic_fallback=False,
+                        )
+                        total_created += int(distilled.get("created") or 0)
+                        total_reinforced += int(distilled.get("reinforced") or 0)
                     processed = 1
                     self._record_harvested(
                         channel_id=cid,

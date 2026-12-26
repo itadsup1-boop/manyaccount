@@ -73,6 +73,31 @@ def generate_and_validate_script(
             "AI Provider không trả về kịch bản hợp lệ.",
         )
 
+    # P0 Mandatory Scope Guard — CANNOT be bypassed by manual_topic_approval!
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope, generated_fields
+
+    post_script_scope = evaluate_domestic_life_scope(
+        extra_fields=generated_fields(ai_result),
+        title=str(ai_result.get("title_tiktok") or caption or ""),
+        description=str(caption or ""),
+        transcript=str(whisper_transcript or ""),
+        hook=str(ai_result.get("hook") or ai_result.get("selected_hook") or ""),
+        script_voice=str(ai_result.get("script_voice") or ""),
+        url=str(vid_url or ""),
+        source_type="tiktok",
+        stage="pre_render",
+    )
+    if not post_script_scope.passed:
+        ctx.logger.info(
+            f"   ⛔ [P0 Phạm vi đời sống - Script Stage] {post_script_scope.decision}: "
+            f"{post_script_scope.reason}"
+        )
+        return {
+            "status": "skip_handled",
+            "reason": post_script_scope.reason,
+            "scope_decision": post_script_scope.to_dict(),
+        }
+
     if manual_topic_approval and (
         str(ai_result.get("topic_fit", True)).lower() == "false"
         or not ai_result.get("topic_fit", True)

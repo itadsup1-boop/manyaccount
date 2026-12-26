@@ -11,11 +11,12 @@ from typing import Any
 from core.channel_editorial import get_channel_voice_speed
 from core.pipeline_state import PipelineStageError
 from core.quality_log import append_quality_event
-from core.video_qa import run_video_qa
+from core.video_qa import resolve_qa_upload_decision, run_video_qa
 from modules.video_remix import create_video_from_source_video
 from services.sheet_api import update_voice_links
 from services.supabase_api import SupabaseAPI
 from services.tts_api import create_voice_full_pipeline
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.tiktok_pipeline.config import (
     FONT_DIR,
     FRAME_DIR,
@@ -30,6 +31,8 @@ from shared.core.tiktok_pipeline.config import (
 
 def _preserve_qa_failure(ctx, final_path: str, qa_result, vid_url: str) -> str:
     """Keep a bounded MP4 + JSON evidence bundle for failed QA runs."""
+    if isinstance(render_result, dict) and render_result.get("review_required"):
+        raise PipelineStageError("rendered", "SOURCE_FRAME_REVIEW", render_result["error"], retryable=False)
     if not final_path or not os.path.exists(final_path):
         return ""
     failure_dir = os.path.join(ctx.root_data, "qa_failures")
@@ -163,6 +166,7 @@ def voice_render_and_qa(
     paths: dict,
     vid_url: str,
     src_url: str,
+    source_name: str,
     target_tid: str,
     target_voice_id: str,
     target_render_settings: dict,
@@ -297,23 +301,36 @@ def voice_render_and_qa(
 
     download_if_missing("font", FONT_DIR, font_name)
 
-    final_have_frame = bool(ai_result.get("have_frame"))
+    have_frame_ai = bool(ai_result.get("have_frame"))
+    have_frame_opencv: bool | None = None
+    frame_intervals: list[list[float]] = []
+    final_have_frame = have_frame_ai
     final_frame_end = ai_result.get("detected_competitor_frame_end_sec")
     try:
         from shared.core.frame_detector import cross_check_have_frame
 
         final_have_frame, final_frame_end, cv_res, tag = cross_check_have_frame(
             paths["original"],
-            ai_have_frame=final_have_frame,
+            ai_have_frame=have_frame_ai,
             ai_frame_end_sec=final_frame_end,
         )
+        have_frame_opencv = bool(cv_res.has_frame and cv_res.confidence >= 0.55)
+        raw_intervals = getattr(cv_res, "intervals", None)
+        if isinstance(raw_intervals, (list, tuple)) and raw_intervals:
+            frame_intervals = [
+                [round(float(seg[0]), 3), round(float(seg[1]), 3)]
+                for seg in raw_intervals
+                if isinstance(seg, (list, tuple)) and len(seg) >= 2
+            ]
+        elif have_frame_opencv and getattr(cv_res, "frame_end_sec", None):
+            frame_intervals = [[0.0, round(float(cv_res.frame_end_sec), 3)]]
         if tag in (
             "cv_override_to_true",
             "cv_override_to_false",
             "kept_ai_full_duration_unconfirmed",
         ):
             ctx.logger.info(
-                f"   🔄 TikTok kiểm chéo 2 chiều (ChatGPT={bool(ai_result.get('have_frame'))} → "
+                f"   🔄 TikTok kiểm chéo 2 chiều (ChatGPT={have_frame_ai} → "
                 f"OpenCV={final_have_frame}, tag={tag}, conf={cv_res.confidence:.2f})"
             )
     except Exception as cv_err:
@@ -341,6 +358,7 @@ def voice_render_and_qa(
         music_energy=row_data.get("music_energy", 2),
         is_sensitive=row_data.get("is_sensitive", False),
         beats=ai_result.get("beats"),
+        speech_segments=ai_result.get("tts_speech_segments"),
         script_text=ai_result.get("script_voice", ""),
         subtitle_style=ai_result.get("subtitle_style", "keyword_highlight"),
         have_frame=final_have_frame,
@@ -349,6 +367,8 @@ def voice_render_and_qa(
     final_path = (
         render_result.get("final_path") if isinstance(render_result, dict) else render_result
     )
+    if isinstance(render_result, dict) and render_result.get("review_required"):
+        raise PipelineStageError("rendered", "SOURCE_FRAME_REVIEW", render_result["error"], retryable=False)
     if not final_path or not os.path.exists(final_path):
         render_error = render_result.get("error", "") if isinstance(render_result, dict) else ""
         raise PipelineStageError(
@@ -356,6 +376,17 @@ def voice_render_and_qa(
             "RENDER_FAILED",
             "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
         )
+    clean_source_name = str(source_name or "").strip()
+    if clean_source_name:
+        try:
+            final_path = apply_source_credit(final_path, clean_source_name)
+            ctx.logger.info(f"   🏷️ Đã gắn nguồn: {clean_source_name}")
+        except SourceCreditError as exc:
+            raise PipelineStageError(
+                "rendered",
+                "SOURCE_CREDIT_FAILED",
+                f"Không chèn được tên nguồn lên video: {exc}",
+            ) from exc
     lifecycle.advance("rendered")
 
     render_subtitle_path = (
@@ -374,21 +405,25 @@ def voice_render_and_qa(
         if isinstance(render_result, dict)
         else False
     )
-    qa_result = run_video_qa(
+    qa_raw = run_video_qa(
         final_path,
         subtitle_ass_path=render_subtitle_path or "",
         watermark_detected=render_watermark_detected,
         watermark_details=watermark_details,
         intentional_static_video=intentional_static_video,
+        source_video_path=paths.get("original") or "",
     )
+    qa_result = resolve_qa_upload_decision(qa_raw)
+    qa_decision = qa_result.final_decision
     if render_subtitle_path and os.path.exists(render_subtitle_path):
         try:
             os.remove(render_subtitle_path)
         except OSError:
             pass
-    if not qa_result.passed:
+    if qa_decision != "PASS" or not qa_result.passed:
         evidence_path = _preserve_qa_failure(ctx, final_path, qa_result, vid_url)
-        error_text = "LỖI QA: " + ", ".join(qa_result.blocking_errors)
+        status_label = "CHỜ DUYỆT QA" if qa_decision == "REVIEW" else "LỖI QA"
+        error_text = f"{status_label}: " + ", ".join(qa_result.blocking_errors or [qa_result.decision_reason])
         _record_qa_failure_to_sheet(
             ctx,
             sheet_url=sheet_url,
@@ -398,6 +433,7 @@ def voice_render_and_qa(
         )
         ctx.logger.error(
             "   🧪 QA chi tiết: "
+            f"decision={qa_decision} "
             f"freeze={qa_result.max_freeze_seconds:.3f}s "
             f"intervals={list(qa_result.freeze_intervals)} "
             f"intentional_static={qa_result.intentional_static_video} "
@@ -406,13 +442,24 @@ def voice_render_and_qa(
         )
         qa_error = PipelineStageError(
             "qa_passed",
-            qa_result.error_code or "VIDEO_QA_FAILED",
-            "VideoQA chặn upload: " + ", ".join(qa_result.blocking_errors),
+            qa_result.error_code or ("VIDEO_QA_REVIEW" if qa_decision == "REVIEW" else "VIDEO_QA_FAILED"),
+            f"VideoQA ({qa_decision}) chặn upload: " + ", ".join(qa_result.blocking_errors or [qa_result.decision_reason]),
         )
         qa_error.qa_result = qa_result
         qa_error.evidence_path = evidence_path
         raise qa_error
+    if os.environ.get("VIDEO_COMPARE_OUTPUT") == "1":
+        from shared.core.video.ab_inspector import save_render_comparison
+        save_render_comparison(paths["original"], final_path, qa_result, target_tid)
     lifecycle.advance("qa_passed")
+    from shared.core.production_ledger import make_stable_content_id
+
+    content_id = make_stable_content_id(
+        channel_id=target_tid,
+        source_type="tiktok",
+        source_url=vid_url,
+        title=str(ai_result.get("title_tiktok") or row_data.get("title_text") or ""),
+    )
     append_quality_event(
         "tiktok_matrix",
         target_tid,
@@ -420,10 +467,18 @@ def voice_render_and_qa(
         "qa_passed",
         stage="qa_passed",
         item_id=vid_url,
+        content_id=content_id,
+        channel_id=target_tid,
+        source_type="tiktok",
         qa=qa_result.to_dict(),
     )
 
     return {
         "final_path": final_path,
         "qa_result": qa_result,
+        "content_id": content_id,
+        "have_frame_ai": have_frame_ai,
+        "have_frame_opencv": have_frame_opencv,
+        "frame_intervals": frame_intervals,
+        "final_have_frame": final_have_frame,
     }

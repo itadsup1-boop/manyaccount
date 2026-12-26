@@ -26,6 +26,22 @@ def select_category_candidates(
     last_article_url = source.get("last_article_url")
     print(f"\n[KÊNH {id_tiktok}] 📡 Quét danh mục: {category_url}")
 
+    # P0 Bullet 1: Reject political / legal / policy / state / international / homepage feeds from auto-scan
+    from shared.core.editorial.domestic_scope import (
+        evaluate_domestic_life_scope,
+        evaluate_source_category_scope,
+    )
+
+    cat_scope = evaluate_source_category_scope(
+        url=category_url,
+        category=str(source.get("category") or ""),
+        label=str(source.get("source_name") or ""),
+        source_type="article",
+    )
+    if not cat_scope.passed:
+        print(f"[KÊNH {id_tiktok}] ⛔ [P0 Chuyên mục tự động] {cat_scope.reason}")
+        return [], set(), []
+
     candidates = cat_crawler.get_latest_article_candidates(category_url, max_links=20)
     if not candidates:
         print(f"[KÊNH {id_tiktok}] ⚠️ Không tìm thấy bài báo nào trong danh mục.")
@@ -73,6 +89,19 @@ def select_category_candidates(
 
         cand_title = str(candidate.get("title") or "").strip()
         cand_summary = str(candidate.get("summary") or candidate.get("description") or "").strip()
+
+        # P0 Bullet 2: Filter title + description BEFORE crawling/downloading article media
+        pre_scope = evaluate_domestic_life_scope(
+            title=cand_title,
+            description=cand_summary,
+            url=normalized_cand_url,
+            source_type="article",
+            stage="pre_download",
+        )
+        if not pre_scope.passed:
+            print(f"[KÊNH {id_tiktok}] ⛔ [P0 Phạm vi đời sống - Pre-Crawl] {pre_scope.decision}: {pre_scope.reason}")
+            handled_urls.add(normalized_cand_url)
+            continue
         if cand_title:
             dup_story = check_duplicate_story(
                 title=cand_title,
@@ -82,14 +111,27 @@ def select_category_candidates(
                 extra_fingerprints=batch_fingerprints,
             )
             if dup_story.is_duplicate:
+                dup_msg = (
+                    f"Trùng sự kiện ({dup_story.reason}) với bài đã có: "
+                    f"'{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
+                )
+                trace_pipeline_step(
+                    id_tiktok,
+                    normalized_cand_url,
+                    "story_dedup_pre",
+                    "skipped",
+                    normalize_url_fn=normalize_article_url,
+                    message=dup_msg,
+                )
                 print(
                     f"[KÊNH {id_tiktok}] ⏭️ [Chống trùng sự kiện] Bỏ qua bài cùng vụ việc "
                     f"({dup_story.reason}) với bài đã có: '{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
                 )
-                try:
-                    mark_processed_fn(normalized_cand_url)
-                except Exception:
-                    pass
+                if dup_story.similarity >= 0.85:
+                    try:
+                        mark_processed_fn(normalized_cand_url)
+                    except Exception:
+                        pass
                 handled_urls.add(normalized_cand_url)
                 continue
 
@@ -174,6 +216,34 @@ def crawl_and_dedup_article(
 
     art_title = str(article_data.get("title") or "")
     art_content = str(article_data.get("clean_content") or article_data.get("content") or "")
+
+    # P0 Bullet 2: Re-check FULL crawled article text & section BEFORE AI scripting/rendering (even with manual_approval)
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    full_scope = evaluate_domestic_life_scope(
+        title=art_title,
+        description=str(article_data.get("description") or ""),
+        body=art_content,
+        category=str(article_data.get("category") or ""),
+        url=normalize_article_url(article_url),
+        source_type="article",
+        stage="pre_render",
+    )
+    if not full_scope.passed:
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "domestic_scope",
+            "skipped",
+            normalize_url_fn=normalize_article_url,
+            message=full_scope.reason,
+            metadata={"scope_decision": full_scope.to_dict()},
+        )
+        print(f"   [KÊNH {id_tiktok}] ⛔ [P0 Phạm vi đời sống - Toàn văn] {full_scope.decision}: {full_scope.reason}")
+        return {
+            "status": "skipped",
+            "source_metadata": {**source_metadata, "scope_decision": full_scope.to_dict()},
+        }
 
     if not manual_approval:
         dup_story = check_duplicate_story(

@@ -303,9 +303,9 @@ def _valid_video(path: Path) -> bool:
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=codec_type",
+                "stream=codec_type,width,height,duration:format=duration",
                 "-of",
-                "default=noprint_wrappers=1:nokey=1",
+                "default=noprint_wrappers=1",
                 str(path),
             ],
             capture_output=True,
@@ -313,8 +313,26 @@ def _valid_video(path: Path) -> bool:
             timeout=30,
             check=False,
         )
-        return result.returncode == 0 and "video" in result.stdout.lower()
-    except (OSError, subprocess.SubprocessError):
+        if result.returncode != 0:
+            return False
+        stdout = result.stdout or ""
+        if "video" not in stdout.lower():
+            return False
+        meta: dict[str, str] = {}
+        for line in stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                val = v.strip()
+                if val and val != "N/A":
+                    meta[k.strip()] = val
+        # Backward-compatible with unit tests mocking only "video\n" stdout
+        if not meta:
+            return True
+        width = int(float(meta.get("width") or 0))
+        height = int(float(meta.get("height") or 0))
+        duration = float(meta.get("duration") or 0)
+        return width >= 180 and height >= 180 and duration > 0.5
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 

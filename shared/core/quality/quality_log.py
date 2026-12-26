@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from datetime import datetime
@@ -72,6 +73,10 @@ def append_quality_event(
     editorial_score: int | None = None,
     ai_quality_score: int | None = None,
     quality_breakdown: Mapping[str, Any] | None = None,
+    content_id: str = "",
+    production_job_id: str = "",
+    channel_id: str = "",
+    source_type: str = "",
     log_path: str = DEFAULT_QUALITY_LOG_PATH,
 ) -> dict[str, Any]:
     """Append one backward-compatible, structured pipeline event.
@@ -114,7 +119,91 @@ def append_quality_event(
         entry["ai_quality_score"] = int(ai_quality_score)
     if quality_breakdown is not None:
         entry["quality_breakdown"] = dict(quality_breakdown)
+    if content_id:
+        entry["content_id"] = str(content_id)
+    if production_job_id:
+        entry["production_job_id"] = str(production_job_id)
+    if channel_id:
+        entry["channel_id"] = str(channel_id)
+    if source_type:
+        entry["source_type"] = str(source_type)
 
     with _QUALITY_LOG_LOCK:
         append_jsonl_rotating(log_path, entry)
     return entry
+
+
+def reconcile_production_and_quality_logs(
+    *,
+    ledger_path: str,
+    quality_log_path: str = DEFAULT_QUALITY_LOG_PATH,
+) -> dict[str, Any]:
+    """Reconcile production_ledger vs quality_log uploaded events (A01)."""
+    ledger_rows: list[dict[str, Any]] = []
+    if ledger_path and os.path.isfile(ledger_path):
+        with open(ledger_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.strip():
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            ledger_rows.append(obj)
+                    except json.JSONDecodeError:
+                        continue
+
+    quality_uploaded: list[dict[str, Any]] = []
+    quality_failed_after_upload: set[str] = set()
+    if quality_log_path and os.path.isfile(quality_log_path):
+        uploaded_ids: set[str] = set()
+        with open(quality_log_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.strip():
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    st = str(obj.get("status") or obj.get("st") or "").strip().lower()
+                    iid = str(obj.get("content_id") or obj.get("item_id") or obj.get("source_url") or "").strip()
+                    if st in {"uploaded", "drive_uploaded", "published"}:
+                        quality_uploaded.append(obj)
+                        if iid:
+                            uploaded_ids.add(iid)
+                    elif st == "failed" and iid and iid in uploaded_ids:
+                        quality_failed_after_upload.add(iid)
+
+    ledger_keys = {
+        str(r.get("content_id") or r.get("source_url") or "").strip()
+        for r in ledger_rows
+        if str(r.get("content_id") or r.get("source_url") or "").strip()
+    }
+    ledger_urls = {str(r.get("source_url") or "").strip() for r in ledger_rows if r.get("source_url")}
+    seen_q_ids: dict[str, int] = {}
+    duplicate_uploaded_ids: list[str] = []
+    orphan_uploaded_ids: list[str] = []
+    qa_failed_but_uploaded = 0
+    for row in quality_uploaded:
+        qa_obj = row.get("qa")
+        if isinstance(qa_obj, dict) and qa_obj.get("passed") is False:
+            qa_failed_but_uploaded += 1
+        iid = str(row.get("content_id") or row.get("item_id") or row.get("source_url") or "").strip()
+        if not iid:
+            continue
+        seen_q_ids[iid] = seen_q_ids.get(iid, 0) + 1
+        if seen_q_ids[iid] == 2:
+            duplicate_uploaded_ids.append(iid)
+        if iid not in ledger_keys and iid not in ledger_urls:
+            orphan_uploaded_ids.append(iid)
+
+    return {
+        "ledger_total_rows": len(ledger_rows),
+        "ledger_unique_sources": len(ledger_urls),
+        "quality_uploaded_rows": len(quality_uploaded),
+        "quality_unique_uploaded": len(seen_q_ids),
+        "row_delta": len(quality_uploaded) - len(ledger_rows),
+        "duplicate_uploaded_retries": len(duplicate_uploaded_ids),
+        "failed_after_drive_upload": len(quality_failed_after_upload),
+        "orphan_uploaded_without_ledger": len(set(orphan_uploaded_ids)),
+        "qa_failed_but_uploaded": qa_failed_but_uploaded,
+    }

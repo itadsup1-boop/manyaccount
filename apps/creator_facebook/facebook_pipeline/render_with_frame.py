@@ -250,6 +250,8 @@ def edit_video_with_frame(
     except Exception as cv_err:
         print(f"      ⚠️ OpenCV Frame Detector lỗi ({cv_err}) → dùng mốc AI")
 
+    cut_time: float | None = None
+    source_duration: float = 0.0
     if frame_end_sec not in (None, ""):
         try:
             raw_frame_end = float(frame_end_sec)
@@ -265,22 +267,8 @@ def edit_video_with_frame(
                 f"cắt sau +{margin_sec:.2f}s={cut_time:.3f}s/{source_duration:.3f}s"
             )
             if source_duration > 0 and cut_time >= source_duration * (2 / 3):
-                print("      🖼️ Mốc cắt nằm sau 2/3 video → frame thương hiệu phủ xuyên suốt, giữ video nguồn")
-                return edit_video_frame_only(
-                    source_video=source_video,
-                    hook_voice_path=hook_voice_path,
-                    script_voice_path=script_voice_path,
-                    title=title,
-                    work_dir=work_dir,
-                    job_id=job_id,
-                    source=source,
-                    tone=tone,
-                    music_mood=music_mood,
-                    music_energy=music_energy,
-                    is_sensitive=is_sensitive,
-                    channel_id=channel_id,
-                    edit_mode_id=edit_mode_id,
-                )
+                return {"final_path": "", "review_required": True,
+                        "error": "Frame nguồn chiếm ít nhất 2/3 video, cần duyệt hoặc chọn nguồn sạch."}
             if source_duration > 0 and cut_time < source_duration:
                 same_voice = False
                 try:
@@ -350,13 +338,23 @@ def edit_video_with_frame(
     )
 
     raw_logo = source.get("logo_path")
-    logo_path = download_asset_safe("logo", raw_logo) if is_tele_bot else (raw_logo if raw_logo else LOGO_PATH)
-    if not (logo_path and os.path.exists(logo_path)):
-        _ch_logo = os.path.join(
-            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "logo.png"
-        )
-        if os.path.exists(_ch_logo):
-            logo_path = _ch_logo
+    _clean_ch = str(channel_id or "").strip().lstrip("@")
+    _ch_logo = (
+        os.path.join(PROJECT_ROOT, "assets", "channels", _clean_ch, "logo.png")
+        if _clean_ch
+        else ""
+    )
+    if is_tele_bot and raw_logo:
+        logo_path = download_asset_safe("logo", raw_logo)
+    elif raw_logo and os.path.exists(str(raw_logo)):
+        logo_path = str(raw_logo)
+    elif _ch_logo and os.path.exists(_ch_logo):
+        logo_path = _ch_logo
+    elif not _clean_ch or _clean_ch.lower() == "adsupnews":
+        # assets/logo.png là logo riêng của Adsupnews — TUYỆT ĐỐI không gắn đè lên kênh khác
+        logo_path = LOGO_PATH
+    else:
+        logo_path = ""
 
     has_title_frame = (
         False
@@ -418,8 +416,22 @@ def edit_video_with_frame(
     hook_text = resolve_intro_overlay_text(hook_text, timeline)
     print(f"      🧭 Beat timeline: {len(timeline.segments)} beats | first frame: {hook_text}")
 
+    source_seek_sec = 0.0
+    if (
+        enable_intro_frame is not False
+        and cut_time is not None
+        and source_duration > 0
+        and 0.0 < cut_time < source_duration
+    ):
+        # C06 bugfix: when same_voice==True kept render_with_frame after intro competitor frame,
+        # advance source_video past cut_time so competitor intro frame is NEVER re-displayed!
+        source_seek_sec = round(float(cut_time), 3)
+        print(f"      ✂️ C06 Seek nguồn qua mốc frame đối thủ ({source_seek_sec:.2f}s) tránh lặp lại frame cũ")
+
     if has_ai_audio:
         inputs += ["-stream_loop", "-1"]
+    if source_seek_sec > 0.001:
+        inputs += ["-ss", f"{source_seek_sec:.3f}"]
     inputs += ["-i", source_video]
     input_idx += 1
 
@@ -456,7 +468,17 @@ def edit_video_with_frame(
     )
     bg_init = "[bg_pre]" if logo_regions else "[bg]"
 
-    if is_horiz:
+    layout = None
+    if os.environ.get("LEGACY_BLUR_LAYOUT", "0") != "1" and os.path.isfile(source_video):
+        from shared.core.video.layout_planner import build_layout_video_filter_chain, plan_video_layout
+
+        layout = plan_video_layout(source_video, hook_duration=hook_duration, channel_id=channel_id or "")
+        if layout.requires_body_brand_frame:
+            return {"final_path": "", "review_required": True,
+                    "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
+    if layout:
+        filters = build_layout_video_filter_chain(layout, output_label=bg_init, eq_filter=eq_filter)
+    elif is_horiz:
         filters = [
             "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=10:2[bg_blur]",
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=decrease{eq_filter}[fg]",

@@ -6,7 +6,7 @@ import {
   DEFAULT_TITLE_TEXT_SETTINGS,
 } from './contentProfiles';
 
-type ChannelDraft = { url: string; limit: number };
+type ChannelDraft = { url: string; source_name: string; limit: number };
 
 type Params = {
   accounts: any[];
@@ -37,7 +37,8 @@ export function useTikTokChannels({
     const inheritedContentFrame = existingWithFrame?.render_settings?.assets?.content_frame_filename || '';
 
     const updatedChannels = [...(account.channels || []), {
-      url: newChannel.url,
+      url: newChannel.url.trim(),
+      source_name: newChannel.source_name.trim(),
       limit: newChannel.limit,
       render_settings: {
         edit_mode: 'Có Frame Full (Tiktok)',
@@ -66,9 +67,36 @@ export function useTikTokChannels({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channels: updatedChannels })
     }).then(() => {
-      setNewChannel({ url: '', limit: 3 });
+      setNewChannel({ url: '', source_name: '', limit: 3 });
       fetchAccounts();
     });
+  };
+
+  const handleUpdateChannelSourceName = async (channelIdx: number, sourceName: string) => {
+    if (!selectedAccountId) throw new Error('Chưa chọn tài khoản TikTok đích.');
+    const cleanName = sourceName.trim();
+    if (!cleanName) throw new Error('Hãy nhập tên nguồn trước khi lưu.');
+
+    const account = accounts.find(acc => acc.tiktok_id === selectedAccountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản TikTok đích.');
+
+    const updatedChannels = (account.channels || []).map((channel: any, idx: number) => (
+      idx === channelIdx ? { ...channel, source_name: cleanName } : channel
+    ));
+    const response = await fetch(`/api/tiktok/accounts/${selectedAccountId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels: updatedChannels })
+    });
+    const data = await response.json();
+    if (!response.ok || data.status !== 'success') {
+      throw new Error(data.error || 'Không lưu được tên nguồn.');
+    }
+
+    setAccounts(prev => prev.map(acc => (
+      acc.tiktok_id === selectedAccountId ? { ...acc, channels: updatedChannels } : acc
+    )));
+    return cleanName;
   };
 
   const handleDeleteChannel = (channelIdx: number) => {
@@ -310,6 +338,7 @@ export function useTikTokChannels({
 
   return {
     handleAddChannel,
+    handleUpdateChannelSourceName,
     handleDeleteChannel,
     handleChannelEditMode,
     handleChannelSubtitlePosition,

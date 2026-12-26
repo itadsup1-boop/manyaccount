@@ -66,7 +66,7 @@ class TestVneGoModule(unittest.TestCase):
                 "taichinh24444h",
             ),
             (
-                "Arsenal thắng kịch tính ở Premier League nhờ bàn thắng phút bù giờ",
+                "CLB Hà Nội thắng kịch tính ở V-League nhờ bàn thắng phút bù giờ",
                 "Thể thao",
                 "adsup_sport",
             ),
@@ -120,8 +120,8 @@ class TestVneGoModule(unittest.TestCase):
 
         dt360_cases = [
             (
-                "Diện mạo Shark Thủy khi hầu tòa sau 2 năm 8 tháng tạm giam",
-                "Thời sự",
+                "Người dân miền Trung chung tay hỗ trợ bữa cơm ấm cho học sinh vùng cao",
+                "Đời sống",
                 "Adsupnews",
             ),
             (
@@ -140,39 +140,64 @@ class TestVneGoModule(unittest.TestCase):
             self.assertFalse(res["should_skip"], msg=title)
             self.assertEqual(res["channel_id"], expected, msg=f"DT360 route failed: {title} -> {res}")
 
+        # P0 Domestic Life Scope: court/trial items MUST be rejected globally (never routed to Adsupnews)
+        blocked_court = route_vnego_video(
+            title="Diện mạo Shark Thủy khi hầu tòa sau 2 năm 8 tháng tạm giam",
+            category="Thời sự",
+            use_ai=False,
+        )
+        self.assertTrue(blocked_court["should_skip"])
+        self.assertEqual(blocked_court.get("decision"), "REJECT")
+
     def test_strict_tiktok_and_showbiz_routing_guards(self):
-        cases = [
-            # Shark Thủy & vụ án hầu tòa → BẮT BUỘC về Adsupnews (không được vào showbiz124h hay taichinh24444h)
+        # P0: Court/trial & foreign events MUST be rejected globally (never rerouted to Adsupnews)
+        blocked_cases = [
             (
                 "KHÔNG CÒN VẺ NGOÀI BẢNH BAO VÀ QUYỀN LỰC, SHARK THỦY XUẤT HIỆN TẠI TÒA SÁNG NAY #theanh28 #theanh28news",
                 "Sáng 1/12, TAND TP Hà Nội mở phiên sơ thẩm xét xử bị cáo Nguyễn Ngọc Thủy Shark Thủy với cáo buộc lừa đảo hơn 8.460 tỷ đồng.",
                 "https://www.tiktok.com/@theanh28entertainment",
-                "Adsupnews",
             ),
             (
                 "Shark Thủy ra tòa sau hai năm tám tháng tạm giam #adsupmedia #gbngr",
                 "Từng nổi tiếng trên truyền hình, Shark Thủy hầu tòa cùng 28 bị cáo và hơn 10.000 bị hại.",
                 "https://www.tiktok.com/@theanh28entertainment",
-                "Adsupnews",
             ),
-            # Giao thông / hạ tầng → Adsupnews (không vào showbiz124h hay gbn.car.24h)
+            (
+                "Những chú chó tỏa sáng trên thảm đỏ liên hoan phim ở Argentina",
+                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Argentina.",
+                "",
+            ),
+        ]
+        for caption, transcript, src_url in blocked_cases:
+            blocked_res = route_tiktok_video(
+                caption=caption,
+                transcript=transcript,
+                source_url=src_url,
+                default_channel="showbiz124h",
+                use_ai=False,
+            )
+            self.assertTrue(blocked_res["should_skip"], msg=caption)
+            self.assertEqual(blocked_res.get("decision"), "REJECT", msg=caption)
+
+        cases = [
+            # Giao thông / hạ tầng đời sống → Adsupnews (không vào showbiz124h hay gbn.car.24h)
             (
                 "CẦU MAI LĨNH MỚI DẦN HOÀN THIỆN, DỰ KIẾN THÔNG XE MỘT PHẦN VÀO THÁNG 12/2026 #theanh28news",
                 "Sau hơn một năm thi công, cầu Mai Lĩnh mới chuẩn bị thông xe giúp giảm ùn tắc giao thông cửa ngõ Hà Nội.",
                 "https://www.tiktok.com/@theanh28entertainment",
                 "Adsupnews",
             ),
-            # Động vật trên thảm đỏ → Adsupnews (không vào showbiz124h)
+            # Động vật trên thảm đỏ sự kiện trong nước → Adsupnews (không vào showbiz124h)
             (
-                "Những chú chó tỏa sáng trên thảm đỏ liên hoan phim ở Argentina",
-                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Argentina.",
+                "Những chú chó tỏa sáng trên thảm đỏ ngày hội thú cưng ở Đà Lạt",
+                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Đà Lạt cuối tuần.",
                 "",
                 "Adsupnews",
             ),
-            # Showbiz thật sự (ca sĩ / idol / diễn viên) → showbiz124h
+            # Showbiz Việt thật sự (ca sĩ / diễn viên Việt) → showbiz124h
             (
-                "TRỜI ƠI THƯƠNG QUÁ #theanh28 #28showbiz #HOSHI",
-                "Nam ca sĩ Hoshi thành viên nhóm nhạc Seventeen phải xuất ngũ trước hạn vì chấn thương.",
+                "HẬU TRƯỜNG PHIM VIỆT GÂY XÚC ĐỘNG #theanh28 #28showbiz",
+                "Ca sĩ Mỹ Tâm và dàn diễn viên Việt chia sẻ khoảnh khắc đáng nhớ sau cánh gà đêm nhạc tại Hà Nội.",
                 "https://www.tiktok.com/@theanh28.showbiz",
                 "showbiz124h",
             ),

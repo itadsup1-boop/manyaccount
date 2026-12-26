@@ -104,6 +104,30 @@ class TestSemanticVectorDB(unittest.TestCase):
         )
         self.assertFalse(dup_celebs)
 
+        # 8. Two different beauty clips sharing only source hashtag 'theanh28' (cos=0.87) -> MUST NOT match
+        dup_hashtag, _ = _evaluate_semantic_pair(
+            0.87,
+            cand_entities={"theanh28"},
+            exist_entities={"theanh28"},
+            cand_numbers=set(),
+            exist_numbers=set(),
+            cand_tokens={"phun", "moi", "quang", "cao", "tham", "my"},
+            exist_tokens={"dao", "keo", "phau", "thuat", "rui", "ro"},
+        )
+        self.assertFalse(dup_hashtag)
+
+        # 9. Two different clips sharing only fragment 'lan' (from 'Thái Lan') at cos=0.91 -> MUST NOT match
+        dup_lan_frag, _ = _evaluate_semantic_pair(
+            0.91,
+            cand_entities={"lan", "thai lan"},
+            exist_entities={"lan", "thai lan"},
+            cand_numbers=set(),
+            exist_numbers=set(),
+            cand_tokens={"co", "dong", "vien", "xuc", "pham", "bong", "da"},
+            exist_tokens={"youtuber", "phat", "iphone", "mien", "phi", "duong", "pho"},
+        )
+        self.assertFalse(dup_lan_frag)
+
     def test_sqlite_vector_db_upsert_search_and_story_dedup_integration(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = os.path.join(tmpdir, "semantic.db")

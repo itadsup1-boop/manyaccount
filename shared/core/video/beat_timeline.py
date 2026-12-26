@@ -265,3 +265,180 @@ def plan_beat_timeline(
         segments=tuple(segments),
         used_fallback=used_fallback,
     )
+
+
+def narration_pauses(audio_path: str, intro_duration: float) -> list[float]:
+    """Return pause midpoints on the complete narration clock, without a transcription request."""
+    import subprocess
+    from shared.core.ffmpeg_utils import resolve_ffmpeg_binary
+
+    try:
+        result = subprocess.run(
+            [resolve_ffmpeg_binary(), "-nostdin", "-hide_banner", "-i", audio_path,
+             "-vn", "-af", "silencedetect=n=-38dB:d=0.16", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode:
+        return []
+    return [intro_duration + float(end) - float(length) / 2
+            for end, length in re.findall(r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", result.stderr)]
+
+
+def align_beats_to_scenes_and_speech(
+    beats: Sequence[Mapping[str, Any]] | None,
+    *,
+    scenes: Sequence[Mapping[str, Any]] | None,
+    audio_duration_sec: float,
+    source_duration_sec: float = 0.0,
+    hook_duration: float = 0.0,
+    fps: int = 30,
+    speech_segments: Sequence[Mapping[str, Any]] | None = None,
+    pauses: Sequence[float] = (),
+    hook_text: str = "",
+    script_text: str = "",
+) -> dict[str, Any]:
+    """C06: Align beats to real speech timing + distinct source SceneSpans quantized to 30fps grid.
+
+    Guarantees:
+    - Every beat boundary snaps to exact ``1/fps`` frame boundaries (<= 1 frame drift).
+    - Consecutive beats map to distinct non-overlapping source scene spans whenever possible.
+    - Explicitly surfaces ``timing_source`` and ``loop_required`` instead of blind looping.
+    """
+    fps_val = max(1, int(fps or 30))
+    total_dur = max(0.1, float(audio_duration_sec or 0.1))
+
+    def _snap(sec: float) -> float:
+        return round(round(max(0.0, sec) * fps_val) / float(fps_val), 4)
+
+    base_tl = plan_beat_timeline(
+        beats,
+        total_duration=total_dur,
+        hook_duration=hook_duration,
+        media_count=max(1, len(scenes or ())),
+        hook_text=hook_text,
+        script_text=script_text,
+    )
+
+    clean_speech = [
+        {
+            "start": float(seg.get("start", 0.0)),
+            "end": float(seg.get("end", 0.0)),
+            "text": _text(seg.get("text", "")),
+        }
+        for seg in (speech_segments or ())
+        if isinstance(seg, Mapping) and float(seg.get("end", 0.0)) > float(seg.get("start", 0.0))
+    ]
+    if len(clean_speech) != len(base_tl.segments) or any(
+        row["start"] < 0 or row["end"] > total_dur + 0.05
+        or (i and row["start"] < clean_speech[i - 1]["end"])
+        for i, row in enumerate(clean_speech)
+    ):
+        clean_speech = []
+    timing_source = "whisper_speech" if clean_speech else "proportional_quantized"
+
+    # Normalize source scene spans
+    scene_pool: list[dict[str, float]] = []
+    for idx, sc in enumerate(scenes or ()):
+        if not isinstance(sc, Mapping):
+            continue
+        s0 = float(sc.get("start_sec", 0.0))
+        s1 = float(sc.get("end_sec", 0.0))
+        if s1 > s0 + 0.2:
+            scene_pool.append(
+                {
+                    "scene_index": float(sc.get("index", idx)),
+                    "start_sec": s0,
+                    "end_sec": s1,
+                    "duration_sec": s1 - s0,
+                    "interest": float(sc.get("visual_interest_score", 0.0)),
+                }
+            )
+    if not scene_pool and source_duration_sec > 0.2:
+        # Partition clean source evenly into distinct visual windows
+        n_segs = max(1, len(base_tl.segments))
+        win = source_duration_sec / float(n_segs)
+        for i in range(n_segs):
+            scene_pool.append(
+                {
+                    "scene_index": float(i),
+                    "start_sec": round(i * win, 3),
+                    "end_sec": round(min(source_duration_sec, (i + 1) * win), 3),
+                    "duration_sec": win,
+                    "interest": 50.0,
+                }
+            )
+
+    aligned_beats: list[dict[str, Any]] = []
+    used_scenes: set[int] = set()
+    cursor = 0.0
+    max_drift = 0.0
+    for idx, seg in enumerate(base_tl.segments):
+        if clean_speech and idx < len(clean_speech):
+            raw_s0 = cursor
+            raw_s1 = clean_speech[idx + 1]["start"] if idx + 1 < len(clean_speech) else total_dur
+        else:
+            raw_s0 = cursor
+            raw_s1 = total_dur if idx == len(base_tl.segments) - 1 else seg.end
+
+        if idx == 0 and hook_duration and seg.role == "hook" and len(base_tl.segments) > 1:
+            raw_s1 = seg.end
+        elif not clean_speech and pauses and idx + 1 < len(base_tl.segments):
+            nearby = [p for p in pauses if abs(p - seg.end) <= 0.45
+                      and cursor + 0.3 <= p <= base_tl.segments[idx + 1].end - 0.3]
+            if nearby:
+                raw_s1 = min(nearby, key=lambda p: abs(p - seg.end))
+                timing_source = "audio_pauses"
+        q_s0 = _snap(max(cursor, raw_s0))
+        q_s1 = _snap(max(q_s0 + (1.0 / fps_val), min(total_dur, raw_s1)))
+        if idx == len(base_tl.segments) - 1:
+            q_s1 = _snap(total_dur)
+        max_drift = max(max_drift, abs(q_s1 - raw_s1))
+        cursor = q_s1
+
+        # Pick distinct source scene span (prefer high interest for hook, monotonic order for body)
+        chosen_span = {"scene_index": 0, "start_sec": 0.0, "end_sec": round(q_s1 - q_s0, 3)}
+        if scene_pool:
+            unused = [sc for i, sc in enumerate(scene_pool) if i not in used_scenes]
+            candidates = unused if unused else scene_pool
+            if idx == 0 and len(candidates) > 1:
+                picked = max(candidates, key=lambda c: c["interest"])
+            else:
+                picked = candidates[0]
+            pick_idx = scene_pool.index(picked)
+            used_scenes.add(pick_idx)
+            need_dur = max(0.2, q_s1 - q_s0)
+            span_start = picked["start_sec"]
+            span_end = min(picked["end_sec"], span_start + need_dur)
+            chosen_span = {
+                "scene_index": int(picked["scene_index"]),
+                "start_sec": round(span_start, 3),
+                "end_sec": round(span_end, 3),
+            }
+
+        aligned_beats.append(
+            {
+                "index": idx,
+                "role": seg.role,
+                "start_sec": q_s0,
+                "end_sec": q_s1,
+                "duration_sec": round(max(0.0, q_s1 - q_s0), 4),
+                "voice_over": seg.voice_over,
+                "on_screen_text": seg.on_screen_text,
+                "source_scene": chosen_span,
+            }
+        )
+
+    total_source = source_duration_sec or sum(sc["duration_sec"] for sc in scene_pool)
+    loop_required = bool(total_source > 0 and total_dur > total_source + 0.5)
+    distinct_scenes = len({b["source_scene"]["scene_index"] for b in aligned_beats})
+    return {
+        "fps": fps_val,
+        "total_duration_sec": _snap(total_dur),
+        "timing_source": timing_source,
+        "max_frame_drift_sec": round(max_drift, 4),
+        "loop_required": loop_required,
+        "distinct_scene_count": distinct_scenes,
+        "beats": aligned_beats,
+    }

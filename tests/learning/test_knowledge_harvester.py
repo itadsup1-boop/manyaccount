@@ -380,7 +380,7 @@ class KnowledgeHarvesterTests(unittest.TestCase):
                 "text": (
                     "VIDEO TIKTOK VIRAL CỦA ĐỐI THỦ (@theanh28entertainment):\n"
                     "- Chỉ số tương tác: 2,400,000 views\n"
-                    "- Lời thoại: Tưởng chuyện nhỏ nhưng mức phạt mới này khiến cả phố bất ngờ, chỉ trong 3 giây đầu đã lộ ra nghịch lý..."
+                    "- Lời thoại: Tưởng đi chợ với 150.000 đồng là thiếu nhưng cách chia bữa cơm gia đình 4 món này khiến cả xóm bất ngờ chỉ trong 3 giây đầu..."
                 ),
                 "word_count": 38,
             }
@@ -392,8 +392,8 @@ class KnowledgeHarvesterTests(unittest.TestCase):
                         {
                             "kind": "competitor_insight",
                             "title": "Bẻ ngược kỳ vọng 3 giây đầu kiểu Theanh28",
-                            "content": "Mở bài bằng cú bẻ ngược kỳ vọng kèm con số thiệt hại cụ thể giúp kéo mạnh comment tranh luận.",
-                            "example_text": "Tưởng chuyện nhỏ nhưng mức phạt mới này khiến ai đi đường cũng phải giật mình.",
+                            "content": "Mở bài bằng cú bẻ ngược kỳ vọng kèm con số chi tiêu đời sống cụ thể giúp kéo mạnh comment tranh luận.",
+                            "example_text": "Tưởng đi chợ 150.000 đồng là thiếu nhưng mâm cơm 4 món này khiến ai xem cũng bất ngờ.",
                             "tags": ["theanh28", "hook tâm lý", "giữ chân"],
                         }
                     ]

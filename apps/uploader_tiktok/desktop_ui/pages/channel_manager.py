@@ -477,11 +477,16 @@ class ChannelManagerPage:
         is_new_channel = False
 
         if self.editing_index is not None:
+            old_channel = channels[self.editing_index]
+            if old_channel.get("source_name"):
+                new_chn["source_name"] = old_channel["source_name"]
             channels[self.editing_index] = new_chn
         else:
             found = False
             for i, chn in enumerate(channels):
                 if chn.get("url") == url:
+                    if chn.get("source_name"):
+                        new_chn["source_name"] = chn["source_name"]
                     channels[i] = new_chn
                     found = True
                     break

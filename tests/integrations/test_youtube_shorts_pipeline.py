@@ -705,14 +705,14 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         )
         self.assertEqual(sanitized["distribution_mode"], "auto_route")
 
-        # 2) Topic router maps each Short to its matching niche channel (general news -> Adsupnews)
+        # 2) Topic router maps each domestic Vietnam Short to its matching niche channel (everyday life -> Adsupnews)
         cases = [
             ("Porsche GT3 giá 10 tỷ đồng gây tranh luận trên thị trường ô tô", "gbn.car.24h"),
-            ("Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League", "adsup_sport"),
+            ("Đội tuyển bóng đá nữ Việt Nam phối hợp ghi bàn đẹp mắt tại sân Mỹ Đình", "adsup_sport"),
             ("Giá vàng SJC và lãi suất ngân hàng biến động mạnh cuối tuần", "taichinh24444h"),
             ("Bác sĩ da liễu cảnh báo biến chứng tiêm filler nâng mũi tại spa chui", "tintucthammy24h"),
             ("Ca sĩ Sơn Tùng M-TP tung MV mới lập kỷ lục âm nhạc", "showbiz124h"),
-            ("Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế vì sai phạm", "Adsupnews"),
+            ("Một gia đình ở Huế đi chợ với 150.000 đồng nấu bữa cơm đủ 4 món", "Adsupnews"),
         ]
         for title, expected_ch in cases:
             chosen, reason, should_skip = yt_pipe.resolve_auto_route_channel(
@@ -722,6 +722,18 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
             )
             self.assertFalse(should_skip, title)
             self.assertEqual(chosen, expected_ch, f"{title} -> {chosen} ({reason})")
+
+        # P0 Domestic Life Scope: foreign leagues & criminal arrests MUST be skipped globally
+        for oos_title in (
+            "Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League",
+            "Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế vì sai phạm",
+        ):
+            _ch, _reason, oos_skip = yt_pipe.resolve_auto_route_channel(
+                {"title": oos_title, "description": ""},
+                all_chs,
+                use_ai=False,
+            )
+            self.assertTrue(oos_skip, f"P0 must block OOS Short: {oos_title}")
 
         # 3) Cross-process slot claim respects `preferred_channel` in `auto_route` and blocks duplicate video_id
         with patch.object(yt_cfg, "_is_pid_alive", return_value=True):
@@ -776,12 +788,24 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
                 {
                     "video_id": "ar_news",
                     "url": "https://www.youtube.com/shorts/ar_news",
-                    "title": "Công an khởi tố vụ lừa đảo qua mạng chiếm đoạt hàng tỷ đồng",
+                    "title": "Quán cơm 0 đồng trước cổng bệnh viện ở Hà Nội ấm lòng người bệnh",
                     "description": "",
                     "duration": 50,
                     "upload_date": "2026-12-09",
                     "age_days": 1,
                     "view_count": 15000,
+                    "thumbnail": "",
+                    "channel_name": "Tin Nhanh 3 Phút",
+                },
+                {
+                    "video_id": "ar_oos_crime",
+                    "url": "https://www.youtube.com/shorts/ar_oos_crime",
+                    "title": "Công an khởi tố vụ lừa đảo qua mạng chiếm đoạt hàng tỷ đồng",
+                    "description": "",
+                    "duration": 50,
+                    "upload_date": "2026-12-09",
+                    "age_days": 1,
+                    "view_count": 20000,
                     "thumbnail": "",
                     "channel_name": "Tin Nhanh 3 Phút",
                 },
@@ -792,6 +816,8 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         self.assertEqual(prev["distribution_mode"], "auto_route")
         self.assertEqual(prev["items"][0]["planned_channels"], ["gbn.car.24h"])
         self.assertEqual(prev["items"][1]["planned_channels"], ["Adsupnews"])
+        self.assertEqual(prev["items"][2]["planned_channels"], [])
+        self.assertEqual(prev["items"][2]["scope_decision"]["decision"], "REJECT")
 
         # 5) API persists `distribution_mode="auto_route"`
         login_admin = self.client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
@@ -808,6 +834,93 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
         )
         self.assertEqual(r_post.status_code, 200, r_post.text)
         self.assertEqual(r_post.json()["source"]["distribution_mode"], "auto_route")
+
+    def test_youtube_cookies_json_netscape_and_pure_quantity_skips_probe(self):
+        from apps.creator_youtube import config as yt_cfg
+        from apps.creator_youtube import youtube_crawler as yt_crawl
+
+        cookies_file = os.path.join(self._tmp.name, "youtube_cookies.txt")
+        with patch.object(yt_cfg, "COOKIES_PATH", cookies_file):
+            # 1) Save Cookie-Editor JSON -> Netscape file with domain filtering + auth detection
+            raw_json = json.dumps(
+                [
+                    {
+                        "domain": ".youtube.com",
+                        "name": "SAPISID",
+                        "value": "fake_sapisid_value",
+                        "path": "/",
+                        "secure": True,
+                        "expirationDate": 1900000000.5,
+                    },
+                    {
+                        "domain": ".youtube.com",
+                        "name": "VISITOR_INFO1_LIVE",
+                        "value": "visitor123",
+                        "path": "/",
+                        "secure": True,
+                        "expirationDate": 0,
+                    },
+                    {
+                        "domain": ".unrelated.example.com",
+                        "name": "IGNORE_ME",
+                        "value": "nope",
+                    },
+                ]
+            )
+            saved = yt_cfg.save_youtube_cookies(raw_json, cookies_path=cookies_file)
+            self.assertTrue(saved["has_cookies"])
+            self.assertEqual(saved["cookie_count"], 2)
+            self.assertTrue(saved["has_auth_cookie"])
+            self.assertEqual(saved["source_format"], "json")
+
+            with open(cookies_file, "r", encoding="utf-8") as cookie_handle:
+                txt_content = cookie_handle.read()
+            self.assertIn("# Netscape HTTP Cookie File", txt_content)
+            self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tfake_sapisid_value", txt_content)
+            self.assertNotIn("IGNORE_ME", txt_content)
+
+            # 2) Auth opts pick up cookiefile automatically
+            auth_opts = yt_crawl._build_ytdlp_auth_opts(use_cookies=True)
+            self.assertEqual(auth_opts.get("cookiefile"), cookies_file)
+            self.assertEqual(auth_opts.get("js_runtimes"), {"node": {}})
+            self.assertEqual(auth_opts.get("remote_components"), ["ejs:github"])
+
+            # 3) API status + POST + DELETE
+            login_admin = self.client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+            headers = {"Authorization": f"Bearer {login_admin.json()['token']}"}
+
+            r_st = self.client.get("/api/youtube/cookies/status", headers=headers)
+            self.assertEqual(r_st.status_code, 200)
+            self.assertTrue(r_st.json()["has_cookies"])
+            self.assertEqual(r_st.json()["cookie_count"], 2)
+
+            r_del = self.client.delete("/api/youtube/cookies", headers=headers)
+            self.assertEqual(r_del.status_code, 200)
+            self.assertTrue(r_del.json()["removed"])
+            self.assertFalse(self.client.get("/api/youtube/cookies/status", headers=headers).json()["has_cookies"])
+
+            # 4) Pure quantity crawl (`lookback_days=0`) skips per-video network probing completely
+            probe_calls = {"n": 0}
+
+            def fail_if_called(_url: str):
+                probe_calls["n"] += 1
+                raise AssertionError("Should not probe metadata when lookback_days == 0")
+
+            with patch.object(yt_crawl, "_probe_single_short_meta", side_effect=fail_if_called):
+                res = yt_crawl.crawl_youtube_shorts(
+                    "https://www.youtube.com/@TINNHANH.OFFICIAL",
+                    lookback_days=0,
+                    max_items=2,
+                    flat_extract_fn=lambda _u, _m: {
+                        "channel": "Tin nhanh",
+                        "entries": [
+                            {"id": "vid_q1", "title": "Short 1"},
+                            {"id": "vid_q2", "title": "Short 2"},
+                        ],
+                    },
+                )
+            self.assertEqual(probe_calls["n"], 0)
+            self.assertEqual(len(res["items"]), 2)
 
 
 if __name__ == "__main__":

@@ -275,9 +275,14 @@ def generate_word_ass(
         )
 
         lines = []
-        for chunk in chunk_phrase_words(all_words, max_words=words_per_line):
+        chunks = list(chunk_phrase_words(all_words, max_words=words_per_line))
+        for index, chunk in enumerate(chunks):
             start = chunk[0].start + time_offset
             end = min(chunk[-1].end + time_offset + 0.15, start + 5.0)
+            if index + 1 < len(chunks):
+                end = min(end, chunks[index + 1][0].start + time_offset)
+            if end <= start:
+                return None
             karaoke_text = format_ass_phrase(
                 chunk,
                 primary_color=hex_color,

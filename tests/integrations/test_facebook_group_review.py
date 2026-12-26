@@ -111,6 +111,13 @@ class _MemoryClient:
 
 
 class FacebookGroupReviewTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        ocr = patch("shared.core.editorial.domestic_scope.extract_onscreen_text_from_video",
+                    return_value=("Bảo dưỡng xe máy tại Hà Nội", False))
+        ocr.start()
+        self.addCleanup(ocr.stop)
+
     def _stage(self, client, root):
         rendered = root / "rendered.mp4"
         rendered.write_bytes(b"fake mp4 data")
@@ -125,9 +132,23 @@ class FacebookGroupReviewTests(unittest.TestCase):
             {"hash": "abc", "size": 13},
             {"title_tiktok": "Tiêu đề", "hook": "Hook thử nghiệm"},
             str(rendered),
+            qa_result={"passed": True, "final_decision": "PASS"},
             review_root=root / "queue",
         )
         return review_id, root / "queue" / review_id / "video.mp4"
+
+    def test_legacy_review_without_qa_stays_pending(self):
+        client = _MemoryClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            review_id, queued = self._stage(client, root)
+            row = client.rows[GROUP_VIDEOS_TABLE][0]
+            row["review_payload"].pop("qa_result")
+            with self.assertRaisesRegex(ValueError, "QA"):
+                approve_group_review(client, review_id, "folder", review_root=root / "queue",
+                                     upload_fn=lambda *_: self.fail("Unexpected upload"))
+            self.assertEqual(row["status"], PENDING_REVIEW)
+            self.assertTrue(queued.is_file())
 
     def test_stage_keeps_one_video_and_does_not_upload(self):
         client = _MemoryClient()
@@ -248,6 +269,7 @@ class FacebookGroupReviewTests(unittest.TestCase):
                 {"hash": "hash123", "size": 18},
                 {"title_tiktok": "Tiêu đề Group", "script_voice": "Nội dung"},
                 str(rendered),
+                qa_result={"passed": True, "final_decision": "PASS"},
                 record_id=record_id,
                 review_root=root / "queue",
             )

@@ -106,6 +106,9 @@ def _probe_video_meta(mp4_path: str) -> dict[str, Any] | None:
                 duration = float(fmt_res.stdout.strip() or 0)
             except ValueError:
                 duration = 0.0
+        # C01: Reject corrupted/empty files with non-positive duration
+        if duration <= 0.1:
+            return None
         return {"width": width, "height": height, "duration": round(duration, 2)}
     except Exception:
         return None

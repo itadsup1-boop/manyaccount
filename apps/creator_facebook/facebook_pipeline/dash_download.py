@@ -37,7 +37,7 @@ def probe_media(path: str) -> dict[str, Any] | None:
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration:stream=codec_type,width,height,duration",
+                "format=duration:stream=codec_type,width,height,duration,bit_rate",
                 "-of",
                 "json",
                 path,
@@ -75,6 +75,7 @@ def probe_media(path: str) -> dict[str, Any] | None:
         "duration": duration,
         "width": width,
         "height": height,
+        "bitrate_kbps": float(video.get("bit_rate") or 0) / 1000 if str(video.get("bit_rate")).isdigit() else 0,
     }
 
 
@@ -92,19 +93,30 @@ def select_dash_tracks(
     target_width = int(target.get("width") or 0)
     target_height = int(target.get("height") or 0)
 
-    def video_key(track: Mapping[str, Any]) -> tuple[float, int]:
+    def video_key(track: Mapping[str, Any]) -> tuple[int, float, int]:
         duration = float(track.get("duration") or 0)
         width = int(track.get("width") or 0)
         height = int(track.get("height") or 0)
-        duration_delta = abs(duration - target_duration) if target_duration else 0
-        dimension_delta = (
-            abs(width - target_width) + abs(height - target_height)
-            if target_width and target_height
-            else 0
-        )
-        return (duration_delta * 10000 + dimension_delta, -(width * height))
+        duration_delta = abs(duration - target_duration) if target_duration else 0.0
+        # C01: Match orientation/duration first, then ALWAYS prefer highest pixel resolution
+        # instead of penalizing 1080p DASH tracks against an initial 360p ABR player box!
+        same_orient = 0
+        if target_width and target_height and width and height:
+            target_horiz = target_width >= target_height
+            track_horiz = width >= height
+            same_orient = 0 if target_horiz == track_horiz else 1
+        dur_bucket = round(duration_delta, 1) if duration_delta > 2.5 else 0.0
+        return (same_orient, dur_bucket, -(width * height))
 
-    video = min(videos, key=video_key)
+    from shared.core.video.source_quality import select_best_source_candidate
+
+    match = min(video_key(track)[:2] for track in videos)
+    candidates = [track for track in videos if video_key(track)[:2] == match]
+    # DASH audio is selected separately below.
+    selected = select_best_source_candidate([
+        {**track, "has_audio": True, "_index": idx} for idx, track in enumerate(candidates)
+    ])
+    video = candidates[selected["_index"]]
     if "audio" in set(video.get("types") or []):
         return video, None
 
@@ -121,6 +133,10 @@ def select_dash_tracks(
         audio_tracks,
         key=lambda track: abs(float(track.get("duration") or 0) - video_duration),
     )
+    # C01: Reject mismatched audio track from a different reel/preview when delta > 6s
+    audio_duration = float(audio.get("duration") or 0)
+    if video_duration > 0 and audio_duration > 0 and abs(audio_duration - video_duration) > max(6.0, video_duration * 0.35):
+        return video, None
     return video, audio
 
 

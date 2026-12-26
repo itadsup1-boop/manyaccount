@@ -235,4 +235,10 @@ export const learningApi = {
   updateDecisionLogMetrics: <T = any>(decisionId: string, payload: Record<string, any>) =>
     apiPatch<T>(`/api/learning/decision-logs/${encodeURIComponent(decisionId)}/metrics`, payload),
   getSystemReadiness: <T = any>() => apiGet<T>('/api/learning/system-readiness'),
+
+  // Gemini Multi-Key Failover Pool & Hermes Sync
+  getGeminiKeys: <T = any>() => apiGet<T>('/api/learning/gemini-keys'),
+  updateGeminiKeys: <T = any>(payload: { raw_text?: string; keys?: string[]; mode?: 'append' | 'replace' }) =>
+    apiPost<T>('/api/learning/gemini-keys', payload),
+  resetGeminiKeys: <T = any>() => apiPost<T>('/api/learning/gemini-keys/reset', {}),
 };

@@ -44,6 +44,11 @@ def _record_vectors_and_ledger(
     drive_link: str = "",
     sheet_row=None,
     override_source_type: str | None = None,
+    content_id: str = "",
+    have_frame_ai: bool | None = None,
+    have_frame_opencv: bool | None = None,
+    frame_intervals: list[list[float]] | None = None,
+    publish_status: str = "uploaded",
 ) -> None:
     try:
         saved_title = (
@@ -100,6 +105,23 @@ def _record_vectors_and_ledger(
             music_mood=str(ai_result.get("music_mood") or ""),
             edit_mode="hook_then_original" if hook_then_original else str(edit_mode or ""),
             have_frame=bool(have_frame or detected_competitor_frame),
+            have_frame_ai=(
+                bool(have_frame_ai)
+                if have_frame_ai is not None
+                else bool(ai_result.get("have_frame_ai", ai_result.get("have_frame", False)))
+            ),
+            have_frame_opencv=(
+                have_frame_opencv
+                if have_frame_opencv is not None
+                else ai_result.get("have_frame_opencv")
+            ),
+            frame_intervals=(
+                frame_intervals
+                if frame_intervals is not None
+                else ai_result.get("frame_intervals")
+            ),
+            content_id=str(content_id or ""),
+            publish_status=str(publish_status or "uploaded"),
             duration_sec=float(getattr(qa_result, "duration", 0.0) or 0.0),
             drive_link=str(drive_link or ""),
             sheet_row=sheet_row,
@@ -132,15 +154,87 @@ def publish_or_stage_fb_video(
     record_id: str | None,
     finalize_video_record_fn,
     on_success=None,
+    have_frame_ai: bool | None = None,
+    have_frame_opencv: bool | None = None,
+    frame_intervals: list[list[float]] | None = None,
 ):
     """Either stage Group video for manual review, or upload directly to Drive + Google Sheet."""
-    require_group_review = str(
-        os.environ.get("FACEBOOK_GROUP_REQUIRE_REVIEW", "false")
-    ).strip().lower() in {"1", "true", "yes", "on"}
+    from shared.core.production_ledger import make_stable_content_id
+    from shared.core.video.video_qa import upload_verdict
 
-    if source.get("source_type") == SOURCE_TYPE_GROUP and require_group_review:
+    raw_st = str(source.get("source_type") or "").strip().lower()
+    resolved_source_type = (
+        "telegram"
+        if source.get("is_telegram_bot")
+        else (
+            "youtube"
+            if raw_st == "youtube"
+            else (
+                "vnego"
+                if raw_st == "vnego"
+                else ("facebook_group" if source.get("source_type") == SOURCE_TYPE_GROUP else "facebook_page")
+            )
+        )
+    )
+    content_id = make_stable_content_id(
+        channel_id=target_tiktok_id,
+        source_type=resolved_source_type,
+        source_url=str(video.get("url") or ""),
+        title=str(ai_result.get("title_tiktok") or ai_result.get("hook") or ""),
+    )
+
+    qa_decision = upload_verdict(qa_result)
+    if qa_decision != "PASS":
+        raise PipelineStageError(
+            "qa_passed", f"VIDEO_QA_{qa_decision}",
+            f"VideoQA ({qa_decision}) chặn upload tại publish_stage.",
+            retryable=False,
+        )
+
+    # P0 Mandatory Domestic Life Scope Gate (Final Pre-Publish) — checks title, hook, script, audio transcript, OCR, subtitle, description
+    from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
+
+    final_scope = evaluate_final_publish_scope(
+        ai_result=ai_result,
+        caption=caption,
+        description=str(video.get("description") or ""),
+        transcript=str(video.get("pre_transcript") or dl.get("whisper_transcript") or ""),
+        ocr_text=str(video.get("ocr_text") or dl.get("ocr_text") or ""),
+        subtitle_ass_path=os.path.join(work_dir, f"subtitle_{job_id}.ass"),
+        video_path=final_path,
+        url=str(video.get("url") or ""),
+        source_type=resolved_source_type,
+        is_community_source=(resolved_source_type == "facebook_group"),
+        verified_story=bool(video.get("verified_story", False)),
+    )
+    require_group_review = (
+        source.get("source_type") == SOURCE_TYPE_GROUP
+        and os.getenv("FACEBOOK_GROUP_REQUIRE_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    queue_only = require_group_review and final_scope.primary_category == "unverified_community_source"
+    if not final_scope.passed and not queue_only:
+        append_fb_quality_log(
+            "facebook",
+            source.get("source_name", ""),
+            quality_score,
+            "scope_review" if final_scope.decision == "REVIEW" else "scope_rejected",
+            final_scope.reason,
+            stage="pre_publish_scope",
+            item_id=str(video.get("url") or ""),
+            content_id=content_id,
+            scope_decision=final_scope.to_dict(),
+        )
+        raise PipelineStageError(
+            "qa_passed",
+            f"DOMESTIC_SCOPE_{final_scope.decision}",
+            f"P0 Phạm vi đời sống ({final_scope.decision}) chặn tự động đăng: {final_scope.reason}",
+            retryable=False,
+        )
+
+    if require_group_review:
         review_id = stage_group_review(
-            supabase, source, video, dl, ai_result, final_path, record_id=record_id
+            supabase, source, video, dl, ai_result, final_path, record_id=record_id,
+            qa_result=qa_result.to_dict()
         )
         append_fb_quality_log(
             "facebook_group",
@@ -149,6 +243,9 @@ def publish_or_stage_fb_video(
             "pending_review",
             stage="pending_review",
             item_id=video.get("url", ""),
+            content_id=content_id,
+            channel_id=target_tiktok_id,
+            source_type="facebook_group",
             review_id=review_id,
             qa=qa_result.to_dict(),
         )
@@ -168,6 +265,11 @@ def publish_or_stage_fb_video(
             detected_competitor_frame=detected_competitor_frame,
             qa_result=qa_result,
             override_source_type="facebook_group",
+            content_id=content_id,
+            have_frame_ai=have_frame_ai,
+            have_frame_opencv=have_frame_opencv,
+            frame_intervals=frame_intervals,
+            publish_status="pending_review",
         )
         try:
             if os.path.exists(work_dir):
@@ -205,13 +307,16 @@ def publish_or_stage_fb_video(
         "uploaded",
         stage="uploaded",
         item_id=video.get("url", ""),
+        content_id=content_id,
+        channel_id=target_tiktok_id,
+        source_type=resolved_source_type,
         qa=qa_result.to_dict(),
     )
 
     print("      📊 [6/6] Lưu kết quả lên Google Sheet & Database...")
     target_channel = get_source_target_channel(source)
-    sheet_type = source.get("sheet_type")
-    write_to_tong = (str(target_channel or "").strip() != "Adsupnews") or (sheet_type == "tong")
+    # Gộp chung tất cả nguồn (Facebook, VNE-GO, YouTube Shorts, Telegram Bot) và tất cả kênh vào duy nhất tab 'tổng'
+    write_to_tong = True
 
     if write_to_tong:
         from shared.services.sheet_api import save_to_sheet, update_final_result
@@ -311,6 +416,11 @@ def publish_or_stage_fb_video(
         qa_result=qa_result,
         drive_link=drive_link,
         sheet_row=sheet_row,
+        content_id=content_id,
+        have_frame_ai=have_frame_ai,
+        have_frame_opencv=have_frame_opencv,
+        frame_intervals=frame_intervals,
+        publish_status="uploaded",
     )
 
     print("      🎉 XONG!")

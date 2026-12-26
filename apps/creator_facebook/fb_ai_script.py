@@ -54,35 +54,16 @@ def analyze_video_with_ai(
         print("      ❌ Chưa cài google-generativeai: pip install google-generativeai")
         return None
 
-    if not api_key:
+    from shared.core.gemini_keys import execute_with_gemini_keys, has_any_gemini_api_key
+
+    if not api_key and not has_any_gemini_api_key():
         print("      ❌ GEMINI_API_KEY chưa điền trong .env")
         return None
 
-    genai.configure(api_key=api_key)
-
     print(f"      🤖 Upload video lên Gemini...")
 
+    raw_text = ""
     try:
-        # Bước 1: Upload video file
-        video_file = genai.upload_file(
-            path=video_path,
-            mime_type="video/mp4",
-            display_name=os.path.basename(video_path),
-        )
-
-        # Đợi xử lý xong
-        print(f"      ⏳ Đợi Gemini xử lý video...")
-        while video_file.state.name == "PROCESSING":
-            time.sleep(3)
-            video_file = genai.get_file(video_file.name)
-
-        if video_file.state.name == "FAILED":
-            print(f"      ❌ Gemini xử lý video thất bại")
-            return None
-
-        print(f"      ✅ Video đã upload xong")
-
-        # Bước 2: Gửi prompt + video + caption
         user_message = f"""VIDEO GỐC:
 Caption/Tiêu đề gốc: {caption}
 
@@ -103,19 +84,42 @@ Hãy xem video trên và phân tích nội dung, sau đó tạo kịch bản rem
             experiment_assignment=experiment_assignment,
         )
 
-        model = genai.GenerativeModel("gemini-2.0-flash")
+        def _analyze_with_key(current_key: str) -> str:
+            genai.configure(api_key=current_key)
+            video_file = genai.upload_file(
+                path=video_path,
+                mime_type="video/mp4",
+                display_name=os.path.basename(video_path),
+            )
+            print(f"      ⏳ Đợi Gemini xử lý video...")
+            while video_file.state.name == "PROCESSING":
+                time.sleep(3)
+                video_file = genai.get_file(video_file.name)
+            if video_file.state.name == "FAILED":
+                raise RuntimeError("Gemini xử lý video thất bại")
+            print(f"      ✅ Video đã upload xong")
+            try:
+                model = genai.GenerativeModel("gemini-2.0-flash")
+                print(f"      🤖 Gửi yêu cầu phân tích...")
+                response = model.generate_content(
+                    [video_file, prompt],
+                    generation_config=genai.GenerationConfig(
+                        temperature=0.7,
+                        max_output_tokens=4096,
+                    ),
+                )
+                return response.text.strip()
+            finally:
+                try:
+                    genai.delete_file(video_file.name)
+                except Exception:
+                    pass
 
-        print(f"      🤖 Gửi yêu cầu phân tích...")
-        response = model.generate_content(
-            [video_file, prompt],
-            generation_config=genai.GenerationConfig(
-                temperature=0.7,
-                max_output_tokens=4096,
-            ),
+        raw_text = execute_with_gemini_keys(
+            _analyze_with_key,
+            explicit_api_key=api_key,
+            purpose="Facebook Video AI Script",
         )
-
-        # Bước 3: Parse JSON
-        raw_text = response.text.strip()
 
         # Loại bỏ markdown code block nếu có
         raw_text = re.sub(r'^```(?:json)?\s*', '', raw_text)
@@ -131,11 +135,6 @@ Hãy xem video trên và phân tích nội dung, sau đó tạo kịch bản rem
         print(f"         Title: {result.get('title_tiktok', '')[:60]}")
         print(f"         Hook: {result.get('hook', '')[:60]}")
 
-        # Xóa file trên Gemini
-        try:
-            genai.delete_file(video_file.name)
-        except:
-            pass
 
         return result
 

@@ -2,6 +2,7 @@ import { BookOpen, BrainCircuit, FileJson, Film, Lock, Network, RefreshCw, Spark
 import { ChatGPTAuditPanel } from '../features/learning/components/audit/ChatGPTAuditPanel';
 import { PromptOptimizerPanel } from '../features/learning/components/audit/PromptOptimizerPanel';
 import { ChannelSelectorGrid } from '../features/learning/components/ChannelSelectorGrid';
+import { GeminiKeyPoolPanel } from '../features/learning/components/GeminiKeyPoolPanel';
 import { KnowledgeBrainMapPanel } from '../features/learning/components/brainMap/KnowledgeBrainMapPanel';
 import { KnowledgeVaultPanel } from '../features/learning/components/vault/KnowledgeVaultPanel';
 import { PlaybookAndPerformancePanel } from '../features/learning/components/PlaybookAndPerformancePanel';
@@ -99,6 +100,8 @@ export default function ToolAILearning() {
           {ctrl.notice.text}
         </div>
       )}
+
+      <GeminiKeyPoolPanel />
 
       <ChannelSelectorGrid
         channels={ctrl.channels}

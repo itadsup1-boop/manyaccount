@@ -1,9 +1,9 @@
-"""Admin-only Chrome profile management API."""
+"""Admin-only Chrome profile management API (list, open, clone, multi-target sync, delete)."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from adsup_central_hub.backend.core.auth_service import require_admin_user
 from adsup_central_hub.backend.core.deps import PROJECT_ROOT
@@ -20,6 +20,17 @@ class OpenPayload(BaseModel):
 
 class ClonePayload(OpenPayload):
     target_channel: str
+    overwrite: bool = False
+
+
+class SyncClonePayload(OpenPayload):
+    target_keys: list[str] = Field(default_factory=list)
+    new_channels: list[str] = Field(default_factory=list)
+
+
+class ImportCookiesPayload(OpenPayload):
+    raw_cookies: str
+    target_keys: list[str] = Field(default_factory=list)
 
 
 def _actor(request: Request) -> str:
@@ -56,7 +67,43 @@ def open_chrome_profile(payload: OpenPayload, request: Request):
 def clone_chrome_profile(payload: ClonePayload, request: Request):
     actor = _actor(request)
     try:
-        return manager.clone_profile(payload.source_id, payload.profile_name, payload.target_channel, actor)
+        return manager.clone_profile(
+            payload.source_id,
+            payload.profile_name,
+            payload.target_channel,
+            actor,
+            overwrite=payload.overwrite,
+        )
+    except Exception as exc:
+        raise _translate_error(exc) from exc
+
+
+@router.post("/sync")
+def sync_chrome_profile_to_targets(payload: SyncClonePayload, request: Request):
+    actor = _actor(request)
+    try:
+        return manager.sync_to_targets(
+            payload.source_id,
+            payload.profile_name,
+            payload.target_keys,
+            actor,
+            new_channels=payload.new_channels,
+        )
+    except Exception as exc:
+        raise _translate_error(exc) from exc
+
+
+@router.post("/import-cookies")
+def import_chatgpt_cookies(payload: ImportCookiesPayload, request: Request):
+    actor = _actor(request)
+    try:
+        return manager.import_cookies(
+            payload.source_id,
+            payload.profile_name,
+            payload.raw_cookies,
+            actor,
+            target_keys=payload.target_keys,
+        )
     except Exception as exc:
         raise _translate_error(exc) from exc
 
@@ -68,4 +115,3 @@ def delete_chrome_profile(source_id: str, profile_name: str, confirmation: str, 
         return manager.delete_profile(source_id, profile_name, confirmation, actor)
     except Exception as exc:
         raise _translate_error(exc) from exc
-

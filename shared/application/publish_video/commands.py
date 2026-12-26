@@ -17,4 +17,7 @@ class PublishRenderedVideoCommand:
     drive_folder_id: str | None = None
     source_name: str = ""
     jobs_dir: str | None = None
+    qa_decision: str = ""
+    qa_result: dict[str, Any] | None = None
+    content_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)

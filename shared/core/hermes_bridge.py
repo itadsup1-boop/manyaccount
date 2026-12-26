@@ -31,7 +31,6 @@ from shared.core.self_learning_critic import (
     _filter_on_topic_videos,
     _load_recent_chatgpt_scripts,
     _normalize_critic_output,
-    run_daily_learning_cycle,
 )
 
 
@@ -158,6 +157,28 @@ def inspect_channel_report(channel_id: str, *, sync: bool = False) -> dict[str, 
     top_5 = _enrich_videos_with_recent_scripts(channel_id, top_5)
     bottom_5 = _enrich_videos_with_recent_scripts(channel_id, bottom_5)
 
+    engagement_pool = clean_all if all_videos else top_5
+    top_5_engagement = sorted(
+        [
+            v
+            for v in engagement_pool
+            if (int(v.get("comments", 0) or 0) >= 1 or int(v.get("likes", 0) or 0) >= 5)
+            and int(v.get("views", 0) or 0) >= 50
+        ],
+        key=lambda v: (
+            (
+                int(v.get("comments", 0) or 0) * 8.0
+                + int(v.get("shares", 0) or 0) * 5.0
+                + int(v.get("likes", 0) or 0)
+            )
+            / max(100.0, float(v.get("views", 0) or 0)),
+            int(v.get("comments", 0) or 0),
+            int(v.get("likes", 0) or 0),
+        ),
+        reverse=True,
+    )[:5]
+    top_5_engagement = _enrich_videos_with_recent_scripts(channel_id, top_5_engagement)
+
     active_pb = state.get("active_playbook") or {}
     cur_views = float(ch.get("median_views", 0) or 0)
     cur_score = float(ch.get("median_score", 0) or 0)
@@ -184,6 +205,7 @@ def inspect_channel_report(channel_id: str, *, sync: bool = False) -> dict[str, 
         "best_posting_hours": (ch.get("best_posting_hours") or [])[:5],
         "source_breakdown": ch.get("source_breakdown") or [],
         "top_5_winners": top_5,
+        "top_5_engagement": top_5_engagement,
         "bottom_5_flops": bottom_5,
         "recent_scripts_sample": inspect_recent_scripts(channel_id, limit=5).get("scripts", []),
         "current_mode": state.get("mode"),
@@ -232,9 +254,6 @@ def main() -> None:
     p_scr.add_argument("channel_id")
     p_scr.add_argument("--limit", type=int, default=8)
 
-    p_daily = sub.add_parser("daily-review", help="Chạy 1 vòng đồng bộ + tự học sạch chủ đề cho cả 6 kênh")
-    p_daily.add_argument("--auto-approve", action="store_true")
-
     p_prop = sub.add_parser("propose", help="Lưu Playbook đề xuất từ Hermes vào hàng chờ duyệt Web Hub")
     p_prop.add_argument("channel_id")
     p_prop.add_argument("--json", required=True, help="Chuỗi JSON chứa summary, do_rules, avoid_rules, winning_hooks, losing_examples, prompt_lessons")
@@ -249,8 +268,6 @@ def main() -> None:
         print(json.dumps(inspect_channel_report(args.channel_id, sync=args.sync), ensure_ascii=False, indent=2))
     elif args.cmd == "scripts":
         print(json.dumps(inspect_recent_scripts(args.channel_id, limit=args.limit), ensure_ascii=False, indent=2))
-    elif args.cmd == "daily-review":
-        print(json.dumps(run_daily_learning_cycle(force_sync=True, auto_approve=args.auto_approve), ensure_ascii=False, indent=2))
     elif args.cmd == "propose":
         print(json.dumps(propose_from_json(args.channel_id, args.json), ensure_ascii=False, indent=2))
 

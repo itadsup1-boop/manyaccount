@@ -60,9 +60,18 @@ def get_all_target_channels() -> list[str]:
         project_root=PROJECT_ROOT,
     )
 
+DEFAULT_DOMESTIC_VNEGO_CATEGORIES: list[str] = [
+    "doi-song",
+    "the-thao",
+    "giai-tri",
+    "cong-nghe",
+    "giai-thich",
+    "trong-nuoc",
+]
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled_sources": [s["id"] for s in ALL_NEWS_SOURCES],
-    "enabled_categories": [c["slug"] for c in ALL_VNEGO_CATEGORIES],
+    "enabled_categories": list(DEFAULT_DOMESTIC_VNEGO_CATEGORIES),
     "enabled_channels": list(ALL_TARGET_CHANNELS),
     "edit_mode": "intro_frame_body_clean_ai_voice",  # intro_frame_body_clean_ai_voice | auto | full_ai_voiceover | hook_then_original
     "only_today": True,
@@ -104,9 +113,16 @@ def load_vnego_config() -> dict[str, Any]:
     valid_sources = {s["id"] for s in ALL_NEWS_SOURCES}
     srcs = [s for s in (cfg.get("enabled_sources") or []) if s in valid_sources]
     cfg["enabled_sources"] = srcs or [s["id"] for s in ALL_NEWS_SOURCES]
+    from shared.core.editorial.domestic_scope import evaluate_source_category_scope
+
     valid_slugs = {c["slug"] for c in ALL_VNEGO_CATEGORIES}
-    cats = [c for c in (cfg.get("enabled_categories") or []) if c in valid_slugs]
-    cfg["enabled_categories"] = cats or [c["slug"] for c in ALL_VNEGO_CATEGORIES]
+    cats = [
+        c
+        for c in (cfg.get("enabled_categories") or [])
+        if c in valid_slugs
+        and evaluate_source_category_scope(category=c, label=c, source_type="vnego").passed
+    ]
+    cfg["enabled_categories"] = cats or list(DEFAULT_DOMESTIC_VNEGO_CATEGORIES)
     all_channels = get_all_target_channels()
     chs = [c for c in (cfg.get("enabled_channels") or []) if c in all_channels]
     cfg["enabled_channels"] = chs or list(all_channels)

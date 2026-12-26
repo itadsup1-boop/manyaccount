@@ -33,7 +33,7 @@
         "content_frame_path": "frame-adsup.png",
         "logo_path": "-- Trống --",
         "font_path": "Inter_18pt-Bold.ttf",
-        "sheet_type": "facebook",
+        "sheet_type": "tong",
         "text_y1": "0.65",
         "text_size": "50",
         "text_color": "white",

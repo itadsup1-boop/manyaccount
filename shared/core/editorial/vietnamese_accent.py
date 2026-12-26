@@ -33,6 +33,21 @@ _VN_ASCII_SYLLABLE_RE = re.compile(
 )
 # Tổ hợp nguyên âm không tồn tại trong tiếng Việt thuần không dấu
 _NON_VN_VOWEL_RE = re.compile(r"(?:ee|oo|aa|ii|uu|ou|ea|oy|ey|ae|oe)")
+# Các vần tiếng Việt BẮT BUỘC phải mang dấu thanh hoặc dấu mũ/móc trong tiếng Việt chuẩn:
+# - Vần tắc kết thúc bằng c/ch/p/t: chỉ có thanh sắc/nặng, không tồn tại thanh ngang không dấu.
+# - Nguyên âm đôi đi kèm âm cuối: iê (ie+coda), yê (ye+n/u, uye+n/t), uô/ươ (uo+coda).
+_IMPOSSIBLE_UNACCENTED_VN_RE = re.compile(
+    r"(?:"
+    r"(?:c|ch|p|t)$"
+    r"|(?:ie(?:c|m|n|ng|p|t|u))$"
+    r"|(?:ye(?:n|u))$"
+    r"|(?:uye(?:n|t))$"
+    r"|(?:uo(?:c|i|m|n|ng|p|t|u))$"
+    r")"
+)
+_SHORT_TEXT_WORD_THRESHOLD = 35
+_SHORT_TEXT_STRICT_RATIO = 0.50
+_MIN_CONSECUTIVE_UNACCENTED_RUN = 5
 # Từ mượn / tiếng Anh ngắn phổ biến trong tin showbiz, công nghệ, ô tô (không phải từ tiếng Việt phổ thông)
 _FOREIGN_LOANWORDS_SHORT = frozenset({
     "hit", "pop", "hot", "top", "fan", "boy", "rap", "cup", "pro", "max",
@@ -77,18 +92,11 @@ def extract_vietnamese_words(text: str) -> list[str]:
     return _WORD_REGEX.findall(str(text or ""))
 
 
-def get_vietnamese_accent_stats(text: str) -> Tuple[float, int, int]:
-    """
-    Phân tích tỷ lệ từ không dấu trong văn bản tiếng Việt (bỏ qua tên riêng/từ mượn tiếng Anh
-    và từ viết tắt in hoa để tránh báo oan trên tin showbiz, công nghệ, ô tô, quốc tế).
-    Trả về: (unaccented_ratio, unaccented_count, total_words)
-    - unaccented_ratio: tỷ lệ từ không có bất kỳ dấu tiếng Việt nào trên tập từ tiếng Việt (0.0 đến 1.0)
-    - unaccented_count: số từ tiếng Việt không dấu
-    - total_words: tổng số từ tiếng Việt được đánh giá
-    """
+def _extract_vn_evaluation_words(text: str) -> list[str]:
+    """Lọc ra danh sách từ tiếng Việt cần đánh giá dấu (bỏ tên riêng/từ mượn ngoại ngữ và viết tắt)."""
     raw_words = extract_vietnamese_words(text)
     if not raw_words:
-        return 0.0, 0, 0
+        return []
 
     foreign_flags = [_is_obviously_foreign_token(w) for w in raw_words]
     # Bỏ thêm các từ viết hoa ngắn nằm sát tên riêng tiếng Anh (VD: "Run" trong "Carlympic Family Run",
@@ -108,7 +116,34 @@ def get_vietnamese_accent_stats(text: str) -> Tuple[float, int, int]:
         ):
             continue
         vn_words.append(word)
+    return vn_words
 
+
+def _has_unaccented_vn_evidence(vn_words: list[str]) -> bool:
+    """Trả về True nếu có bằng chứng rõ ràng về tiếng Việt bị mất dấu thay vì từ thanh ngang tự nhiên."""
+    consecutive_unaccented = 0
+    for word in vn_words:
+        if any(char in VIETNAMESE_ACCENTED_CHARS for char in word):
+            consecutive_unaccented = 0
+            continue
+        if _IMPOSSIBLE_UNACCENTED_VN_RE.search(word.lower()):
+            return True
+        consecutive_unaccented += 1
+        if consecutive_unaccented >= _MIN_CONSECUTIVE_UNACCENTED_RUN:
+            return True
+    return False
+
+
+def get_vietnamese_accent_stats(text: str) -> Tuple[float, int, int]:
+    """
+    Phân tích tỷ lệ từ không dấu trong văn bản tiếng Việt (bỏ qua tên riêng/từ mượn tiếng Anh
+    và từ viết tắt in hoa để tránh báo oan trên tin showbiz, công nghệ, ô tô, quốc tế).
+    Trả về: (unaccented_ratio, unaccented_count, total_words)
+    - unaccented_ratio: tỷ lệ từ không có bất kỳ dấu tiếng Việt nào trên tập từ tiếng Việt (0.0 đến 1.0)
+    - unaccented_count: số từ tiếng Việt không dấu
+    - total_words: tổng số từ tiếng Việt được đánh giá
+    """
+    vn_words = _extract_vn_evaluation_words(text)
     total_words = len(vn_words)
     if total_words == 0:
         return 0.0, 0, 0
@@ -131,16 +166,32 @@ def is_vietnamese_accented_valid(
     Quy tắc:
     - Nếu tổng số từ >= min_words_to_check (mặc định 15 từ) và tỷ lệ từ không dấu >= max_unaccented_ratio (mặc định 30%),
       bài viết sẽ bị đánh giá là KHÔNG HỢP LỆ (bỏ bài).
+    - Với câu ngắn (< 35 từ, VD: hook đơn lẻ trong chế độ Hook + Video gốc) có tỷ lệ trong vùng 30%-49%,
+      chỉ từ chối khi có bằng chứng mất dấu thực sự (vần bắt buộc có dấu như -c/-ch/-p/-t, iê/yê/uô/ươ
+      bị mất dấu hoặc chuỗi >= 5 từ không dấu liên tiếp) để tránh báo oan các từ thanh ngang tự nhiên
+      và tên riêng tiếng Việt không dấu.
     - Với văn bản ngắn hơn min_words_to_check: coi như hợp lệ (tránh bắt lỗi các chuỗi giả lập ngắn trong unit test).
 
     Trả về: (is_valid, unaccented_ratio, reason)
     """
-    ratio, unaccented_count, total_words = get_vietnamese_accent_stats(text)
+    vn_words = _extract_vn_evaluation_words(text)
+    total_words = len(vn_words)
     if total_words == 0:
         return True, 0.0, "Văn bản trống"
 
+    unaccented_count = sum(
+        1 for word in vn_words if not any(char in VIETNAMESE_ACCENTED_CHARS for char in word)
+    )
+    ratio = unaccented_count / total_words
+
     if total_words >= min_words_to_check:
         if ratio >= max_unaccented_ratio:
+            if (
+                total_words < _SHORT_TEXT_WORD_THRESHOLD
+                and ratio < _SHORT_TEXT_STRICT_RATIO
+                and not _has_unaccented_vn_evidence(vn_words)
+            ):
+                return True, ratio, "OK"
             return (
                 False,
                 ratio,
